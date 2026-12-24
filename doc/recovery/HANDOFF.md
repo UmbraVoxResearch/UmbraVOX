@@ -71,6 +71,10 @@ Last updated: 2026-12-24 03:25 (12414a4d pushed after full gates; `uat`, `uat-re
 - `manifest` passed all 77 steps and `nat` all 90 on 9cc0bceb; `dht` is queued. The 51 partly covered claims are sorted in
   [UAT-CLOSEOUT.md](UAT-CLOSEOUT.md): lane E takes groups 1, 2 and 4; group 3 (installed app) follows on lanes B and D.
 - The next push does not wait for the proofs: full gates once lane C's save fix is combined.
+- Pushed on the owner's request, 2026-12-24 05:00, WITHOUT the full gates: branch `wip/2026-12-24-lead` (the combined
+  commits after 12414a4d) and snapshots of unfinished work, `wip/2026-12-24-lane-a` (proofs), `-lane-c` (durable
+  saves), `-lane-d` (`uat-power` disk), `-lane-e` (acceptance claims), `-lane-f` (fingerprint copy, package check).
+  The snapshots are not reviewed: do not merge them. `origin/main` stays at 12414a4d until the full gates pass.
 - Found by reading: the identity store syncs its file but not the directory after the rename, so a change reported as
   saved can be gone after a power cut within seconds. Lane C fixes it (L22-13: a failed directory sync is a failed
   save); lane D writes a power-loss scenario, to run before and after the fix.
