@@ -29,6 +29,7 @@ type Packet struct {
 	Src, Dst         string
 	SrcPort, DstPort int
 	Seq              uint32
+	Syn              bool
 	Payload          []byte
 }
 
@@ -93,6 +94,7 @@ func parseFrame(f []byte) Packet {
 	p.Src, p.Dst = ipText(ip[12:16]), ipText(ip[16:20])
 	p.SrcPort, p.DstPort = int(binary.BigEndian.Uint16(tcp)), int(binary.BigEndian.Uint16(tcp[2:]))
 	p.Seq, p.Payload = binary.BigEndian.Uint32(tcp[4:]), tcp[off:]
+	p.Syn = tcp[13]&0x02 != 0
 	return p
 }
 

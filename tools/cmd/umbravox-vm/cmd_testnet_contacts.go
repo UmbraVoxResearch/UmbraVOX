@@ -243,7 +243,8 @@ func (r *tnRun) waitLog(n, name, pattern string) bool {
 // not a bootstrap node or findable (D22-06). Once both are findable there
 // are three networks and the held record is published.
 func (r *tnRun) tooSmallThenPublished() bool {
-	return r.heldAlone() && r.heldAmongOrdinary() && r.makeFindable("s2", "u2") && r.publishedNow()
+	return r.heldAlone() && r.heldAmongOrdinary() && r.noRecordRequests() &&
+		r.makeFindable("s2", "u2") && r.publishedNow() && r.recordWentByStem()
 }
 
 // heldAlone: u1, with only s1, holds its card record back.

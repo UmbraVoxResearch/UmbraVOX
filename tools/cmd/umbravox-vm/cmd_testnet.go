@@ -25,6 +25,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -56,6 +57,7 @@ type tnRun struct {
 	terms    map[string]*testnet.Term
 	names    map[string]string // display name a client's new store is given
 	captured string            // client whose link is captured, or none
+	links    []string          // clients whose links are captured as link-<name>.pcap
 	nonce    string            // makes this run's text markers unique
 	steps    []tnStep
 	failed   bool
@@ -66,7 +68,8 @@ type tnScenario struct {
 	clients  func(c testnet.Client) testnet.ClientOptions
 	run      func(r *tnRun)
 	deadline time.Duration
-	capture  string // the client whose link QEMU writes to <out>/link.pcap
+	capture  string   // the client whose link QEMU writes to <out>/link.pcap
+	links    []string // clients written to <out>/link-<name>.pcap (UAT-18)
 }
 
 var tnScenarios = map[string]tnScenario{
@@ -137,6 +140,25 @@ var tnScenarios = map[string]tnScenario{
 		clients:  tnDHTClient,
 		run:      tnDHT,
 		deadline: 60 * time.Minute,
+		// UAT-18: the publisher's link and the starting node's (the
+		// direct-store control).
+		links: []string{"u1", "s1"},
+	},
+	// UAT-21 (cmd_testnet_manifest.go): u1 has the DHT on and no node at
+	// all (no dht_bootstrap, no DNS record); it imports a signed list naming
+	// s1 through the menus, restarts, then adds s3 by hand. s2 is a
+	// findable node only s1 knows; s3 is named by no list u1 accepts.
+	"manifest": {
+		topo: testnet.Topology{
+			LANs: []testnet.LAN{{Name: "a", Index: 1}, {Name: "d", Index: 4}, {Name: "e", Index: 5}, {Name: "f", Index: 6}},
+			Clients: []testnet.Client{
+				{Name: "u1", LAN: "a", Host: 10}, {Name: "s1", LAN: "d", Host: 10},
+				{Name: "s2", LAN: "e", Host: 10}, {Name: "s3", LAN: "f", Host: 10},
+			},
+		},
+		clients:  tnManifestClient,
+		run:      tnManifest,
+		deadline: 40 * time.Minute,
 	},
 	// AT-07 (T04): b1 behind NAT B and c1 behind NAT C, no DHT. r1 on the
 	// routed LAN a is a public relay (`umbravox relay`). b1 and c1 use it
@@ -317,7 +339,7 @@ func vmTestnet(args []string) int {
 	ctx, release := tnContext(sc.deadline)
 	defer release()
 
-	r.captured = sc.capture
+	r.captured, r.links = sc.capture, sc.links
 	tnSetAddresses(sc.topo)
 	if r.start(ctx, image, stage, sc) {
 		sc.run(r)
@@ -406,11 +428,17 @@ func (r *tnRun) capturePath() string { return filepath.Join(r.out, "link.pcap") 
 
 // captureFor is where client's link is captured, or empty.
 func (r *tnRun) captureFor(client string) string {
-	if client != r.captured {
-		return ""
+	if client == r.captured {
+		return r.capturePath()
 	}
-	return r.capturePath()
+	if slices.Contains(r.links, client) {
+		return r.linkPath(client)
+	}
+	return ""
 }
+
+// linkPath is the capture of one of the run's linked clients.
+func (r *tnRun) linkPath(client string) string { return filepath.Join(r.out, "link-"+client+".pcap") }
 
 // recordPackage writes what the clients install to the run's output.
 func (r *tnRun) recordPackage() error {
@@ -947,6 +975,7 @@ func tnDHT(r *tnRun) {
 	if !r.publishEntry(entry) {
 		return
 	}
+	r.serverNames("u1", "u2")
 	if !r.tooSmallThenPublished() {
 		return
 	}
@@ -957,7 +986,12 @@ func tnDHT(r *tnRun) {
 	if !r.pairUp("u1", "u2", fps) {
 		return
 	}
-	tnChurn(r, fps["u1"])
+	r.churnThenSearch(fps)
+}
+
+// churnThenSearch: after the churn's session, what the nodes keep (UAT-26).
+func (r *tnRun) churnThenSearch(fps map[string]string) bool {
+	return tnChurn(r, fps["u1"]) && r.dhtServersHoldNothing(fps)
 }
 
 // bootstrapEntry launches s1 and reads the DHT bootstrap entry it shows.
@@ -1007,7 +1041,7 @@ func (r *tnRun) joinDHT(names ...string) bool {
 // tnChurn: u1 moves from .10 to .20 and restarts, advertising the new
 // address; the address in its card is gone. u2 restarts too, so no session
 // from before the move is left to be reused.
-func tnChurn(r *tnRun, u1fp string) {
+func tnChurn(r *tnRun, u1fp string) bool {
 	oldAddr := tnClientAddr["u1"]
 	l := strings.TrimSuffix(oldAddr, ".10")
 	newAddr := l + ".20"
@@ -1020,20 +1054,20 @@ func tnChurn(r *tnRun, u1fp string) {
 	}, "\n")
 	mark := r.terms["u1"].Screen.RawLen()
 	if !r.restartApp("u1", move+"\n"+testnet.LogMarkScript) {
-		return
+		return false
 	}
 	if !r.expectCtl(r.clients["u2"], "u2 cannot reach u1's old address", "ping -c 2 -W 2 "+oldAddr+" >/dev/null", 1, 30*time.Second) {
-		return
+		return false
 	}
 	// The restarted u1 publishes at its first round, or at a later tick
 	// once it knows nodes in enough networks; then u2 can look it up.
 	if !r.waitLog("u1", "u1 publishes again after the move", `presence\.card\.announce`) {
-		return
+		return false
 	}
 	if !r.step("u1's DHT runs after the restart", tnExpectContains(r.terms["u1"].Screen.RawSince(mark), "DHT participation enabled")) {
-		return
+		return false
 	}
-	r.connectAndChat("u2", "u1", u1fp)
+	return r.connectAndChat("u2", "u1", u1fp)
 }
 
 // publishEntry writes the DHT TXT record with the bootstrap entry and
@@ -1385,6 +1419,7 @@ func tnNAT(r *tnRun) {
 	if !ok {
 		return
 	}
+	r.serverNames("b1", "c1")
 	if !r.natsSeparate() {
 		return
 	}
@@ -1406,7 +1441,13 @@ func tnNAT(r *tnRun) {
 	if !r.restartApp("b1", "conf_set relay_only on") {
 		return
 	}
-	r.relayChat("b1", "c1", fps["c1"], "penumbra")
+	r.penumbraThenSearch(fps)
+}
+
+// penumbraThenSearch: after the relay-only chat, what the relay keeps
+// (UAT-26).
+func (r *tnRun) penumbraThenSearch(fps map[string]string) bool {
+	return r.relayChat("b1", "c1", fps["c1"], "penumbra") && r.relayHoldsNothing(fps)
 }
 
 // relayEntry reads the relay entry r1 shows.
