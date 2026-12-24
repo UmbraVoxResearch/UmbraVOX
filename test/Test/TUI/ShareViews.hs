@@ -40,7 +40,8 @@ runTests :: IO Bool
 runTests = withLoopback $ do
     putStrLn "[share-views] QR view, text, save and copy of the contact card"
     and <$> sequence
-        [ testSameBytes, testOwnFingerprint, testLongestLink, testSizes, testSmall, testSave, testLinks, testNewCard, testLock ]
+        [ testSameBytes, testOwnFingerprint, testLongestLink, testSizes, testSmall, testSave, testLinks
+        , testNewCard, testLock ]
 
 -- Setup -----------------------------------------------------------------------
 
