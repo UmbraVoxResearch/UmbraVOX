@@ -72,7 +72,7 @@ Last updated: 2026-12-24 05:20 (merging all lanes into one; `dht` passes; no cla
   UAT-CLOSEOUT.md, the full `./uv verify`, the reviewer documents, then the candidate runs.
 - No claim is without a test any more (UAT-18 3-, UAT-21 2+, UAT-26 3- closed). UAT-01 7- is done: a reseed that failed could be forgotten (A106), fixed.
 - `manifest` passed all 77 steps, `nat` all 90 and `dht` all 122 on 9cc0bceb. Lane E's tests (2026-12-24)
-  closed 26 of the 48 partly covered claims; `uat-power` and the new steps and cases 18 more; 4 are left, sorted in [UAT-CLOSEOUT.md](UAT-CLOSEOUT.md), most of them
+  closed 26 of the 48 partly covered claims; `uat-power` and the new steps and cases 18 more; 6 are left, sorted in [UAT-CLOSEOUT.md](UAT-CLOSEOUT.md), most of them
   needing a suite case. Lane E's suite tests found no product fault. All lanes are finished and
   combined; **62203d82 passed the full gates 2026-12-24 14:30 and is on `main`**. The single lane works now: `uat-power` is done;
   45542030 holds new installed-app steps for group 3. On it (package `9d97bcfb...2c37`, the same digest from two
@@ -81,7 +81,11 @@ Last updated: 2026-12-24 05:20 (merging all lanes into one; `dht` passes; no cla
   never tried again, so an app started without network stays "Joining" until it is restarted. Fixed: the
   starting nodes go in again when no dialable node is left, and "Joined" needs an answer (`dht-service`, `privacy-dialog`, red
   first; strict suites green). `manifest`: 92 of 92 on c30ff5dd.
-  Four of the last 8 claims are closed by suite cases; 4 are left (UAT-CLOSEOUT.md). The full `./uv verify` runs in lane-d.
+  Four of the last 8 claims are closed by suite cases.
+- **Second product fault, from the review of UAT-14 5-:** the Find Nearby consent was one switch for every network, against
+  D02-B: after a start or unlock the app announced itself on any network, a VPN too. Decided as L22-17; lane-c makes it
+  (`nearby-network.md`). UAT-02 1+ and 23 2+ went back to PARTLY; 6 are left (UAT-CLOSEOUT.md). Lane-b has the last installed-app
+  steps (`last-steps.md`). The full `./uv verify` runs in lane-d.
 - Pushed on the owner's request, 2026-12-24 05:00, WITHOUT the full gates: branch `wip/2026-12-24-lead` (the combined
   commits after 12414a4d) and snapshots of unfinished work, `wip/2026-12-24-lane-a` (proofs), `-lane-c` (durable
   saves), `-lane-d` (`uat-power` disk), `-lane-e` (acceptance claims), `-lane-f` (fingerprint copy, package check).

@@ -21,6 +21,6 @@ against a deliberate product fault. Still PARTLY from these groups: UAT-05 3-, 1
 26 1+; the register says what is missing at each. UAT-08 2+ is closed by `uat-power`. The new
 steps on the installed app closed 11 claims of group 3; after a product fault was fixed, `manifest`
 closed UAT-17 1+ and 22 3- too. Suite cases then closed
-15 2-, 15 3-, 18 1+ and 24 3-. 4 claims are PARTLY: 05 3- (the 10-minute wait, to run on the installed app), 14 5-
-(interfaces, to be decided), 26 1+ and 32 2+ (the guide's commands, to run on the installed app). The last two ask
+15 2-, 15 3-, 18 1+ and 24 3-. 6 claims are PARTLY: 05 3- (the 10-minute wait, to run on the installed app), 14 5-,
+02 1+ and 23 2+ (consent per network, D02-B, a product fault found in the review: L22-17), 26 1+ and 32 2+ (the guide's commands, to run on the installed app). The last two ask
 for documents (FINISH-PRODUCTION-MVP.md: "documented rotation/health", "documented install/update/uninstall").
