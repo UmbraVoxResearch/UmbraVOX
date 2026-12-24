@@ -29,7 +29,19 @@ func TestUATNoTraceScript(t *testing.T) {
 }
 
 func TestUATScriptsParse(t *testing.T) {
-	for _, s := range []string{UATStopScript, UATRefusedStartScript, UATPortScript("10.77.1.10", 7853)} {
+	cut, err := CutScript("uat-cut", "a1", "10.77.1.10", "a2", "10.77.1.11")
+	if err != nil || strings.Count(cut, "counter drop") != 2 {
+		t.Fatalf("cut script: %v %s", err, cut)
+	}
+	uncut, err := UncutScript("uat-cut")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CutScript("counter", "a1", "10.77.1.10", "a2", "10.77.1.11"); err == nil {
+		t.Error("a keyword chain was accepted")
+	}
+	for _, s := range []string{cut, uncut, UATKillScript, UATStopScript, UATRefusedStartScript,
+		UATPortScript("10.77.1.10", 7853)} {
 		if out, err := exec.Command("bash", "-n", "-c", s).CombinedOutput(); err != nil {
 			t.Errorf("bash -n: %v %s", err, out)
 		}
@@ -57,8 +69,11 @@ func TestUATTextsMatchSource(t *testing.T) {
 		"src/UmbraVox/TUI/Requests.hs":                 {"Ignored; the request is closed"},
 		"src/UmbraVox/TUI/Contacts/AddContact.hs":      {`("Save only", save)`},
 		"src/UmbraVox/TUI/Contacts/Requests.hs":        {`("Send again", resend)`, "Outgoing, not accepted yet: "},
-		"src/UmbraVox/TUI/Contacts/Manage.hs":          {`("Block now", block st fp)`, "No contacts yet."},
+		"src/UmbraVox/TUI/Contacts/Manage.hs":          {`("Block now", block st fp)`, "No contacts yet.", "Accepted contact."},
 		"src/UmbraVox/TUI/Contacts/NewConversation.hs": {"No accepted contacts yet."},
+		"src/UmbraVox/App/Types.hs":                    {`-> "delivery unknown"`, `-> "delivered"`, `-> "sent"`},
+		"src/UmbraVox/App/Delivery.hs":                 {"[Some messages may not have arrived."},
+		"src/UmbraVox/TUI/Composer.hs":                 {"Session offline: reconnect first"},
 	} {
 		src := source(t, file)
 		for _, s := range texts {

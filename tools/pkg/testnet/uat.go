@@ -54,6 +54,42 @@ func (t *Term) BlockedContacts() error { return t.ContactsMenu("Blocked Contacts
 
 var uatWord = regexp.MustCompile(`^[a-z0-9]{8,}$`)
 
+// UATKillScript kills the installed client with SIGKILL (no clean exit). It
+// fails when there is no client to kill or one survives.
+const UATKillScript = `pgrep -f ` + InstallDir + `/ >/dev/null || { echo "control: no client process to kill"; exit 1; }
+pkill -KILL -f ` + InstallDir + `/
+for i in $(seq 1 50); do pgrep -f ` + InstallDir + `/ >/dev/null || exit 0; sleep 0.2; done
+echo "the client survived SIGKILL"
+exit 1`
+
+// CutScript drops, in chain of the network VM's table, every TCP frame
+// between clients a and b (at addresses aAddr and bAddr), with a counter.
+func CutScript(chain, a, aAddr, b, bAddr string) (string, error) {
+	if !nftIdent.MatchString(chain) || nftKeywords[chain] || !ident(a, 8) || !ident(b, 8) {
+		return "", fmt.Errorf("bad cut: chain %q between %q and %q", chain, a, b)
+	}
+	if !nftRule.MatchString(aAddr) || !nftRule.MatchString(bAddr) {
+		return "", fmt.Errorf("bad address %q or %q", aAddr, bAddr)
+	}
+	var s strings.Builder
+	fmt.Fprintf(&s, "nft list table bridge %s >/dev/null 2>&1 || nft add table bridge %s\n", tnTable, tnTable)
+	fmt.Fprintf(&s, "nft add chain bridge %s %s '{ type filter hook prerouting priority -10; policy accept; }' || exit 1\n",
+		tnTable, chain)
+	for _, leg := range [][2]string{{a, bAddr}, {b, aAddr}} {
+		fmt.Fprintf(&s, "nft add rule bridge %s %s iifname \"$(cat /run/tn/nic-%s)\" ip daddr %s "+
+			"ip protocol tcp counter drop || exit 1\n", tnTable, chain, leg[0], leg[1])
+	}
+	return s.String(), nil
+}
+
+// UncutScript removes the drop rules of CutScript.
+func UncutScript(chain string) (string, error) {
+	if !nftIdent.MatchString(chain) || nftKeywords[chain] {
+		return "", fmt.Errorf("bad nft chain name %q", chain)
+	}
+	return fmt.Sprintf("nft flush chain bridge %s %s && nft delete chain bridge %s %s", tnTable, chain, tnTable, chain), nil
+}
+
 // UATNoTraceScript fails when marker (the text of the chat messages) or
 // secret (the store passphrase) is in any file of the client VM's writable
 // trees: no message or passphrase is on disk. Control: a file holding the

@@ -13,7 +13,7 @@ import (
 
 // The UAT scenarios are registered, valid, within 60 minutes and 3 VMs.
 func TestUATScenarios(t *testing.T) {
-	for _, n := range []string{"uat", "uat-relay"} {
+	for _, n := range []string{"uat", "uat-relay", "uat-crash"} {
 		sc, ok := tnScenarios[n]
 		if !ok {
 			t.Fatalf("%s is not registered", n)
@@ -46,13 +46,10 @@ func TestUATStepsAreRecordedBothWays(t *testing.T) {
 	}
 }
 
-// uat-relay captures the link of its relay node; no other scenario captures.
-func TestOnlyUATRelayCaptures(t *testing.T) {
+// uat captures a1's link and uat-relay its relay node's; no other captures.
+func TestUATCaptures(t *testing.T) {
 	for n, sc := range tnScenarios {
-		want := ""
-		if n == "uat-relay" {
-			want = "r1"
-		}
+		want := map[string]string{"uat": "a1", "uat-relay": "r1"}[n]
 		if sc.capture != want {
 			t.Errorf("%s captures %q, expected %q", n, sc.capture, want)
 		}
@@ -76,6 +73,44 @@ func TestUATCaptureChecks(t *testing.T) {
 	}
 	if uatFound(all, "", false) == nil || uatFound(all, "absent", true) == nil {
 		t.Error("an empty or absent string passed")
+	}
+}
+
+// The direct capture needs both directions, the peer's line no delivery
+// word, and the contact list exactly one row.
+func TestUATDeliveryAndListChecks(t *testing.T) {
+	tnSetAddresses(tnScenarios["uat"].topo)
+	a1, a2 := tnClientAddr["a1"], tnClientAddr["a2"]
+	leg := func(s, d string) testnet.Packet {
+		return testnet.Packet{Src: s, Dst: d, SrcPort: 40000, DstPort: tnDirectPort, Payload: make([]byte, 9)}
+	}
+	both := []testnet.Packet{leg(a1, a2), leg(a2, a1)}
+	if err := directLegs(both, 9); err != nil {
+		t.Error(err)
+	}
+	if directLegs(both[:1], 9) == nil || directLegs(both, 10) == nil {
+		t.Error("a missing or short direction was accepted")
+	}
+}
+
+// The peer's line has no delivery word, the contact list exactly one row and
+// the dropped frames are the sender's.
+func TestUATLineAndListChecks(t *testing.T) {
+	if bareLine("[10:00] a: hi", "hi") != nil || bareLine("[10:00] a (delivered): hi", "hi") == nil ||
+		bareLine("", "hi") == nil {
+		t.Error("bareLine")
+	}
+}
+
+func TestUATContactAndCutChecks(t *testing.T) {
+	one := []string{"Your contacts:", "", "1. (no name) abcd1234 verified", "*[ View 1 ]*"}
+	if oneContact(one, "abcd1234") != nil || oneContact(append(one, "2. x abcd1234 pending"), "abcd1234") == nil ||
+		oneContact(one, "ffff0000") == nil || oneContact(nil, "abcd1234") == nil {
+		t.Error("oneContact")
+	}
+	if firstRuleCounted("counter packets 3 bytes 9\ncounter packets 0 bytes 0") != nil ||
+		firstRuleCounted("counter packets 0 bytes 0\ncounter packets 3 bytes 9") == nil {
+		t.Error("firstRuleCounted")
 	}
 }
 

@@ -23,6 +23,7 @@ func init() {
 		clients:  tnAppClient,
 		run:      tnUAT,
 		deadline: 60 * time.Minute,
+		capture:  "a1",
 	}
 	// UAT-16: relay-only suppresses every direct, LAN, DHT and DNS path;
 	// see tnUATRelay.
@@ -62,7 +63,12 @@ func tnUAT(r *tnRun) {
 		return
 	}
 	_ = r.uatWrongPassphrase("a1", fps["a1"]) && r.uatFirstContact(fps) && r.uatChat(fps) &&
-		r.uatLock(fps) && r.uatBlock(fps) && r.uatReset(fps)
+		r.uatLock(fps) && r.uatBlock(fps) && r.uatLast(fps)
+}
+
+// uatLast: the reset, then the search of everything the run put on the wire.
+func (r *tnRun) uatLast(fps map[string]string) bool {
+	return r.uatReset(fps) && r.uatWireClean()
 }
 
 // uatWrongPassphrase (UAT-01): three wrong entries end the start and leave
@@ -252,7 +258,7 @@ func (r *tnRun) uatDeclineIt(fps map[string]string) bool {
 // passphrase is on disk.
 func (r *tnRun) uatChat(fps map[string]string) bool {
 	return r.restartApp("a1", "") && r.restartApp("a2", "") && r.uatKept(fps) && r.uatUnicode() &&
-		r.uatPaste() && r.uatNoTrace()
+		r.uatPaste() && r.uatDirectWire() && r.uatDelivery(fps) && r.uatNoTrace()
 }
 
 func (r *tnRun) uatKept(fps map[string]string) bool {
