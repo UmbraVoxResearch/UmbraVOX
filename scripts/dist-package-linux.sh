@@ -148,6 +148,22 @@ for f in "$ROOT"/libexec/* "$ROOT"/lib/*; do
   case "$f" in */ld-linux-x86-64.so.2) continue;; esac
   patchelf --remove-rpath "$f"
 done
+# No hidden reference crypto (L22-16): read while the symbols are there.  The
+# library archive of this build is the control that the search can find the
+# Haskell references; then the ISA gate on this strict build.
+reflib=$(find "$BUILDDIR" -type f -name 'libHSUmbraVox-*.a' ! -name '*_p.a')
+[ -n "$reflib" ] && [ "$(printf '%s\n' "$reflib" | wc -l)" -eq 1 ] || fail "not exactly one library archive under $BUILDDIR: $reflib"
+# The development test program, when this cache holds it, is a second control.
+ctl=()
+testbin=$(find "$SRC/dist-newstyle/build" -type f -name umbravox-test -perm -u+x 2>/dev/null | head -1)
+[ -z "$testbin" ] || ctl=(--control-exe "$testbin")
+SECONDS=0
+bash "$SRC/scripts/check-reference-crypto.sh" --control-lib "$reflib" "${ctl[@]}" "$ROOT/libexec/umbravox" "$ROOT/libexec/umbravox-headless" \
+  || fail "reference crypto in a packaged executable (L22-16)"
+pass "no reference or test-oracle code in the packaged executables (${SECONDS}s)"
+SECONDS=0
+bash "$SRC/scripts/check-isa-baseline.sh" --strict-build "$BUILDDIR" || fail "ISA baseline of the strict build"
+pass "ISA baseline of the strict build (${SECONDS}s)"
 strip "$ROOT"/libexec/*
 # The library list for the provenance and BUNDLED-LIBRARIES.txt: the digest
 # of each library as packaged (after the steps above), its name and the

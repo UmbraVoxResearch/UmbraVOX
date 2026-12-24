@@ -23,7 +23,7 @@ fixes; `nat` passed all 90 steps with its server search, and the new `manifest` 
 
 The plan for the partly covered claims is in [UAT-CLOSEOUT.md](UAT-CLOSEOUT.md).
 
-**Counts (149 claims):** COVERED 92, PARTLY 49, MISSING 0, NOT APPLICABLE 1, HUMAN 7.
+**Counts (149 claims):** COVERED 93, PARTLY 48, MISSING 0, NOT APPLICABLE 1, HUMAN 7.
 
 `composer`, `identity-warning`, `contacts`, `contacts-manage`, `nearby`, `share-views` and `hardening-tcp` now also run
 in the strict build (`./uv test secure-mvp-strict`): where a row below gives them as D, read D,S.
@@ -343,7 +343,7 @@ Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict _____
 | 1+ | Four navigation sections and allowed workflows only | D22-23, D22-25, D22-47 | `mvp-scope` menus; `tui-screens` | S,D | PARTLY |
 | 2+ | Keyboard accessibility and useful errors | D22-11, D22-44, D22-45 | Agent run, then study with people | - | HUMAN |
 | 3- | Excluded surfaces unreachable by TUI, CLI, config, headless, wire | S1, S2, D04-A | `mvp-scope`, `mvp-gate`, `tui-actions` file refusal; `at-10` CLI and headless | S,I | COVERED |
-| 4- | No hidden production reference crypto | D06-C | `./uv check` provenance and ISA gates (not an installed test) | G | PARTLY |
+| 4- | No hidden production reference crypto | D06-C, L22-16 | Every package build reads the two strict executables it packages, before their symbols are removed: none of 14 reference modules and 187 test-oracle symbols is in them. Controls: the same search finds them in the test program and the library archive; prepared executables with one of each, without symbols or empty are refused. The ISA gate reads the strict build too | S,G | COVERED |
 
 Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict ______ ; reviewer ______
 

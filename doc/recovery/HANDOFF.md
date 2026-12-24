@@ -71,7 +71,7 @@ Last updated: 2026-12-24 05:20 (merging all lanes into one; `dht` passes; no cla
   does, in this order: `uat-power` (red without the save fix, then green), the installed-app steps of group 3 in
   UAT-CLOSEOUT.md, the full `./uv verify`, the reviewer documents, then the candidate runs.
 - No claim is without a test any more (UAT-18 3-, UAT-21 2+, UAT-26 3- closed). UAT-01 7- is done: a reseed that failed could be forgotten (A106), fixed.
-- `manifest` passed all 77 steps, `nat` all 90 and `dht` all 122 on 9cc0bceb. The 50 partly covered claims are sorted in
+- `manifest` passed all 77 steps, `nat` all 90 and `dht` all 122 on 9cc0bceb. The 48 partly covered claims are sorted in
   [UAT-CLOSEOUT.md](UAT-CLOSEOUT.md): lane E takes groups 1, 2 and 4; group 3 (installed app) follows in the single lane.
 - The next push does not wait for the proofs: full gates once lane C's save fix is combined.
 - Pushed on the owner's request, 2026-12-24 05:00, WITHOUT the full gates: branch `wip/2026-12-24-lead` (the combined

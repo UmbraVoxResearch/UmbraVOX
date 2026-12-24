@@ -36,8 +36,19 @@
 #    nowhere: its old object still defines mlkem768_link_probe).
 #
 # Run inside the dev VM (via `./uv check isa-baseline`); needs a prior build.
+# The strict build (the one that is packaged, L22-16) is read too: its
+# objects' instructions and its executables' symbols.  `./uv check` does so
+# when dist-newstyle/mvp-profile is there; scripts/dist-package-linux.sh runs
+# `--strict-build DIR`, only that part, on the build it packages.
 set -u
 cd "$(dirname "$0")/.." || exit 2
+
+strict_only=""
+strict_dir=dist-newstyle/mvp-profile
+if [ $# -gt 0 ]; then
+  [ $# -eq 2 ] && [ "$1" = --strict-build ] && [ -n "$2" ] || { echo "usage: $0 [--strict-build DIR]" >&2; exit 2; }
+  strict_only=1; strict_dir=$2
+fi
 
 fail=0
 say_fail() { echo "  FAIL: $*"; fail=1; }
@@ -118,6 +129,59 @@ defs=$(grep -rlE '^[a-z_]*[[:space:]]*\**[[:space:]]*umbravox_aes256gcm_(encrypt
   || say_fail "umbravox_aes256gcm_encrypt/decrypt are defined in: ${defs:-nothing}; expected only csrc/extracted/aesgcm.c"
 grep -q 'Impl_AES256GCM_Api_aes256_gcm_encrypt' csrc/extracted/aesgcm.c \
   || say_fail "csrc/extracted/aesgcm.c no longer calls the extracted implementation"
+
+# ---------------------------------------------------------------------------
+# The strict build (L22-16).
+# ---------------------------------------------------------------------------
+ext_re='aes(enc|enclast|dec|declast|keygenassist|imc)|pclmulqdq|vpclmulqdq|sha1(msg1|msg2|nexte|rnds4)|sha256(msg1|msg2|rnds2)|sha512[a-z0-9]*'
+check_strict() {
+  local cabal_sources objs o rel src x syms bad dis hits re n=0
+  [ -d "$strict_dir/build" ] || { say_fail "no strict build under $strict_dir"; return; }
+  cabal_sources=$(printf '%s\n' "$cabal_code" | grep -oE '(^|[[:space:]])csrc/[^[:space:],]+\.(c|S|s|cpp|cc)' | sed -E 's/^[[:space:]]+//')
+  objs=$(find "$strict_dir/build" -path '*/UmbraVox-*/build/*' -name '*.o' | sort)
+  [ -n "$objs" ] || { say_fail "no objects under $strict_dir/build"; return; }
+  echo "[isa-baseline] strict build: instructions of the objects under $strict_dir"
+  for o in $objs; do
+    re='^v[a-z0-9]+$'
+    case "$o" in
+      */build/csrc/*.o)
+        # Leftovers of removed or delisted sources are not linked.
+        rel=${o##*/build/}; rel=${rel%.o}
+        for src in "$rel.c" "$rel.S" "$rel.s" "$rel.cpp" "$rel.cc" ""; do
+          [ -n "$src" ] && [ -e "$src" ] && printf '%s\n' "$cabal_sources" | grep -qxF "$src" && break
+        done
+        [ -n "$src" ] || continue
+        re="^(v[a-z0-9]+|$ext_re|cpuid|xgetbv|xsetbv)\$" ;;
+    esac
+    dis=$(objdump -d --no-show-raw-insn "$o" 2>&1) || { say_fail "$o could not be disassembled"; continue; }
+    hits=$(echo "$dis" | awk -v re="$re" '$1 ~ /:$/ && $2 ~ re && $2 !~ /^(vmcall|vmlaunch|vmresume|vmmcall|vmxoff|vmxon|vmptrld|vmptrst|vmclear|vmread|vmwrite|verr|verw)$/ {print $2}' | sort | uniq -c)
+    [ -z "$hits" ] || { echo "$hits" | head -5 | sed 's/^/        /'; say_fail "$o holds instructions outside the baseline"; }
+  done
+  echo "[isa-baseline] strict build: symbols of the shipped executables"
+  for x in $(find "$strict_dir/build" -type f -perm -u+x \( -name umbravox -o -name umbravox-headless \) | sort); do
+    n=$((n+1))
+    syms=$(nm "$x" 2>/dev/null) || { say_fail "cannot read the symbol table of $x"; continue; }
+    [ -n "$syms" ] || { say_fail "the symbol table of $x is empty (stripped binary?)"; continue; }
+    bad=$(echo "$syms" | grep -E ' [A-Za-z] (EverCrypt_|Vale_AEAD|Vale_aes|Hacl_AEAD_AES|Hacl_(AEAD_Chacha20Poly1305_Simd|Chacha20_Vec|MAC_Poly1305_Simd)(128|256)_)' | head -3)
+    [ -z "$bad" ] || { echo "$bad" | sed 's/^/        /'; say_fail "$x holds a removed implementation (T09, M36E.3)"; }
+    for re in Impl_AES256GCM_Api_aes256_gcm_encrypt umbravox_aes256gcm_encrypt Impl_SHA256_Api_sha256 sha256_hash; do
+      [ "$(echo "$syms" | grep -cE " [TtWw] $re\$")" -eq 1 ] || say_fail "$x does not define $re exactly once"
+    done
+    bad=$(echo "$syms" | grep -E ' [TtWwDdRr] (UmbraVox[A-Za-z0-9]*_UmbraVoxziCryptozi(Generatedzi(FFIzi)?)?VRF_|vrf_link_probe$|vrf$)' | head -3)
+    [ -z "$bad" ] || { echo "$bad" | sed 's/^/        /'; say_fail "$x holds VRF code (T14)"; }
+  done
+  [ "$n" -eq 2 ] || say_fail "expected the executables umbravox and umbravox-headless under $strict_dir, found $n"
+}
+if [ -n "$strict_only" ]; then
+  check_strict
+  [ "$fail" -eq 0 ] && echo "[isa-baseline] strict build OK"
+  exit "$fail"
+fi
+if [ -d "$strict_dir/build" ]; then
+  check_strict
+else
+  echo "[isa-baseline] NOTE: no strict build under $strict_dir; packaging checks the build it packages"
+fi
 
 # ---------------------------------------------------------------------------
 # 2. Object-level scan of the build tree (needs ./uv build first).
@@ -230,7 +294,6 @@ done
 
 # Cryptographic extension instructions and cpuid: in no object (M36E.3
 # removed the last cpuid user, the probe of the ChaCha20-Poly1305 dispatch).
-ext_re='aes(enc|enclast|dec|declast|keygenassist|imc)|pclmulqdq|vpclmulqdq|sha1(msg1|msg2|nexte|rnds4)|sha256(msg1|msg2|rnds2)|sha512[a-z0-9]*'
 echo "[isa-baseline] T09: scanning $(echo "$cobjs" | wc -l) C/asm objects for AES-NI/PCLMULQDQ/SHA-extension/cpuid instructions"
 echo "$cobjs" | while read -r o; do
   base=${o##*/}
