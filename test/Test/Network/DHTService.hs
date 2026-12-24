@@ -5,8 +5,10 @@
 -- TCP loopback RPC through Noise IK.
 module Test.Network.DHTService (runTests) where
 
-import Control.Concurrent (threadDelay)
-import Control.Exception (IOException, try)
+import Control.Concurrent (forkIO, killThread, threadDelay)
+import Control.Exception (IOException, bracket, try)
+import Control.Monad (forever)
+import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import qualified Data.ByteString as BS
 import System.Timeout (timeout)
 
@@ -14,7 +16,7 @@ import Test.Util (assertEq)
 import qualified UmbraVox.Network.Transport as TCP
 import UmbraVox.App.Defaults (connectTimeoutUs)
 import UmbraVox.Network.DHT (DHTState(..))
-import UmbraVox.Network.DHT.RoutingTable (lookupNode)
+import UmbraVox.Network.DHT.RoutingTable (isConnected, lookupNode)
 import UmbraVox.Network.DHT.Service
 import UmbraVox.Network.DHT.Transport
 import UmbraVox.Network.DHT.Types (DHTMessage(..), DHTNode(..), deriveNodeId)
@@ -32,6 +34,8 @@ runTests = do
         , testServiceLifecycle
         , testServiceRPCOverTCP
         , testRefusalDoesNotDelayAccept
+        , testStartingNodeComesUpLater
+        , testStartingNodesLeftAlone
         ]
     let passed = length (filter id results)
     putStrLn $ "[DHTService] " ++ show passed ++ "/" ++ show (length results) ++ " passed."
@@ -225,3 +229,82 @@ testRefusalDoesNotDelayAccept = do
             x <- assertEq "a refused peer that never closes delays no other accept" (True, True) (a, b)
             y <- assertEq "the node still answers after refusing" (Just (Pong self)) pong
             pure (x && y)
+
+-- | A node that counts the connections made to it and closes each one.
+countingNode :: Int -> (IO Int -> IO a) -> IO a
+countingNode port act = do
+    dials <- newIORef (0 :: Int)
+    bracket (TCP.listenOn port) TCP.closeListener $ \listener ->
+        bracket (forkIO (forever (TCP.accept listener >>= \t -> do
+                    atomicModifyIORef' dials (\n -> (n + 1, ()))
+                    TCP.close t)))
+            killThread (\_ -> act (readIORef dials))
+
+-- | The starting entry for a node with this key on a loopback port.
+entryFor :: DHTNodeIdentity -> Int -> String
+entryFor ident port = "127.0.0.1:" ++ show port ++ "#" ++ encodeHex (niPublic ident)
+
+fastRounds :: [String] -> DHTServiceConfig
+fastRounds boot = (defaultDHTServiceConfig servicePort)
+    { dscBootstrapNodes = boot, dscMaintainSeconds = 1
+    , dscTransport = defaultDHTTransportConfig { dtcTimeoutUs = 3 * 1000000 } }
+
+waitFor :: Int -> IO Bool -> IO Bool
+waitFor tries check = do
+    ok <- check
+    if ok || tries <= 0 then pure ok else threadDelay 100000 >> waitFor (tries - 1) check
+
+withService :: Maybe DHTNodeIdentity -> DHTServiceConfig -> (DHTService -> IO Bool) -> IO Bool
+withService ident cfg act = do
+    r <- startDHTServiceWith ident cfg Nothing
+    case r of
+        Left e -> putStrLn ("  FAIL: service did not start: " ++ e) >> pure False
+        Right dsv -> do
+            ok <- act dsv
+            stopDHTService dsv
+            pure ok
+
+-- | The only starting node is down at the start and comes up later with the
+-- same key and port: the node joins without a restart.
+testStartingNodeComesUpLater :: IO Bool
+testStartingNodeComesUpLater = do
+    ident <- genNodeIdentity
+    let seedPort = servicePort + 1000
+    withService Nothing (fastRounds [entryFor ident seedPort]) $ \joiner -> do
+        let rt = dhRoutingTable (dsvState joiner)
+        gone <- waitFor 80 (null <$> lookupNode rt (niNodeId ident))
+        a <- assertEq "the silent starting node left the table" True gone
+        b <- withService (Just ident) (defaultDHTServiceConfig seedPort) $ \_ -> do
+            joined <- waitFor 80 (isConnected rt (niNodeId ident))
+            assertEq "joined once the starting node came up" True joined
+        pure (a && b)
+
+-- | A starting node is dialled again only while the table has no node, and
+-- never after the service stopped.
+testStartingNodesLeftAlone :: IO Bool
+testStartingNodesLeftAlone = do
+    up <- genNodeIdentity
+    silent <- genNodeIdentity
+    let upPort = servicePort + 1000
+        silentPort = servicePort + 1001
+    countingNode silentPort $ \dials -> do
+        a <- withService (Just up) (defaultDHTServiceConfig upPort) $ \_ ->
+            withService Nothing (fastRounds [entryFor up upPort, entryFor silent silentPort]) $ \joiner -> do
+                joined <- waitFor 80 (isConnected (dhRoutingTable (dsvState joiner)) (niNodeId up))
+                threadDelay 2500000
+                before <- dials
+                threadDelay 3000000
+                after <- dials
+                assertEq "with an answering node the starting nodes stay out" (True, True, before)
+                    (joined, before > 0, after)
+        start <- dials
+        again <- newIORef 0
+        b <- withService Nothing (fastRounds [entryFor silent silentPort]) $ \_ -> do
+            redialled <- waitFor 200 ((>= start + 8) <$> dials)
+            assertEq "an empty table dials the starting node again" True redialled
+        threadDelay 500000
+        dials >>= \n -> atomicModifyIORef' again (const (n, ()))
+        threadDelay 3000000
+        stopped <- readIORef again
+        c <- dials >>= assertEq "nothing dials after stop" stopped
+        pure (a && b && c)

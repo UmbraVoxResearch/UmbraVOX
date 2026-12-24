@@ -11,6 +11,7 @@ module UmbraVox.App.Connectivity
     , routeText
     ) where
 
+import Control.Monad (filterM)
 import Data.IORef (readIORef)
 import Data.List (isPrefixOf)
 import GHC.Conc (ThreadStatus(..), threadStatus)
@@ -20,8 +21,9 @@ import UmbraVox.App.Nearby (nearbyPeers)
 import UmbraVox.App.Types (SessionInfo(..))
 import UmbraVox.BuildProfile (buildSupportsDiscovery)
 import UmbraVox.Network.DHT (DHTState(..))
-import UmbraVox.Network.DHT.RoutingTable (findClosestAddressed)
+import UmbraVox.Network.DHT.RoutingTable (findClosestAddressed, isConnected)
 import UmbraVox.Network.DHT.Service (DHTService(..))
+import UmbraVox.Network.DHT.Types (DHTNode(..))
 import UmbraVox.Network.Discovery (DiscoveryManager(..))
 import UmbraVox.Network.TransportClass (anyInfo)
 
@@ -62,10 +64,12 @@ internetState cfg = do
         case service of
             Just s | on -> do
                 let table = dsvState s
-                nodes <- length <$> findClosestAddressed (dhRoutingTable table) (dhSelfId table) 100
-                pure $ if nodes == 0
+                nodes <- findClosestAddressed (dhRoutingTable table) (dhSelfId table) 100
+                -- A starting node is in the table before it has answered.
+                answered <- filterM (isConnected (dhRoutingTable table) . dhtNodeId) nodes
+                pure $ if null answered
                     then NetJoining "no other node reached yet"
-                    else NetJoined (show nodes ++ " node(s) known")
+                    else NetJoined (show (length nodes) ++ " node(s) known")
             _ -> pure (NetUnavailable "could not start")
 
 localState :: AppConfig -> IO NetState

@@ -42,11 +42,12 @@ module UmbraVox.Network.DHT.Service
 import Control.Concurrent (ThreadId, forkIO, killThread, threadDelay)
 import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVar, writeTVar)
 import Control.Exception (SomeException, catch, finally, try)
-import Control.Monad (filterM, foldM, unless, void, when)
+import Control.Monad (filterM, unless, void, when)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import Data.Char (digitToInt, isDigit, isHexDigit)
 import Data.IORef
+import Data.Maybe (catMaybes)
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word8)
 import Numeric (showHex)
@@ -267,8 +268,9 @@ startDHTServiceWith
 startDHTServiceWith mIdent cfg mAnnounce = do
     ident <- maybe genNodeIdentity pure mIdent
     st <- newDHTState (dscDHT cfg) (niPublic ident) Nothing
-    seeded <- foldM (seed st) (0 :: Int) (dscBootstrapNodes cfg)
-    if not (null (dscBootstrapNodes cfg)) && seeded == 0
+    starting <- catMaybes <$> mapM parseBootstrapNode (dscBootstrapNodes cfg)
+    insertAll st starting
+    if not (null (dscBootstrapNodes cfg)) && null starting
         then pure (Left "DHT: no bootstrap node parsed (expected host:port#keyhex)")
         else do
             transport <- newDHTTransport ident (tcpConnector (dscConnectTimeoutUs cfg))
@@ -292,7 +294,7 @@ startDHTServiceWith mIdent cfg mAnnounce = do
                     installNetworkOf (dhAnnouncer st) (netgroupOfNode (dhStem st))
                     setAnnouncePort (dhSelfAnnounce st) (dscPort cfg)
                     acceptTid <- forkIO (acceptLoop st ident cfg listener running inbound)
-                    maintainTid <- forkIO (maintainLoop st transport cfg mAnnounce running)
+                    maintainTid <- forkIO (maintainLoop st transport cfg starting mAnnounce running)
                     stemTid <- forkIO (stemLoop st transport running)
                     pure (Right DHTService
                         { dsvConfig    = cfg
@@ -304,14 +306,18 @@ startDHTServiceWith mIdent cfg mAnnounce = do
                         , dsvRunning   = running
                         , dsvInbound   = inbound
                         })
-  where
-    seed st n spec = do
-        mNode <- parseBootstrapNode spec
-        case mNode of
-            Nothing   -> pure n
-            Just node -> do
-                _ <- insertNode (dhRoutingTable st) node
-                pure (n + 1)
+
+-- | Put nodes into the routing table (it refuses this node itself).
+insertAll :: DHTState -> [DHTNode] -> IO ()
+insertAll st = mapM_ (insertNode (dhRoutingTable st))
+
+-- | With no dialable node left in the table, the starting nodes go in again,
+-- so the round dials them as the first one did: a node that did not answer is
+-- evicted by 'maintain', and nothing else would bring it back.
+rejoin :: DHTState -> [DHTNode] -> IO ()
+rejoin st starting = do
+    nodes <- dialableNodes (dhRoutingTable st)
+    when (null nodes) (insertAll st starting)
 
 -- | Stop the node: threads are killed, the listener closed and every
 -- pooled session dropped.  Idempotent.
@@ -358,22 +364,23 @@ acceptLoop st ident cfg listener running inbound = do
                     -- After a refusal too.
                     acceptLoop st ident cfg listener running inbound
 
--- | Periodic maintenance: refresh neighbours (FIND_NODE for our own
+-- | Periodic maintenance: 'rejoin', refresh neighbours (FIND_NODE for our own
 -- id), exchange nodes with a few random peers (NODE-EXCHANGE.md section
 -- 3), expire stored values and evict stale routing entries, then run
 -- the announce hook once per announce period.  Every node that answers
 -- one of these requests is recorded with its address.  The first round runs
 -- immediately so a freshly started node bootstraps before its first
 -- lookup.
-maintainLoop :: DHTState -> DHTTransport -> DHTServiceConfig
+maintainLoop :: DHTState -> DHTTransport -> DHTServiceConfig -> [DHTNode]
              -> Maybe (DHTState -> DHTTransport -> IO ()) -> IORef Bool -> IO ()
-maintainLoop st transport cfg mAnnounce running = go (0 :: Int)
+maintainLoop st transport cfg starting mAnnounce running = go (0 :: Int)
   where
     announceEvery = max 1 (dscAnnounceSeconds cfg `div` max 1 (dscMaintainSeconds cfg))
     go ticks = do
         alive <- readIORef running
         when alive $ do
             let sendRPC = recordAnswering (dhRoutingTable st) (dhtSendRPC transport)
+            rejoin st starting `catch` \(_ :: SomeException) -> pure ()
             _ <- iterativeFindNode (dhRoutingTable st) (dhConfig st) sendRPC (dhSelfId st)
                     `catch` \(_ :: SomeException) -> pure []
             _ <- exchangeNodes (dhRoutingTable st) sendRPC

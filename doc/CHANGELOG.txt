@@ -1,3 +1,9 @@
+Internet discovery finds its way back (2026-12-24; UNRELEASED)
+- Fixed: if no starting node answered when the app started (no network yet, or
+  the nodes were down), or after an outage of over an hour, Internet discovery
+  stayed "Joining" until a restart. It now tries its starting nodes again.
+- "Joined" is shown only after a node has answered.
+
 Copy your own fingerprint (2026-12-24; UNRELEASED)
 - Share My Card, Text: your full fingerprint is shown on one line, and F sends
   it to your terminal's clipboard.

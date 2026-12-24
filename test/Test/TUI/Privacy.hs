@@ -4,6 +4,8 @@
 -- list for keys and clicks, and nothing of other people in Diagnostics.
 module Test.TUI.Privacy (runTests) where
 
+import Control.Concurrent (threadDelay)
+import Control.Exception (bracket)
 import Data.IORef (writeIORef)
 import Data.List (isInfixOf)
 import Data.Maybe (isNothing)
@@ -11,6 +13,10 @@ import Data.Maybe (isNothing)
 import Test.TUI.Contacts hiding (runTests)
 import Test.Util (assertEq)
 import UmbraVox.App.Connectivity
+import UmbraVox.Network.DHT.Service
+import UmbraVox.Network.DHT.Transport (DHTNodeIdentity(..), genNodeIdentity)
+import UmbraVox.Network.Discovery (startDHT, stopDHT)
+import qualified UmbraVox.Network.Transport as TCP
 import UmbraVox.TUI.Dialog (privacyOverlayLines)
 import UmbraVox.TUI.Privacy (privacyCommand)
 import UmbraVox.TUI.RuntimeCommand (runRuntimeCommand)
@@ -20,7 +26,7 @@ import UmbraVox.TUI.Types
 runTests :: IO Bool
 runTests = do
     putStrLn "[privacy-dialog] Privacy and Connectivity, Network Diagnostics"
-    and <$> sequence [ testStates, testDialog, testDiagnostics, testActions ]
+    and <$> sequence [ testStates, testJoinedNeedsAnAnswer, testDialog, testDiagnostics, testActions ]
 
 testStates :: IO Bool
 testStates = do
@@ -47,6 +53,42 @@ testStates = do
     stopMDNSManager (pSt me)
     e <- assertEq "running with no one heard is Joining" (NetJoining "announcing; no one heard yet") running
     pure (a && b && c && d && e)
+
+-- | A starting node is in the table before it answers; that is not joined,
+-- also while the dial is under way.
+testJoinedNeedsAnAnswer :: IO Bool
+testJoinedNeedsAnAnswer = do
+    me <- mkPeer "privacy-joined"
+    let cfg = asConfig (pSt me)
+        dm = cfgDiscoveryManager cfg
+        joining = NetJoining "no other node reached yet"
+    writeIORef (cfgWantDHT cfg) True
+    writeIORef (cfgDHTEnabled cfg) True
+    ident <- genNodeIdentity
+    let service boot = (defaultDHTServiceConfig 20217) { dscBootstrapNodes = boot }
+        entry port = "127.0.0.1:" ++ show (port :: Int) ++ "#" ++ encodeHex (niPublic ident)
+    -- Listens and never answers: the dial stays open.
+    a <- bracket (TCP.listenOn 20218) TCP.closeListener $ \_ -> do
+        started <- startDHT dm (service [entry 20218])
+        during <- internetState cfg
+        threadDelay 500000
+        later <- internetState cfg
+        stopDHT dm
+        assertEq "never answered is Joining" (Right (), joining, joining) (started, during, later)
+    seed <- startDHTServiceWith (Just ident) (defaultDHTServiceConfig 20219) Nothing
+    b <- case seed of
+        Left e -> putStrLn ("  FAIL: starting node: " ++ e) >> pure False
+        Right up -> do
+            _ <- startDHT dm (service [entry 20219])
+            let joinedState (tries :: Int) = do
+                    now <- internetState cfg
+                    if now /= joining || tries <= 0 then pure now
+                        else threadDelay 100000 >> joinedState (tries - 1)
+            state <- joinedState 80
+            stopDHT dm
+            stopDHTService up
+            assertEq "after an answer: Joined" (NetJoined "1 node(s) known") state
+    pure (a && b)
 
 testDialog :: IO Bool
 testDialog = do

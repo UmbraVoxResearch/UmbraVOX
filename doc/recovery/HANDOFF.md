@@ -78,8 +78,9 @@ Last updated: 2026-12-24 05:20 (merging all lanes into one; `dht` passes; no cla
   45542030 holds new installed-app steps for group 3. On it (package `9d97bcfb...2c37`, the same digest from two
   checkouts): manual 88, lan 49, uat 338, uat-relay 118, nat 176 and dht 155, all passed; `manifest` 91 of 92.
 - **Product fault found by `manifest`:** a starting node that does not answer the first maintenance round is evicted and
-  never tried again, so an app started without network stays "Joining" until it is restarted. Being fixed in lane-c
-  (`rejoin.md` in its `build/test-tmp/agents/`). Then `manifest` again. The full `./uv verify` runs in lane-d.
+  never tried again, so an app started without network stays "Joining" until it is restarted. Fixed: the
+  starting nodes go in again when no dialable node is left, and "Joined" needs an answer (`dht-service`, `privacy-dialog`, red
+  first; strict suites green). `manifest` runs again on the merged commit. The full `./uv verify` runs in lane-d.
 - Pushed on the owner's request, 2026-12-24 05:00, WITHOUT the full gates: branch `wip/2026-12-24-lead` (the combined
   commits after 12414a4d) and snapshots of unfinished work, `wip/2026-12-24-lane-a` (proofs), `-lane-c` (durable
   saves), `-lane-d` (`uat-power` disk), `-lane-e` (acceptance claims), `-lane-f` (fingerprint copy, package check).
