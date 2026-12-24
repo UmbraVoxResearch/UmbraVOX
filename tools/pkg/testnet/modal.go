@@ -326,6 +326,20 @@ func (t *Term) NearbyListing(addr string) (bool, error) {
 	}
 }
 
+// NearbyText is the F4 > Find Nearby dialog's words with the wrapping
+// removed: why it is off, or what it found. The dialog is closed afterwards.
+func (t *Term) NearbyText() (string, error) {
+	if err := t.ContactsMenu("Find Nearby"); err != nil {
+		return "", err
+	}
+	if err := t.WaitModal("Find Nearby", "Find Nearby ", 15*time.Second); err != nil {
+		return "", err
+	}
+	t.Settle(500*time.Millisecond, 10*time.Second)
+	body, _ := ModalBody(t.Screen.Text(), "Find Nearby")
+	return strings.Join(strings.Fields(strings.Join(body, " ")), " "), t.Type(KeyEsc)
+}
+
 // viewNearby opens a listed peer's View, reads it and closes it.
 func (t *Term) viewNearby(label string) ([]string, error) {
 	if err := t.Press("Find Nearby", label); err != nil {

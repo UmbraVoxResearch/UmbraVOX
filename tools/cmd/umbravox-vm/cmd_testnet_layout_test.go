@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -104,5 +105,73 @@ func TestForgedLists(t *testing.T) {
 	}
 	if c, err := tamper(enc(1)); err != nil || c == enc(1) || len(c) != len(enc(1)) {
 		t.Errorf("tamper: %v %v", c, err)
+	}
+}
+
+// The nearby scenario: a1 has two links, both captured; its counters and
+// forged packets are shell; the words it waits for are the product's.
+func TestNearbyScenario(t *testing.T) {
+	sc, ok := tnScenarios["nearby"]
+	if !ok {
+		t.Fatal("nearby is not registered")
+	}
+	a1, _ := sc.topo.Client("a1")
+	if sc.topo.Validate() != nil || a1.Second != "b" {
+		t.Error("topology")
+	}
+	r := &tnRun{tmp: "t", out: "o"}
+	f := testnet.VMFiles{}
+	r.secondLink(&f, a1)
+	if f.LinkSock2 == "" || f.Capture == "" || f.Capture2 == "" || f.Capture == f.Capture2 {
+		t.Errorf("links %+v", f)
+	}
+}
+
+// a1's counters are shell.
+func TestNearbyCountScript(t *testing.T) {
+	if out, err := exec.Command("bash", "-n", "-c", nbCountScript()).CombinedOutput(); err != nil {
+		t.Errorf("bash -n: %v %s", err, out)
+	}
+}
+
+// The words the nearby steps wait for are the product's.
+func TestNearbyTexts(t *testing.T) {
+	src := tuiSource(t)
+	lan, err := os.ReadFile("../../../src/UmbraVox/App/LanConsent.hs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{"Find Nearby is off on this network: turn it on here", " is a VPN (point-to-point) link"} {
+		if !strings.Contains(string(lan), s) {
+			t.Errorf("%q is not in the product", s)
+		}
+	}
+	for _, s := range []string{`" [o] "`, `"Go online"`, `"Go offline"`, `"     On " ++`} {
+		if !strings.Contains(src, s) {
+			t.Errorf("%q is not in the product", s)
+		}
+	}
+}
+
+// What a capture shows is judged: the address, a new ID, nothing elsewhere.
+func TestNearbyOnNetwork(t *testing.T) {
+	s := nbSide{name: "A", addr: "10.77.1.10"}
+	ok := []testnet.Announcement{{Src: s.addr, ID: "x"}, {Src: s.addr, ID: "x"}}
+	if _, err := onNetwork(ok, nil, s, map[string]bool{}); err != nil {
+		t.Error(err)
+	}
+	for name, c := range map[string]struct {
+		sent, other []testnet.Announcement
+		seen        map[string]bool
+	}{
+		"old ID":  {ok, nil, map[string]bool{"x": true}},
+		"other":   {ok, ok, nil},
+		"address": {[]testnet.Announcement{{Src: "10.0.0.1", ID: "x"}}, nil, nil},
+		"no ID":   {[]testnet.Announcement{{Src: s.addr}}, nil, nil},
+		"two IDs": {append(ok, testnet.Announcement{Src: s.addr, ID: "y"}), nil, nil},
+	} {
+		if _, err := onNetwork(c.sent, c.other, s, c.seen); err == nil {
+			t.Errorf("%s accepted", name)
+		}
 	}
 }

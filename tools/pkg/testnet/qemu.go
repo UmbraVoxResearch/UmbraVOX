@@ -18,7 +18,9 @@ type VMFiles struct {
 	TUI      string // unix socket of the client's console (hvc0)
 	LinkSock string // unix socket of the client's link (clients only)
 	Capture  string // pcap file of the client's link, written by QEMU (empty: none)
-	Reboots  bool   // the guest may reboot (PowerCut); otherwise QEMU exits on a reboot
+	// The second link of a client with one (Client.Second), and its pcap.
+	LinkSock2, Capture2 string
+	Reboots             bool // the guest may reboot (PowerCut); otherwise QEMU exits on a reboot
 }
 
 // Resources of one VM.
@@ -51,10 +53,32 @@ func common(f VMFiles, r Resources) []string {
 func NetworkArgs(t Topology, f VMFiles, r Resources, sockDir string) []string {
 	args := common(f, r)
 	for i, c := range t.Clients {
-		id := "l" + strconv.Itoa(i)
-		args = append(args,
-			"-netdev", fmt.Sprintf("stream,id=%s,server=on,addr.type=unix,addr.path=%s", id, LinkSocket(sockDir, c.Name)),
-			"-device", fmt.Sprintf("virtio-net-pci,netdev=%s,mac=%s", id, MAC(i, true)))
+		args = append(args, networkPort("l"+strconv.Itoa(i), LinkSocket(sockDir, c.Name), MAC(i, true))...)
+		if c.Second != "" {
+			args = append(args, networkPort("s"+strconv.Itoa(i), LinkSocket(sockDir, c.Name+"-b"), MAC(secondNIC(i), true))...)
+		}
+	}
+	return args
+}
+
+// networkPort is one listening NIC of the network VM.
+func networkPort(id, sock, mac string) []string {
+	return []string{
+		"-netdev", fmt.Sprintf("stream,id=%s,server=on,addr.type=unix,addr.path=%s", id, sock),
+		"-device", fmt.Sprintf("virtio-net-pci,netdev=%s,mac=%s", id, mac),
+	}
+}
+
+// clientLink is one NIC of a client, with its capture when capture is set.
+// Every frame of the link, both directions, is captured as QEMU sees it: the
+// capture needs no tool in the guest image.
+func clientLink(id, sock, mac, capture string) []string {
+	args := []string{
+		"-netdev", fmt.Sprintf("stream,id=%s,server=off,reconnect-ms=500,addr.type=unix,addr.path=%s", id, sock),
+		"-device", fmt.Sprintf("virtio-net-pci,netdev=%s,mac=%s", id, mac),
+	}
+	if capture != "" {
+		args = append(args, "-object", fmt.Sprintf("filter-dump,id=cap-%s,netdev=%s,file=%s", id, id, capture))
 	}
 	return args
 }
@@ -66,8 +90,6 @@ func ClientArgs(i int, f VMFiles, r Resources) []string {
 	args := common(f, r)
 	args = append(args,
 		"-drive", "if=virtio,format=raw,readonly=on,file="+f.App,
-		"-netdev", fmt.Sprintf("stream,id=l0,server=off,reconnect-ms=500,addr.type=unix,addr.path=%s", f.LinkSock),
-		"-device", fmt.Sprintf("virtio-net-pci,netdev=l0,mac=%s", MAC(i, false)),
 		// wait=on: QEMU holds the guest until the harness is connected,
 		// so nothing the client writes to its console (its first prompt is
 		// printed within a second of the role script starting it) is
@@ -83,10 +105,9 @@ func ClientArgs(i int, f VMFiles, r Resources) []string {
 		"-device", "virtio-serial-pci,id=vser",
 		"-device", "virtconsole,chardev=tui,name=umbravox-tui",
 	)
-	if f.Capture != "" {
-		// Every frame of this client's link, both directions, as QEMU
-		// sees it: the capture needs no tool in the guest image.
-		args = append(args, "-object", "filter-dump,id=cap0,netdev=l0,file="+f.Capture)
+	args = append(args, clientLink("l0", f.LinkSock, MAC(i, false), f.Capture)...)
+	if f.LinkSock2 != "" {
+		args = append(args, clientLink("l1", f.LinkSock2, MAC(secondNIC(i), false), f.Capture2)...)
 	}
 	return args
 }

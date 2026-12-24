@@ -117,6 +117,18 @@ var tnScenarios = map[string]tnScenario{
 		run:      tnLAN,
 		deadline: 20 * time.Minute,
 	},
+	// L22-17, A108 (cmd_testnet_nearby.go): Find Nearby's consent is per
+	// network. a1 has a NIC on LAN a and one on LAN b, one up at a time,
+	// and a tun interface; a2 is its peer on a.
+	"nearby": {
+		topo: testnet.Topology{
+			LANs:    []testnet.LAN{{Name: "a", Index: 1}, {Name: "b", Index: 2}},
+			Clients: []testnet.Client{{Name: "a1", LAN: "a", Host: 10, Second: "b"}, {Name: "a2", LAN: "a", Host: 11}},
+		},
+		clients:  tnAppClient,
+		run:      tnNearby,
+		deadline: 45 * time.Minute,
+	},
 	// AT-13: an independent DHT on three routed networks, no rendezvous
 	// service. s1 is the bootstrap node (dht_bootstrap_node = on): its
 	// entry is the same after a restart (owner decision 2026-12-16, key in
@@ -646,6 +658,7 @@ func (r *tnRun) startClient(ctx context.Context, base string, i int, c testnet.C
 		return r.step("prepare", err)
 	}
 	cf.Capture = r.captureFor(c.Name)
+	r.secondLink(&cf, c)
 	cf.Reboots = sc.reboots
 	vm, err := testnet.StartVM(ctx, c.Name, cf, testnet.ClientArgs(i, cf, testnet.Resources{MemoryMB: 768, Cores: 1}))
 	if err != nil {
@@ -665,6 +678,16 @@ func (r *tnRun) startClient(ctx context.Context, base string, i int, c testnet.C
 	}
 	r.terms[c.Name] = t
 	return true
+}
+
+// secondLink gives a client with two NICs its second link, and captures
+// both.
+func (r *tnRun) secondLink(f *testnet.VMFiles, c testnet.Client) {
+	if c.Second == "" {
+		return
+	}
+	f.LinkSock2 = testnet.LinkSocket(r.tmp, c.Name+"-b")
+	f.Capture, f.Capture2 = r.linkPath(c.Name), r.linkPath(c.Name+"-b")
 }
 
 // installed checks what a client VM reports of the package it installed:

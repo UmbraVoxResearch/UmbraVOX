@@ -4,6 +4,7 @@ package testnet
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -56,6 +57,10 @@ type Client struct {
 	Name string // "a1": also the VM's directory and socket name
 	LAN  string
 	Host int // 10..250: the client's address is <subnet>.<Host>
+	// Second names a second LAN the client has a NIC on (empty: one NIC).
+	// Its link starts down in the guest; a scenario moves the client by
+	// taking one link down and the other up.
+	Second string
 }
 
 // Topology is the network of one run.
@@ -78,6 +83,15 @@ func (t Topology) lan(name string) (LAN, bool) {
 	}
 	return LAN{}, false
 }
+
+// otherLAN reports whether name is a LAN of the topology other than own.
+func (t Topology) otherLAN(name, own string) bool {
+	_, ok := t.lan(name)
+	return ok && name != own
+}
+
+// secondNIC is the MAC index of client i's second link.
+func secondNIC(i int) int { return 128 + i }
 
 // Client returns the client of that name.
 func (t Topology) Client(name string) (Client, bool) {
@@ -125,6 +139,9 @@ func (t Topology) validateClients(seen map[string]bool) error {
 	for _, c := range t.Clients {
 		if err := t.validateClient(c, seen, addrs); err != nil {
 			return err
+		}
+		if c.Second != "" && !t.otherLAN(c.Second, c.LAN) {
+			return fmt.Errorf("client %s: bad second LAN %q", c.Name, c.Second)
 		}
 		seen["vm:"+c.Name], addrs[t.Address(c)] = true, true
 	}
@@ -264,15 +281,9 @@ NFT
 	b.WriteString("mkdir -p /run/tn\n")
 	for i, c := range t.Clients {
 		l, _ := t.lan(c.LAN)
-		br := "br-" + l.Name
-		// /run/tn/nic-<client> names the client's port, for control
-		// scripts that count its traffic (the lan scenario).
-		fmt.Fprintf(&b, "i=$(nic %s) || exit 3\necho \"$i\" > /run/tn/nic-%s\n", MAC(i, true), c.Name)
-		if l.NAT {
-			ns := "nat-" + l.Name
-			fmt.Fprintf(&b, "ip link set \"$i\" netns %s\nip -n %s link set \"$i\" master %s up\n", ns, ns, br)
-		} else {
-			fmt.Fprintf(&b, "ip link set \"$i\" master %s up\n", br)
+		attachPort(&b, l, MAC(i, true), c.Name)
+		if second, ok := t.lan(c.Second); ok {
+			attachPort(&b, second, MAC(secondNIC(i), true), c.Name+"-b")
 		}
 	}
 	fmt.Fprintf(&b, `set +x
@@ -299,6 +310,20 @@ ctl_loop
 dns_stop
 `, listenArgs(listen), Zone)
 	return b.String(), nil
+}
+
+// attachPort puts the network VM's NIC with that MAC on the LAN's bridge.
+// /run/tn/nic-<port> names the port, for control scripts that count its
+// traffic (the lan scenario).
+func attachPort(b *strings.Builder, l LAN, mac, port string) {
+	br := "br-" + l.Name
+	fmt.Fprintf(b, "i=$(nic %s) || exit 3\necho \"$i\" > /run/tn/nic-%s\n", mac, port)
+	if l.NAT {
+		ns := "nat-" + l.Name
+		fmt.Fprintf(b, "ip link set \"$i\" netns %s\nip -n %s link set \"$i\" master %s up\n", ns, ns, br)
+		return
+	}
+	fmt.Fprintf(b, "ip link set \"$i\" master %s up\n", br)
 }
 
 func listenArgs(addrs []string) string {
@@ -399,7 +424,7 @@ func ClientScript(t Topology, c Client, o ClientOptions) (string, error) {
 	b.WriteString(bootRecord)
 	fmt.Fprintf(&b, `set -x
 ip link set lo up
-i=$(ls /sys/class/net | grep -v '^lo$' | head -1)
+%s
 ip addr add %s/24 dev "$i"
 ip link set "$i" up
 ip route add default via %s
@@ -450,7 +475,8 @@ conf_set() {
 export -f app_start app_stop conf_set say
 ( while :; do cp -f /work/data/umbravox.log /output/umbravox.log 2>/dev/null; sleep 1; done ) &
 ip -br addr > /output/net-addr.txt 2>&1
-`, t.Address(c), l.Gateway(), DNSAddr, InstallDir, InstallDir, InstallDir, InstallDir, InstallDir, InstallDir,
+`, t.pickNIC(c), t.Address(c), l.Gateway(), DNSAddr,
+		InstallDir, InstallDir, InstallDir, InstallDir, InstallDir, InstallDir,
 		ShellQuote(o.Package.Target), ShellQuote(o.Package.File), ShellQuote(o.Package.SHA256), ShellQuote(o.Package.Root),
 		dataDisk(o.DiskData)+conf.String(), o.Rows, o.Cols, ShellQuote(o.Package.Installed()+"/bin/umbravox"), strings.Join(args, " "),
 		ShellQuote(o.Package.Installed()+"/bin/umbravox"),
@@ -465,6 +491,21 @@ app_stop
 cp -f /work/data/umbravox.log /output/umbravox.log 2>/dev/null || true
 `)
 	return b.String(), nil
+}
+
+// pickNIC sets $i to the client's first NIC. With a second one both are
+// found by MAC, named in /output/nics (first, second) and the second is
+// left down.
+func (t Topology) pickNIC(c Client) string {
+	if c.Second == "" {
+		return `i=$(ls /sys/class/net | grep -v '^lo$' | head -1)`
+	}
+	n := slices.IndexFunc(t.Clients, func(o Client) bool { return o.Name == c.Name })
+	return fmt.Sprintf(`nic() { for d in /sys/class/net/*; do [ "$(cat "$d/address")" = "$1" ] && { basename "$d"; return 0; }; done; return 1; }
+i=$(nic %s) || exit 3
+j=$(nic %s) || exit 3
+ip link set "$j" down
+echo "$i $j" > /output/nics`, MAC(n, false), MAC(secondNIC(n), false))
 }
 
 // dataDisk mounts a directory of the root file system over the client's
