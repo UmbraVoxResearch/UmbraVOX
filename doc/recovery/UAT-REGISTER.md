@@ -23,7 +23,7 @@ fixes; `nat` passed all 90 steps with its server search, and the new `manifest` 
 
 The plan for the partly covered claims is in [UAT-CLOSEOUT.md](UAT-CLOSEOUT.md).
 
-**Counts (149 claims):** COVERED 131, PARTLY 10, MISSING 0, NOT APPLICABLE 1, HUMAN 7.
+**Counts (149 claims):** COVERED 133, PARTLY 8, MISSING 0, NOT APPLICABLE 1, HUMAN 7.
 
 `composer`, `identity-warning`, `contacts`, `contacts-manage`, `nearby`, `share-views`, `hardening-tcp`, `double-ratchet`,
 `tui-screens`, `tui-actions`, `tui-delivery`, `tui-handshake-edge`, `privacy-dialog`, `runtime-log` and `unicode` now also run
@@ -233,7 +233,7 @@ Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict _____
 
 | # | Claim | Decisions | Evidence | On | Status |
 |---|---|---|---|---|---|
-| 1+ | Reachable ordinary node, node exchange, churn and rejoin, independent route | D22-06, D22-17 | `dht` (s1, s2, u1, u2); `manifest`: s2 is an ordinary findable client, u1 joins without s1. Its last step failed on 45542030: started with every node down, u1 never joins again (product fault, being fixed) | I,S | PARTLY |
+| 1+ | Reachable ordinary node, node exchange, churn and rejoin, independent route | D22-06, D22-17 | `dht` (s1, s2, u1, u2); `manifest`: s2 is an ordinary findable client, u1 joins without s1, and joins again after a start with every node down (92 of 92 on c30ff5dd; this step found a product fault on 45542030, fixed) | I,S | COVERED |
 | 2- | Forged referral, invalid Noise identity, Sybil, partitions, bounded storage | L22-01 | `dht-adversarial`, `dht-transport`, `node-exchange` | S | COVERED |
 | 3- | No chat-peer PEX | - | `node-exchange` (DHT nodes only); PEX removed | S | COVERED |
 
@@ -287,7 +287,7 @@ Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict _____
 |---|---|---|---|---|---|
 | 1+ | New clients join and chat using independent bootstrap and relay | MVP-S10, D22-43 (no public list) | `dht`, `nat`: all nodes are the lab's own | I | COVERED |
 | 2+ | Key rotation is manual trust | D22-21 | `bootstrap-runtime` "a new key is a new signer"; `tui-bootstrap` testPreview | S | COVERED |
-| 3- | All endpoints down or unknown signer gives a truthful unavailable | - | `manifest`: with every node stopped u1 says no other node is reached; joining again afterwards failed on 45542030 (product fault, being fixed); `privacy-dialog` "Joining" | I,S | PARTLY |
+| 3- | All endpoints down or unknown signer gives a truthful unavailable | - | `manifest`: with every node stopped u1 says no other node is reached; it joins again once one is back; `privacy-dialog` "Joining", also while a node that never answered is dialled | I,S | COVERED |
 
 Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict ______ ; reviewer ______
 

@@ -19,5 +19,6 @@ UAT-22 2+ are out of date, since the import screen exists and `manifest` uses it
 **Result of groups 1, 2 and 4 (2026-12-24):** the new cases passed in the strict and development builds; none was tried
 against a deliberate product fault. Still PARTLY from these groups: UAT-05 3-, 14 5-, 15 2-, 15 3-, 16 4-, 22 3-, 24 3- and
 26 1+; the register says what is missing at each. UAT-08 2+ is closed by `uat-power`. The new
-steps on the installed app closed 11 claims of group 3; left there: UAT-17 1+ and 22 3- (a product fault, being fixed), 18 1+,
-and 32 2+ (no second version to update to). 10 claims are PARTLY.
+steps on the installed app closed 11 claims of group 3; after a product fault was fixed, `manifest`
+closed UAT-17 1+ and 22 3- too. 8 claims are PARTLY: 05 3-, 14 5-, 15 2-, 15 3-, 18 1+, 24 3-, 26 1+ and 32 2+. The last two ask
+for documents (FINISH-PRODUCTION-MVP.md: "documented rotation/health", "documented install/update/uninstall").
