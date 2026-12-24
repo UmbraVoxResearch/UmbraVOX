@@ -102,8 +102,10 @@ Last updated: 2026-12-24 20:20 (all work is in `main`; `nearby` passed; gaps aga
   with only the mouse or only the keyboard; Help without Getting Started and Troubleshooting; F3 without My Identity and
   Edit Display Name; Ctrl+Q and Ctrl+L dead in some dialogs; at 80x24 the panel cuts the fingerprint's last group.
   One coding agent closes them (folder `build/worktrees/fix`, base 861a4c1c, patches `contract-p1..p3.patch` in its
-  `build/test-tmp/agents/`). Expert agents review the open questions: a question about requests at the first start
-  (REV-04), an ASCII display, the accepting side's view of a lost acceptance notice. Then: the contract's points as
+  `build/test-tmp/agents/`). Decided after expert agent review: L22-18 (one question at the first start), L22-19 (ASCII
+  display), L22-20, and L22-21, a product fault: the accepting side can write although its acceptance never arrived.
+  Also open: REV-11 "qualified distro": no run of the package on an ordinary distribution exists, and
+  packaging/targets.json (kernel 3.2) and doc/RELEASES.md (3.10) disagree. Then: the contract's points as
   claims in UAT-REGISTER.md, and a new candidate.
 - Installed-app tool for the agent usability run (scenario `study`): written and unit-tested in
   `build/worktrees/study` (`study.patch`), not yet run in VMs, not yet on `main`.
