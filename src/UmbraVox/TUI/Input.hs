@@ -30,7 +30,8 @@ import UmbraVox.TUI.ChatWrap (PaneView(..))
 import UmbraVox.TUI.Privacy (privacyCommand, privacyRowKey)
 import UmbraVox.TUI.Draft (moveSelection, notePrompt, promptStillHere, selectRow, syncComposer, touched)
 import UmbraVox.TUI.Composer (whenComposer)
-import UmbraVox.TUI.Render (paneNow, render, lockScreenLines, messagesSavedFlag)
+import UmbraVox.TUI.Render
+    (paneNow, render, lockScreenLines, messagesSavedFlag, placedLines, smallScreenLines)
 import UmbraVox.TUI.Menu (toggleMenu, handleMenu, openMenu, closeMenu, executeMenuItem)
 import UmbraVox.TUI.RuntimeCommand (runRuntimeCommand, wrapSelectionMarkersLink)
 import UmbraVox.TUI.Dialog
@@ -142,6 +143,10 @@ readKey = do
         '\x0B' -> pure KeyCtrlK
         '\x0C' -> pure KeyCtrlL
         '\x15' -> pure KeyCtrlU
+        '\x14' -> pure KeyCtrlT
+        '\x12' -> pure KeyCtrlR
+        '\x05' -> pure KeyCtrlE
+        '\x18' -> pure KeyCtrlX
         '\ESC' -> do
             ready <- hReady stdin
             if not ready then pure KeyEscape else do
@@ -327,7 +332,7 @@ handleEvent st key = do
     case key of
         KeyIgnored -> pure ()
         _ | locked -> handleLockedInput st key
-        KeyMouseLeft row col -> handleMouseClick st row col
+        KeyMouseLeft row col -> handleClick st row col
         KeyMouseDrag row col -> handleMouseDrag st row col
         KeyMouseRelease _ _ -> pure ()
         KeyMouseScrollUp row col -> do
@@ -342,13 +347,69 @@ handleEvent st key = do
                 Nothing -> handlePaneMouseWheel st row col 3
         _ -> do
             dlg <- readIORef (asDialogMode st)
+            small <- smallTerm st
             case dlg of
+                Just d | small, isQuitDialog d -> handleSmallQuit st d key
                 Just _  -> handleDialog st key
                 Nothing -> do
                     mOpen <- readIORef (asMenuOpen st)
                     case mOpen of
                         Just _  -> handleMenu st key
                         Nothing -> handleNormal st key
+
+smallTerm :: AppState -> IO Bool
+smallTerm st = not . uncurry sizeValid <$> readIORef (asTermSize st)
+
+-- | Below 80x24 the quit question is two lines of text: Q quits, Esc stays.
+-- No other key can choose the button that is not drawn.
+handleSmallQuit :: AppState -> DialogMode -> InputEvent -> IO ()
+handleSmallQuit st (DlgModal m) key = case key of
+    KeyChar c | toLower c == 'q' -> mapM_ snd (mdActions m)
+    KeyEscape -> closeDialog st
+    _ -> pure ()
+handleSmallQuit _ _ _ = pure ()
+
+-- | A click: on a full view or a small terminal, on a key hint of its text.
+handleClick :: AppState -> Int -> Int -> IO ()
+handleClick st row col = do
+    (rows, cols) <- readIORef (asTermSize st)
+    dlg <- readIORef (asDialogMode st)
+    case dlg of
+        Just (DlgFull view) -> clickHint st row col (zip3 [1 ..] (repeat 1) (fvDraw view rows cols))
+        _ | not (sizeValid rows cols) ->
+                clickHint st row col (placedLines rows cols (smallScreenLines cols rows dlg))
+          | otherwise -> handleMouseClick st row col
+
+-- | Press the key named by the hint under the pointer.
+clickHint :: AppState -> Int -> Int -> [(Int, Int, String)] -> IO ()
+clickHint st row col drawn =
+    mapM_ (handleEvent st) (take 1 [ key | (r, c, line) <- drawn, r == row
+                                   , Just key <- [hintAt (col - c) line >>= hintKey] ])
+
+-- | The part of a hint line under column @at@: parts are separated by two
+-- spaces or a comma.
+hintAt :: Int -> String -> Maybe String
+hintAt at = go 0 ""
+  where
+    go start part rest = case rest of
+        ',' : ' ' : more -> pick start part 2 more
+        ' ' : ' ' : more -> pick start part 2 more
+        c : more -> go start (c : part) more
+        [] -> found start part
+    pick start part gap more
+        | Just hit <- found start part = Just hit
+        | otherwise = go (start + length part + gap) "" more
+    found start part
+        | at >= start && at < start + length part = Just (reverse part)
+        | otherwise = Nothing
+
+-- | The key a hint names: "Esc ...", "Ctrl+Q ..." or one capital letter.
+hintKey :: String -> Maybe InputEvent
+hintKey part = case words part of
+    "Esc" : _ -> Just KeyEscape
+    "Ctrl+Q" : _ -> Just KeyCtrlQ
+    [c] : _ : _ | c >= 'A' && c <= 'Z' -> Just (KeyChar (toLower c))
+    _ -> Nothing
 
 -- | A paste is text, never keys: it goes whole into the message box or a
 -- text field, or nowhere.  It never presses Enter, Tab or a shortcut.
@@ -471,6 +532,7 @@ dialogLineCount st mode = do
 dialogLines :: AppState -> DialogMode -> IO [String]
 dialogLines _  DlgHelp = pure helpOverlayLines
 dialogLines _  DlgAbout = pure aboutOverlayLines
+dialogLines _  (DlgGuide _ lns) = pure lns
 dialogLines st DlgSettings = settingsOverlayLines st
 dialogLines st DlgVerify = verifyOverlayLines st
 dialogLines _  (DlgModal m) = pure (modalLines m)
@@ -627,7 +689,7 @@ handleDialogDrag st lay rows row col = do
         Nothing -> pure ()
 
 handleDialogMouseClick :: AppState -> Layout -> DialogMode -> DialogView -> [String] -> Int -> Int -> IO ()
-handleDialogMouseClick _ _ (DlgFull _) _ _ _ _ = pure ()  -- a full view has no buttons
+handleDialogMouseClick _ _ (DlgFull _) _ _ _ _ = pure ()  -- 'handleClick' takes these
 handleDialogMouseClick st lay dlg view rawLines row col = do
     let lineCount = length (dvRows view)
     closedByX <- handleOverlayTopClose st lay lineCount row col
@@ -706,7 +768,20 @@ dialogBodyClick st dlg view rawLines row col =
                 DlgInsertLink -> when (ix == 1 || ix == 2) (writeIORef (asLinkFocus st) (ix - 1))
                 DlgAnnouncedRelays -> clickAnnouncedRelay st shown
                 DlgPrivacy -> mapM_ (handlePrivacyDlg st . KeyChar) (privacyRowKey raw)
+                DlgEmojiPicker -> mapM_ (clickEmojiPicker st . snd) (viewButtonAt view row col)
                 _ -> pure ()
+
+-- | A button of the emoji picker: a category, a page arrow or an emoji.
+clickEmojiPicker :: AppState -> String -> IO ()
+clickEmojiPicker st label
+    | Just cat <- lookup label (zip emojiCategories [0 ..]) = do
+        writeIORef (asEmojiSearch st) ""
+        writeIORef (asEmojiCategory st) cat
+        writeIORef (asEmojiPage st) 0
+    | label == "< Left" = stepEmojiPage st (-1)
+    | label == "Right >" = stepEmojiPage st 1
+    | (key : ' ' : _) <- label, key `elem` selectorKeys = selectEmojiByKey st key
+    | otherwise = pure ()
 
 toggleIfCheckbox :: AppState -> String -> IO ()
 toggleIfCheckbox st line =
@@ -1024,7 +1099,7 @@ handlePaneDrag st lay row col = do
 
 handleIdentity :: AppState -> InputEvent -> IO ()
 handleIdentity st key = case key of
-    KeyEnter -> runRuntimeCommand st CmdOpenRegenKey
+    KeyEnter -> runRuntimeCommand st CmdShowMyIdentity
     _        -> pure ()
 
 currentInputLayout :: Layout -> String -> InputBuffer.InputBufferLayout
@@ -1181,10 +1256,18 @@ handleChat st key = do
             | otherwise -> extendSel (length buf) scrollOff
         -- Formatting shortcuts
         KeyCtrlB -> insertFormatMarkers "**" "**"
-        KeyCtrlI -> insertFormatMarkers "*" "*"
         KeyCtrlU -> insertFormatMarkers "<u>" "</u>"
         KeyCtrlK -> openInsertLinkDialog st buf activeCursor
-        _            -> pure ()
+        _            -> mapM_ (runRuntimeCommand st) (toolbarKey key)
+
+-- | The keys of the toolbar buttons that have no editing key of their own.
+toolbarKey :: InputEvent -> Maybe RuntimeCommand
+toolbarKey key = case key of
+    KeyCtrlT -> Just CmdInsertItalic
+    KeyCtrlR -> Just CmdInsertColor
+    KeyCtrlE -> Just CmdInsertEmoji
+    KeyCtrlX -> Just CmdClearInput
+    _        -> Nothing
 
 moveInputCursorVertical :: AppState -> Layout -> String -> Int -> Int -> Int -> IO ()
 moveInputCursorVertical st lay buf cursor scrollOff delta = do
@@ -1247,26 +1330,42 @@ scrollDialog st delta = do
 
 handleDialog :: AppState -> InputEvent -> IO ()
 handleDialog st KeyEscape = closeDialog st
-handleDialog st key = do
+handleDialog st key = case globalCommand key of
+    -- Quit and Lock work in every dialog and prompt.
+    Just cmd -> dropDialog st >> runRuntimeCommand st cmd
+    Nothing -> handleOwnDialog st key
+
+globalCommand :: InputEvent -> Maybe RuntimeCommand
+globalCommand key = lookup key [(KeyCtrlQ, CmdQuit), (KeyCtrlD, CmdQuit), (KeyCtrlL, CmdLock)]
+
+-- | Close the dialog for a command that follows: what was typed is cleared
+-- as on cancel.  A waiting identity warning stays waiting.
+dropDialog :: AppState -> IO ()
+dropDialog st = do
+    dlg <- readIORef (asDialogMode st)
+    writeIORef (asDialogBuf st) ""
+    writeIORef (asDialogMode st) Nothing
+    writeIORef (asDialogScroll st) 0
+    case dlg of
+        Just (DlgModal m) -> mdClose m
+        _ -> pure ()
+
+handleOwnDialog :: AppState -> InputEvent -> IO ()
+handleOwnDialog st key = do
     dlg <- readIORef (asDialogMode st)
     case dlg of
         -- Read-only dialogs: arrow/page keys scroll; any other key closes.
         Just DlgHelp   -> handleScrollableReadOnly st key DlgHelp
         Just DlgAbout  -> handleScrollableReadOnly st key DlgAbout
+        Just guide@(DlgGuide _ _) -> handleScrollableReadOnly st key guide
         Just DlgKeys   -> handleScrollableInteractive st key (handleKeysDlg st key)
         Just DlgVerify -> handleScrollableReadOnly st key DlgVerify
         Just (DlgModal m) -> case key of
-            KeyCtrlL -> runRuntimeCommand st CmdLock
-            KeyCtrlQ -> runRuntimeCommand st CmdQuit
-            KeyCtrlD -> runRuntimeCommand st CmdQuit
             KeyChar c | toLower c == 's' -> saveWhenSmall st m
             KeyPageUp -> scrollDialogPage st (DlgModal m) True
             KeyPageDown -> scrollDialogPage st (DlgModal m) False
             _ -> modalKey st (closeDialog st) m key
         Just (DlgFull view) -> case key of
-            KeyCtrlL -> runRuntimeCommand st CmdLock
-            KeyCtrlQ -> runRuntimeCommand st CmdQuit
-            KeyCtrlD -> runRuntimeCommand st CmdQuit
             KeyChar c -> sequence_ (lookup (toLower c) (fvKeys view))
             _ -> pure ()
         -- Interactive dialogs: scroll keys are intercepted for Up/Down only;
@@ -1288,7 +1387,6 @@ handleDialog st key = do
         Just (DlgPassphrase _ cb) -> handlePassphraseDlg st key cb
         Just (DlgPrompt _ cb) ->
             handleScrollableInteractive st key $ case key of
-                KeyCtrlL     -> runRuntimeCommand st CmdLock
                 KeyEnter     -> submitPrompt st cb
                 KeyChar c    -> modifyIORef' (asDialogBuf st) (\s ->
                     if length s >= maxDialogBufLen then s else s ++ [c])
@@ -1710,11 +1808,7 @@ promptListenPort st = do
             _ -> pure ()))
 
 promptDisplayName :: AppState -> IO ()
-promptDisplayName st = do
-    writeIORef (asDialogBuf st) ""
-    writeIORef (asDialogMode st) (Just (DlgPrompt "Set Display Name" $ \val ->
-        unless (null val) $
-            runRuntimeCommand st (CmdSetDisplayName val)))
+promptDisplayName st = runRuntimeCommand st CmdEditDisplayName
 
 promptDbPath :: AppState -> IO ()
 promptDbPath st = do

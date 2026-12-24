@@ -129,9 +129,9 @@ func (t *Term) ShareMyCard() error {
 	}
 	down := -1
 	err := t.WaitFor("the Identity menu", 15*time.Second, func(s string) bool {
-		first, _, ok1 := FindText(s, identityFirstItem)
+		first, _, ok1 := FindText(s, identityAnchorItem)
 		row, _, ok2 := FindText(s, shareItem)
-		down = row - first
+		down = row - first + 1
 		return ok1 && ok2 && down > 0
 	})
 	if err != nil {
@@ -145,8 +145,8 @@ func (t *Term) ShareMyCard() error {
 }
 
 const (
-	identityFirstItem = "Regenerate Key"
-	shareItem         = "Share My Card"
+	identityAnchorItem = "Edit Display Name" // the item after "My Identity"
+	shareItem          = "Share My Card"
 )
 
 var unticked = regexp.MustCompile(`^\[ \] (\d+) `)

@@ -165,13 +165,13 @@ testMenuPrefsImportChatNoSelection = do
 
 testMenuHelpHelp :: IO Bool
 testMenuHelpHelp = do
-    st <- mkTestState; executeMenuItem st MenuHelp 0
+    st <- mkTestState; executeMenuItem st MenuHelp 1
     dlg <- readIORef (asDialogMode st)
     assertEq "help opens DlgHelp" True (isDlgHelp dlg)
 
 testMenuHelpAbout :: IO Bool
 testMenuHelpAbout = do
-    st <- mkTestState; executeMenuItem st MenuHelp 1
+    st <- mkTestState; executeMenuItem st MenuHelp 3
     dlg <- readIORef (asDialogMode st)
     assertEq "about opens DlgAbout" True (isDlgAbout dlg)
 
@@ -229,11 +229,11 @@ testMenuMouseClickOutsideDropdownClosesWithoutAction = do
 testMenuMouseClickIdentityRegenButton :: IO Bool
 testMenuMouseClickIdentityRegenButton = do
     st <- mkTestState
-    -- F3 now opens the Identity menu; Execute item 0 (Regenerate Key) opens DlgRegenKey.
+    -- F3 opens the Identity menu; item 5 (Reset Identity) opens DlgRegenKey.
     handleNormal st KeyF3
     m <- readIORef (asMenuOpen st)
     ok1 <- assertEq "F3 opens Identity menu" (Just MenuIdentity) m
-    executeMenuItem st MenuIdentity 0
+    executeMenuItem st MenuIdentity 5
     dlg <- readIORef (asDialogMode st)
     ok2 <- assertEq "identity menu regen item opens dialog" True (dlg == Just DlgRegenKey)
     pure (ok1 && ok2)

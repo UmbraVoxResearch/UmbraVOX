@@ -44,7 +44,8 @@ import UmbraVox.TUI.Contacts.Blocked (openBlockedContacts)
 import UmbraVox.TUI.Contacts.Nearby (openNearby)
 import UmbraVox.TUI.BootstrapScreen (offerBootstrapNode, openBootstrap)
 import UmbraVox.TUI.Contacts.Manage (openManageContacts)
-import UmbraVox.TUI.Contacts.Share (openShareContact)
+import UmbraVox.TUI.Contacts.Share (openMyIdentity, openShareContact)
+import UmbraVox.TUI.Guides (gettingStarted, troubleshooting)
 import UmbraVox.TUI.Contacts.AddContact (openAddContact)
 import UmbraVox.TUI.Contacts.NewConversation (openNewConversation)
 import UmbraVox.TUI.Contacts.Requests (openRequests)
@@ -111,6 +112,10 @@ dispatchCommand st cmd = case cmd of
     CmdOpenVerify          -> applyRuntimeEvents st [EventSetDialog (Just DlgVerify)]
     CmdShowHelp            -> applyRuntimeEvents st [EventSetDialog (Just DlgHelp)]
     CmdShowAbout           -> applyRuntimeEvents st [EventSetDialog (Just DlgAbout)]
+    CmdShowGettingStarted  -> applyRuntimeEvents st [EventSetDialog (Just gettingStarted)]
+    CmdShowTroubleshooting -> applyRuntimeEvents st [EventSetDialog (Just troubleshooting)]
+    CmdShowMyIdentity      -> openMyIdentity st (openFormatPrompt st "Set Display Name" (setName st))
+    CmdEditDisplayName     -> openFormatPrompt st "Set Display Name" (setName st)
     CmdOpenSettings        -> openSettingsDialog st
     CmdOpenKeys            -> openKeysDialog st
     CmdRenameContact       -> renameContact st
@@ -197,6 +202,10 @@ offeringNode st switch = do
     switch
     void (syncListener st "settings")
     unless before (offerBootstrapNode st)
+
+-- | The answer of the display name prompt; empty changes nothing.
+setName :: AppState -> String -> IO ()
+setName st val = unless (null val) (runRuntimeCommand st (CmdSetDisplayName val))
 
 -- | Refresh the plugin and transport catalogs, then open the settings dialog.
 openSettingsDialog :: AppState -> IO ()

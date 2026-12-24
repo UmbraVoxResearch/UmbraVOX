@@ -7,13 +7,17 @@
 -- ("UmbraVox.TUI.Contacts.ShareViews", D22-02).
 module UmbraVox.TUI.Contacts.Share
     ( openShareContact
+    , openMyIdentity
     ) where
 
 import Data.IORef (readIORef)
 
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.Identity.CardLease (cardDefaultLifetimeDays, cardLifetimeChoices)
-import UmbraVox.Identity.Pin (formatFingerprint, shortFingerprint)
+import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
+import UmbraVox.Identity.Pin (formatFingerprint, identityFingerprint, shortFingerprint)
+import UmbraVox.TUI.IdentityWarning (fingerprintRows)
+import UmbraVox.TUI.RuntimeReach (toggleRequestPolicy)
 import UmbraVox.Identity.Store (IdentityStore, identityStoreFingerprint)
 import UmbraVox.TUI.ContactCard (cardDay, contactCardLink)
 import UmbraVox.TUI.Contacts.ShareViews
@@ -35,6 +39,20 @@ openShareContact st = do
     case mStore of
         Nothing -> setStatus st "A contact card needs the identity store (start without --ephemeral)"
         Just store -> withCard st store False cardDefaultLifetimeDays (\shared -> linkView st shared 0)
+
+-- | My Identity (F3): the display name and the full fingerprint, both
+-- public.  @editName@ opens the name prompt.
+openMyIdentity :: AppState -> IO () -> IO ()
+openMyIdentity st editName = do
+    name <- readIORef (cfgDisplayName (asConfig st))
+    mine <- readIORef (cfgIdentity (asConfig st))
+    fp <- maybe (pure Nothing)
+        (\ik -> identityFingerprint (ikEd25519Public ik) (ikX25519Public ik)) mine
+    showModal st (plainModal "my-identity" "My Identity"
+        ([ "Name your contacts see:", "  " ++ claimedName 32 (Just name), "Your fingerprint:" ]
+            ++ map ("  " ++) (maybe ["(no identity yet)"] fingerprintRows fp)
+            ++ [ "It is public. A contact compares it with what", "they see, to verify you." ])
+        [ ("Edit Name", leaveModal st >> editName), ("Share My Card", openShareContact st) ])
 
 -- | Issue the card (with a new token when @renew@) and go on with it.  When
 -- it cannot be issued, say why and still offer a new one.
@@ -67,14 +85,16 @@ linkView st shared@(Shared store uri addresses expires days) page = do
             , "you a request. Valid until " ++ expires ++ "."
             , case policy of
                 RequestsCard -> "Requests are CARD: its holders can ask."
-                RequestsNone -> "Requests are NONE: set CARD (F5) to use it."
+                RequestsNone -> "Requests are NONE: press Take requests."
             , "Link, part " ++ show (page' + 1) ++ " of " ++ show (length pages)
                 ++ " (join all parts):" ]
             ++ concat (take 1 (drop page' pages))
         card = CardText uri expires ("card-" ++ maybe "own" shortFingerprint fingerprint ++ "-" ++ expires)
             (formatFingerprint <$> fingerprint)
+        takes = if policy == RequestsCard then "Stop requests" else "Take requests"
         actions = pageButtons 1 page' (length pages) (linkView st shared)
-            ++ [ ("Show QR", openQrView st card False), ("Text", openTextView st card)
+            ++ [ (takes, toggleRequestPolicy st >> linkView st shared page')
+               , ("Show QR", openQrView st card False), ("Text", openTextView st card)
                , ("Save", saveCard st card False), ("Copy Link", copyLink st card)
                , ("About it", aboutView st shared), ("Lifetime", lifetimeView st shared)
                , ("New card", confirmRenew st store days (linkView st shared 0)) ]

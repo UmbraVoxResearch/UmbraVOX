@@ -126,6 +126,7 @@ mvp-gate
 privacy-switches
 options
 mvp-scope
+ux-contract
 review-mark
 display-name
 identity-startup

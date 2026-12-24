@@ -1140,7 +1140,7 @@ func tnExpectContains(s, sub string) error {
 func tnSay(t *testnet.Term, text string) error {
 	// The composer takes text only with the chat pane focused. The focus
 	// is not shown and Tab cycles it (ContactPane, ChatPane, IdentityPane,
-	// where Enter opens Regenerate Key: a Tab here opened its passphrase
+	// where Enter opens My Identity: a Tab here opened its passphrase
 	// prompt on 2026-12-19); a click anywhere in the chat region focuses
 	// it (Input.hs handleChatRegionClick). The formatting toolbar sits on
 	// the top border of the composer: two rows below it is the composer.

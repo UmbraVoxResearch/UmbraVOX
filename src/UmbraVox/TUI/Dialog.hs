@@ -500,7 +500,7 @@ helpOverlayLines =
     , "                    have arrived."
     , ""
     , " Menu bar  (F-keys or click)"
-    , "   F1               Help menu  (this screen, about)"
+    , "   F1               Help menu  (start, controls, troubleshooting, about)"
     , "   F2               Preferences  (settings, privacy, toggle rich text)"
     , "   F3               " ++ identityMenuHelp
     , "   F4               Contacts menu  (add, requests, verify, remove)"
@@ -518,13 +518,19 @@ helpOverlayLines =
     ]
     ++ ["   Ctrl+G           Open group chat" | capabilityAllowed CapGroups]
     ++
-    [ "   Ctrl+Q / Ctrl+D  Quit immediately"
+    [ "   Ctrl+Q / Ctrl+D  Quit (asks first if something would be lost)"
+    , ""
+    , " While writing (Chat pane), or click the toolbar"
+    , "   Ctrl+B / Ctrl+T  Bold / italic"
+    , "   Ctrl+U / Ctrl+K  Underline / link"
+    , "   Ctrl+R / Ctrl+E  Color / emoji"
+    , "   Ctrl+X           Clear the message box"
     , ""
     , "[ Close ]" ]
   where
     identityMenuHelp
-        | capabilityAllowed CapIdentityExport = "Identity menu  (my card, regen key, export, lock)"
-        | otherwise = "Identity menu  (my card, my identity, regen key, lock)"
+        | capabilityAllowed CapIdentityExport = "Identity menu  (my identity, name, card, lock, reset, export)"
+        | otherwise = "Identity menu  (my identity, name, card, lock, reset)"
 
 renderHelpOverlay :: Layout -> Int -> IO ()
 renderHelpOverlay lay scrollOff = showOverlayScrolled lay "Help" helpOverlayLines scrollOff
@@ -1479,7 +1485,7 @@ emojiPickerOverlayLines searchQuery catIx pageIx =
         gridLines = buildGrid pageEntries
         -- Page indicator
         pageLabel = "  Page " ++ show (page + 1) ++ "/" ++ show totalPages
-                 ++ "  \x25C0 Left  Right \x25B6"
+                 ++ "  [< Left]  [Right >]"
     in [ ""
        , searchLine
        , catLine
@@ -1505,8 +1511,9 @@ emojiPickerOverlayLines searchQuery catIx pageIx =
     renderRow cells =
         concatMap renderCell cells
 
-    renderCell (key, (emoji, _)) =
-        "  " ++ [toUpper key] ++ " " ++ emoji
+    renderCell (key, (emoji, _))
+        | null emoji = ""
+        | otherwise = " [" ++ [toUpper key] ++ " " ++ emoji ++ "]"
 
 renderEmojiPickerOverlay :: Layout -> AppState -> Int -> IO ()
 renderEmojiPickerOverlay lay st scrollOff = do

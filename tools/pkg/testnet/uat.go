@@ -36,9 +36,11 @@ func (t *Term) PasteModeOn() error {
 	return nil
 }
 
-// RegenerateKey opens the Identity menu and runs its first item,
-// "Regenerate Key".
-func (t *Term) RegenerateKey() error { return t.menu(KeyF3, 0) }
+// ResetIdentity opens the Identity menu and runs its sixth item, "Reset
+// Identity".
+func (t *Term) ResetIdentity() error { return t.menu(KeyF3, resetIdentityIndex) }
+
+const resetIdentityIndex = 5
 
 // PlainSendScript sends text in clear over TCP to addr:port: a string that a
 // capture of that link must hold.

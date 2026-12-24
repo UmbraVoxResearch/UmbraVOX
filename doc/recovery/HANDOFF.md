@@ -102,7 +102,9 @@ Last updated: 2026-12-24 20:20 (all work is in `main`; `nearby` passed; gaps aga
   with only the mouse or only the keyboard; Help without Getting Started and Troubleshooting; F3 without My Identity and
   Edit Display Name; Ctrl+Q and Ctrl+L dead in some dialogs; at 80x24 the panel cuts the fingerprint's last group.
   One coding agent closes them (folder `build/worktrees/fix`, base 861a4c1c, patches `contract-p1..p3.patch` in its
-  `build/test-tmp/agents/`). Decided after expert agent review: L22-18 (one question at the first start), L22-19 (ASCII
+  `build/test-tmp/agents/`). **Parts 1 and 2 are on `main`** (2026-12-24: quit question, keys, help, identity menu,
+  diagnostics, small terminals; suite `ux-contract`; 32 affected suites and the strict build passed); parts 4 and 3
+  follow, with the guides (they still say "Regenerate Key" for Reset Identity). Decided after expert agent review: L22-18 (one question at the first start), L22-19 (ASCII
   display), L22-20, and L22-21, a product fault: the accepting side can write although its acceptance never arrived.
   REV-11 "qualified distro" has its first passed run (below). Then: the contract's points as
   claims in UAT-REGISTER.md, and a new candidate.

@@ -44,7 +44,8 @@ checkDisplayName raw
 -- | What the first start says before it asks for the name.
 displayNameIntro :: [String]
 displayNameIntro =
-    [ "  Your identity and contacts are kept encrypted on this device."
+    [ "  No account or registration is needed."
+    , "  Your identity and contacts are kept encrypted on this device."
     , "  Messages are not kept.  A lost passphrase cannot be recovered."
     , "  Your contacts see your display name; leave it empty for a random one."
     ]

@@ -12,6 +12,7 @@ import Data.Bits (complementBit, testBit)
 import Data.ByteString (ByteString)
 import Data.IORef (readIORef, writeIORef)
 
+import UmbraVox.App.Connectivity (internetState, netStateText)
 import UmbraVox.App.Options (Options(..), currentOptions)
 import UmbraVox.Identity.Bootstrap
 import UmbraVox.Identity.BootstrapStore
@@ -56,6 +57,7 @@ mainView st notes = whenOpen st $ do
     on <- readIORef (cfgDHTEnabled cfg)
     offline <- readIORef (cfgOffline cfg)
     mode <- currentReachMode cfg
+    internet <- internetState cfg
     now <- nowSeconds
     let statuses = map (listStatus now . slManifest) (bsLists state)
         empty = null (bsLists state) && null (bsTyped state) && relays == 0 && nodes == 0
@@ -70,7 +72,7 @@ mainView st notes = whenOpen st $ do
         reach
             | offline = "You are offline: changes are stored only."
             | mode == Penumbra = "Relay-only: no discovery; ticked relays are used."
-            | on = "Discovery is on."
+            | on = "Internet discovery: " ++ netStateText internet
             | otherwise = "Discovery is off: no list node is contacted."
         body = notes
             ++ [ "Lists: " ++ show (length (bsLists state)) ++ "   Typed nodes: "

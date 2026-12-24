@@ -5,6 +5,7 @@ module UmbraVox.TUI.Render
     , getTermSize, clampSize, sizeValid, calcLayout
     , showOverlay, padR, isPfx
     , statusBarConnTag, statusBarTags, statusBarText, sizeWarningLines
+    , placedLines, smallScreenLines
     , privacyTag, sessionPathLabel
     , fullFingerprintLines
     , messagesSavedFlag, lockScreenLines, menuBarFill
@@ -100,14 +101,28 @@ isPfx [] _ = True; isPfx _ [] = False
 isPfx (x:xs) (y:ys) = x == y && isPfx xs ys
 
 -- Rendering ---------------------------------------------------------------
-renderSizeWarning :: Int -> Int -> Bool -> IO ()
-renderSizeWarning rows cols save = do
+renderSizeWarning :: Int -> Int -> [String] -> IO ()
+renderSizeWarning rows cols lns = do
     csi "2J"; csi "H"
-    let lns = sizeWarningLines cols rows save
-        first = max 1 ((rows - length lns) `div` 2)
-    forM_ (zip [first .. rows] lns) $ \(r, line) -> do
-        goto r (max 1 ((cols - displayWidth line) `div` 2 + 1)); setFg 31; bold; putStr line; resetSGR
+    forM_ (placedLines rows cols lns) $ \(r, c, line) -> do
+        goto r c; setFg 31; bold; putStr line; resetSGR
     hFlush stdout
+
+-- | Where the small-terminal text is drawn: row, column and line.  The
+-- mouse finds its hints with the same list.
+placedLines :: Int -> Int -> [String] -> [(Int, Int, String)]
+placedLines rows cols lns =
+    [ (r, max 1 ((cols - displayWidth line) `div` 2 + 1), line) | (r, line) <- zip [first .. rows] lns ]
+  where
+    first = max 1 ((rows - length lns) `div` 2)
+
+-- | The lines shown below the minimum size: the quit question when it is
+-- open (no dialog can be drawn there), else the warning.
+smallScreenLines :: Int -> Int -> Maybe DialogMode -> [String]
+smallScreenLines cols rows dlg
+    | maybe False isQuitDialog dlg =
+        map (trimToWidth cols) ["Unsent text or a chat would be lost.", "Q quits, Esc stays."]
+    | otherwise = sizeWarningLines cols rows (maybe False isShareScreen dlg)
 
 -- | The warning below the minimum size, in lines short enough for a narrow
 -- terminal and cut to it.
@@ -116,7 +131,7 @@ sizeWarningLines cols rows save =
     map (trimToWidth cols) $
         [ "Terminal size " ++ show cols ++ "x" ++ show rows ++ "."
         , "At least 80x24 is needed."
-        , "Please resize (max 300x100)." ]
+        , "Please resize (max 300x100).", "Ctrl+Q quit" ]
         ++ [ "S save QR, Esc close" | save ]
 
 -- | Row 1: tabbed menu bar with separators, edge-to-edge.
@@ -290,7 +305,16 @@ identityPanelLines lay mIk mFull _focus isEphemeral =
                 safetyNum  = generateSafetyNumber (ikX25519Public ik) (ikEd25519Public ik)
                 qrLns      = renderQRCode (generateQRCode safetyNum)
                 body       = identityBody innerW x25519Lns ed25519Lns qrLns qrStdText safetyNum
-            in finalize (maybe [] (fullFingerprintLines innerW) mFull ++ body)
+            in finalize (maybe body (panelFingerprint innerW available body) mFull)
+
+-- | The fingerprint in a panel of @rows@ rows, above the rest; where it does
+-- not fit whole the panel collapses to where to see it.  Never a cut value.
+panelFingerprint :: Int -> Int -> [String] -> String -> [String]
+panelFingerprint innerW rows body formatted
+    | length whole <= rows = whole ++ body
+    | otherwise = map (padR innerW) [" Your full", " fingerprint:", " F3, My Identity"]
+  where
+    whole = fullFingerprintLines innerW formatted
 
 -- | The full identity fingerprint ("xxxx:xxxx:..."), headed, in rows of as
 -- many four-digit groups as the panel width holds (at most four).
@@ -924,11 +948,11 @@ renderUnlocked st = do
         Just (DlgFull view) -> renderFull st view rawRows rawCols lastToken
         _ | not (sizeValid rawRows rawCols) -> do
             -- Share My Card can still be saved (D22-02).
-            let save = maybe False isShareScreen dlgNow
-                warnToken = "warn|" ++ show (rawRows, rawCols, save)
+            let lns = smallScreenLines rawCols rawRows dlgNow
+                warnToken = "warn|" ++ show (rawRows, rawCols, lns)
             when (lastToken /= Just warnToken) $ do
                 writeIORef (asLastRenderToken st) (Just warnToken)
-                renderSizeWarning rawRows rawCols save
+                renderSizeWarning rawRows rawCols lns
           | otherwise -> renderMain st rawRows rawCols lastToken
 
 isShareScreen :: DialogMode -> Bool
@@ -1090,7 +1114,7 @@ renderLockedScreen st = do
         let warnToken = "lock|warn|" ++ show rawRows ++ "|" ++ show rawCols
         when (lastToken /= Just warnToken) $ do
             writeIORef (asLastRenderToken st) (Just warnToken)
-            renderSizeWarning rawRows rawCols False
+            renderSizeWarning rawRows rawCols (sizeWarningLines rawCols rawRows False)
     else do
         let (rows, cols) = clampSize rawRows rawCols
             lay = calcLayout rows cols
@@ -1160,6 +1184,7 @@ dialogTokenLines st dlgBuf regenCb dlg =
         Just DlgBridgeAuth -> pure bridgeAuthOverlayLines
         Just DlgBridgeContacts -> pure bridgeContactsOverlayLines
         Just (DlgPrompt title _) -> pure (promptOverlayLines title dlgBuf)
+        Just (DlgGuide _ lns) -> pure lns
         Just (DlgPassphrase title _) -> pure (passphraseOverlayLines title (length dlgBuf))
         Just (DlgFull _) -> pure []  -- drawn by 'renderFull', never here
         Nothing -> pure []
@@ -1206,6 +1231,7 @@ renderOpenDialog st lay dlgBuf dlgScroll regenCb dlg =
         Just DlgBridgeContacts -> renderBridgeContactsOverlay lay dlgScroll
         Just (DlgPrompt title _) ->
             renderPromptOverlay lay title dlgBuf dlgScroll
+        Just (DlgGuide title lns) -> showOverlayScrolled lay title lns dlgScroll
         Just (DlgPassphrase title _) ->
             showOverlayScrolled lay title (passphraseOverlayLines title (length dlgBuf)) dlgScroll
         Just (DlgFull _) -> pure ()

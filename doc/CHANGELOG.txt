@@ -1,3 +1,18 @@
+Quit asks first, more help, a key for every button (2026-12-24; UNRELEASED)
+- Quit (Ctrl+Q, Ctrl+D) now asks when something would be lost: unsent text, a
+  connected chat, a message not confirmed as delivered, or Private Notes. It
+  says that messages are not saved. Enter alone never quits.
+- Quit and Lock (Ctrl+L) work in every dialog, and Quit also in a window that
+  is too small.
+- Help has Getting Started and Troubleshooting. The Identity menu has My
+  Identity and Edit Display Name; Regenerate Key is now called Reset Identity.
+- New keys while writing: Ctrl+T italic, Ctrl+R color, Ctrl+E emoji, Ctrl+X
+  clear. The emoji picker and the full-screen QR views take the mouse.
+- Network Diagnostics has Retry and Help. Share My Card can start and stop
+  taking requests.
+- Fixed: at 80x24 the side panel cut off the end of your fingerprint. It now
+  points to My Identity where the fingerprint does not fit.
+
 Find Nearby asks once per network (2026-12-24; UNRELEASED)
 - Security: Find Nearby had one switch for all networks, so after a start or
   unlock it announced the app on any network, a VPN too. You now turn it on once

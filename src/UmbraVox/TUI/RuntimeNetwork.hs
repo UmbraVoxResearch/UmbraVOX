@@ -32,6 +32,7 @@ module UmbraVox.TUI.RuntimeNetwork
     , CardReachInputs(..)
     , cardReachInputs
     , cardReachInputsUsing
+    , cardRelayOnlyRefused
     , publishCardReachRound
       -- * A learned address (WF-08)
     , learnCardReachAddress
@@ -341,7 +342,7 @@ connectWithCard st ticked raw = do
 cardRelayOnlyRefused :: String
 cardRelayOnlyRefused =
     "Relay-only sends a card request only through a relay you configured, and there is none: add one"
-    ++ " (Settings, F2: Discovery, 7) or turn relay-only off (Privacy panel, F5, 2)"
+    ++ " (Settings, F2: Discovery, 7)"
 
 -- | Send a request with a card (owner decision 2026-12-18, CONTACT-CARD.md
 -- section 6; WF-06 and its relay path, review R03, A5 2026-12-19): to the

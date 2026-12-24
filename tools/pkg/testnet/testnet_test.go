@@ -610,7 +610,7 @@ func TestContactScreensMatchSource(t *testing.T) {
 		`("Chat " ++ show n, openChat st (contactFingerprint c))`)
 	// The link the pages hold is the base64url form ReadCardURI accepts.
 	lacks(t, "src/UmbraVox/Identity/Card.hs", `contactCardURI c = encodeContactCard c >>= encodeLink LinkCard`)
-	lacks(t, "src/UmbraVox/TUI/Types.hs", `("Share My Card", CmdShowContactCard)`, `("`+identityFirstItem+`", CmdOpenRegenKey)`)
+	lacks(t, "src/UmbraVox/TUI/Types.hs", `("Share My Card", CmdShowContactCard)`, `("`+identityAnchorItem+`", CmdEditDisplayName)`, `("Reset Identity", CmdOpenRegenKey)`)
 	lacks(t, "src/UmbraVox/TUI/Contacts/AddContact.hs", `"  [x] " else "  [ ] ") ++ show (n :: Int) ++ " "`,
 		`"Untick " else "Tick ") ++ show`)
 }
@@ -697,7 +697,7 @@ func checkInputTexts(t *testing.T) {
 		`'5' -> drainTilde' >> pure KeyF5`, `KeyF5    -> runRuntimeCommand st CmdOpenPrivacy`,
 		// tnSay focuses the composer by a click in the chat region.
 		"handleChatRegionClick st lay richEnabled row col toolbarRow0 = do\n    writeIORef (asFocus st) ChatPane",
-		"KeyEnter -> runRuntimeCommand st CmdOpenRegenKey",
+		"KeyEnter -> runRuntimeCommand st CmdShowMyIdentity",
 		"uiTickMicros = 250000", "if not ready then pure KeyEscape else do", `'[' -> readCSI; 'O' -> readSS3; _ -> pure KeyEscape`,
 	} {
 		if !strings.Contains(input, want) {

@@ -12,7 +12,12 @@ module UmbraVox.TUI.Actions
     , quitApp, confirmQuit, setStatus
     ) where
 
+import Control.Applicative ((<|>))
+import Data.Maybe (listToMaybe)
 import UmbraVox.App.Delivery (unconfirmed)
+import UmbraVox.Chat.Contacts (Contact(..), lookupContact)
+import UmbraVox.Identity.Pin (Fingerprint(..))
+import UmbraVox.TUI.Contacts.View (safeText)
 import Control.Exception (catch, SomeException)
 import Control.Monad (forM_, when, unless, void)
 import Data.IORef (atomicModifyIORef', modifyIORef', readIORef, writeIORef)
@@ -102,22 +107,63 @@ setStatus st msg = writeIORef (asStatusMsg st) msg
 -- ('releaseSecrets') before the terminal is restored.  Idempotent after a
 -- lock.  The identity store on disk is untouched; live messages that were
 -- not saved are gone (the status bar says whether messages are saved).
--- | Quit, after asking when a message is waiting or sent and not
--- acknowledged.  A locked program never asks.
+-- | Quit, after asking when something would be lost: an unsent draft, a
+-- connected conversation, an unconfirmed message or written Private Notes.
+-- A locked program never asks.  Enter alone never chooses "Quit anyway".
 confirmQuit :: AppState -> IO ()
 confirmQuit st = do
-    let cfg = asConfig st
-    locked <- readIORef (cfgLocked cfg)
-    sessions <- readIORef (cfgSessions cfg)
-    pending <- or <$> mapM unconfirmed (Map.elems sessions)
-    if locked || not pending
+    locked <- readIORef (cfgLocked (asConfig st))
+    losses <- if locked then pure [] else quitLosses st
+    if null losses
         then quitApp st
-        else writeIORef (asDialogMode st) (Just (DlgModal Modal
-            { mdId = "quit-unconfirmed", mdTitle = "Quit"
-            , mdBody = [ "Some messages are not confirmed as delivered. Quit anyway?" ]
-            , mdActions = [ ("Quit anyway", quitApp st) ]
-            , mdSelected = Nothing
-            , mdClose = writeIORef (asDialogMode st) Nothing }))
+        else do
+            writeIORef (asDialogScroll st) 0
+            writeIORef (asDialogMode st) (Just (DlgModal (quitModal st losses)))
+
+quitModal :: AppState -> [String] -> Modal
+quitModal st losses = Modal
+    { mdId = quitDialogId, mdTitle = "Quit"
+    , mdBody = losses ++ ["", "Live messages are not saved: they are", "gone after you quit."]
+    , mdActions = [ ("Quit anyway", quitApp st) ]
+    , mdSelected = Nothing
+    , mdClose = writeIORef (asDialogMode st) Nothing }
+
+-- | What quitting now would lose, one line each.
+quitLosses :: AppState -> IO [String]
+quitLosses st = do
+    _ <- syncComposer st
+    rows <- Map.toList <$> readIORef (cfgSessions (asConfig st))
+    drafts <- draftOwners st rows
+    live <- anyM (isLive . snd) rows
+    pending <- anyM (unconfirmed . snd) rows
+    notes <- anyM (writtenNotes . snd) rows
+    pure $ [ "Unsent text for " ++ who ++ "." | who <- drafts ]
+        ++ [ "A chat is connected: quitting ends it." | live ]
+        ++ [ "Messages are not confirmed as delivered." | pending ]
+        ++ [ "Your Private Notes are not saved." | notes ]
+  where
+    anyM f xs = or <$> mapM f xs
+    isLive si = (`notElem` [Offline, Local]) <$> readIORef (siStatus si)
+    writtenNotes si = do
+        status <- readIORef (siStatus si)
+        history <- readIORef (siHistory si)
+        pure (status == Local && any ((== ByOwn) . heAuthor) history)
+
+-- | Whose unsent text there is: the composer's and the other drafts.
+draftOwners :: AppState -> [(SessionId, SessionInfo)] -> IO [String]
+draftOwners st rows = do
+    cs <- readIORef (asComposer st)
+    buf <- readIORef (asInputBuf st)
+    peers <- readIORef (cfgSessionPeers (asConfig st))
+    contacts <- readIORef (cfgContacts (asConfig st))
+    let matches (ConvRow row) sid = row == sid
+        matches (ConvPeer fp) sid = Map.lookup sid peers == Just fp
+        sessionName key = listToMaybe [ siPeerName si | (sid, si) <- rows, matches key sid ]
+        contactName (ConvPeer fp) = lookupContact (Fingerprint fp) contacts >>= contactDisplayName
+        contactName (ConvRow _) = Nothing
+        name key = maybe "a closed conversation" (safeText 24) (sessionName key <|> contactName key)
+        shown = [ maybe "the message box" (name . snd) (coShown cs) | not (null buf) ]
+    pure (shown ++ map name (Map.keys (coDrafts cs)))
 
 quitApp :: AppState -> IO ()
 quitApp st = do

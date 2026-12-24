@@ -41,6 +41,7 @@ module UmbraVox.TUI.Types
     , Rect(..)
     , rectContains
     , InputEvent(..)
+    , quitDialogId, isQuitDialog
     ) where
 
 import qualified Data.ByteString as BS
@@ -111,7 +112,9 @@ menuBoxWidth tab = max minDropdownW (maximum (map length (menuRowLabels 99 tab))
 -- | Every item of every tab, whatever the profile.
 allMenuEntries :: MenuTab -> [(String, RuntimeCommand)]
 allMenuEntries MenuHelp =
-    [ ("Help", CmdShowHelp), ("About", CmdShowAbout) ]
+    [ ("Getting Started", CmdShowGettingStarted), ("Keyboard and Mouse Controls", CmdShowHelp)
+    , ("Troubleshooting", CmdShowTroubleshooting), ("About", CmdShowAbout)
+    ]
 allMenuEntries MenuPrefs =
     [ ("Settings", CmdOpenSettings), ("Toggle Rich Text", CmdToggleRichText)
     , ("Export Chat", CmdExportChat), ("Import Chat", CmdImportChat)
@@ -122,12 +125,13 @@ allMenuEntries MenuPrefs =
     , ("Bootstrap Peers and Relays", CmdOpenBootstrap)
     ]
 allMenuEntries MenuIdentity =
-    [ ("Regenerate Key", CmdOpenRegenKey), ("Export Keys", CmdOpenExportWarn)
-    , ("Import Keys", CmdOpenImportKey), ("Toggle Key Info", CmdToggleKeyInfo)
+    [ ("My Identity", CmdShowMyIdentity), ("Edit Display Name", CmdEditDisplayName)
+    , ("Share My Card", CmdShowContactCard), ("Toggle Key Info", CmdToggleKeyInfo)
     , ("Lock", CmdLock)
       -- ^ WF-09: close everything and release the secrets until the
       -- passphrase is entered again (Ctrl+L, F3 > Lock, Privacy panel x).
-    , ("Share My Card", CmdShowContactCard)
+    , ("Reset Identity", CmdOpenRegenKey), ("Export Keys", CmdOpenExportWarn)
+    , ("Import Keys", CmdOpenImportKey)
     ]
 allMenuEntries MenuContacts =
     [ ("Add Contact", CmdAddContact), ("Find Nearby", CmdFindNearby), ("Contact Requests", CmdOpenRequests)
@@ -143,6 +147,10 @@ data RuntimeCommand
     | CmdOpenVerify
     | CmdShowHelp
     | CmdShowAbout
+    | CmdShowGettingStarted
+    | CmdShowTroubleshooting
+    | CmdShowMyIdentity
+    | CmdEditDisplayName
     | CmdOpenSettings
     | CmdOpenKeys
     | CmdRenameContact
@@ -366,6 +374,8 @@ data DialogMode = DlgHelp | DlgAbout | DlgSettings | DlgVerify | DlgNewConn
       -- listed, never used until the user adds one (a, confirmed in the
       -- relays prompt).
     | DlgPrompt String (String -> IO ())
+    | DlgGuide String [String]
+      -- ^ A fixed text (title, lines) that scrolls; any other key closes it.
     | DlgPassphrase String (String -> IO Bool)
       -- ^ A secret prompt (WF-09: the unlock, the passphrase check before
       -- Reset): the typed text is not echoed, only its length as dots.  The
@@ -374,6 +384,14 @@ data DialogMode = DlgHelp | DlgAbout | DlgSettings | DlgVerify | DlgNewConn
       -- the prompt.
     | DlgModal Modal
     | DlgFull FullView
+
+-- | The id of the quit question, which small terminals answer in text.
+quitDialogId :: String
+quitDialogId = "quit-confirm"
+
+isQuitDialog :: DialogMode -> Bool
+isQuitDialog (DlgModal m) = mdId m == quitDialogId
+isQuitDialog _ = False
 
 -- | A view that takes the whole screen, at any terminal size (Share My
 -- Card's QR code, link and saving).  Esc closes it; its letters act.
@@ -415,6 +433,7 @@ instance Eq DialogMode where
     DlgModal a == DlgModal b = mdId a == mdId b && mdSelected a == mdSelected b
     DlgFull a == DlgFull b = fvId a == fvId b
     DlgPrompt a _ == DlgPrompt b _ = a == b
+    DlgGuide a _ == DlgGuide b _ = a == b
     DlgPassphrase a _ == DlgPassphrase b _ = a == b
     _             == _             = False
 
@@ -437,6 +456,7 @@ instance Show DialogMode where
     show DlgBridgeContacts = "DlgBridgeContacts"
     show (DlgModal m) = "DlgModal " ++ show (mdId m)
     show (DlgFull v) = "DlgFull " ++ show (fvId v)
+    show (DlgGuide s _) = "DlgGuide " ++ show s
     show (DlgPrompt s _) = "DlgPrompt " ++ show s ++ " <callback>"
     show (DlgPassphrase s _) = "DlgPassphrase " ++ show s ++ " <callback>"
 
@@ -468,7 +488,9 @@ data InputEvent = KeyPaste String | KeyPasteLost | KeyPasteEnd
     | KeyPageUp | KeyPageDown
     | KeyShiftLeft | KeyShiftRight | KeyShiftHome | KeyShiftEnd
     | KeyCtrlN | KeyCtrlG | KeyCtrlQ | KeyCtrlD
-    | KeyCtrlB | KeyCtrlI | KeyCtrlU | KeyCtrlK
+    | KeyCtrlB | KeyCtrlU | KeyCtrlK
+    | KeyCtrlT | KeyCtrlR | KeyCtrlE | KeyCtrlX
+      -- ^ Italic, Color, Emoji, Clear (the toolbar; Ctrl+I is Tab).
     | KeyCtrlL
       -- ^ Ctrl+L: lock (WF-09; no other binding reads \x0C).
     | KeyMouseLeft Int Int        -- row, col (1-based terminal coordinates)
@@ -479,3 +501,4 @@ data InputEvent = KeyPaste String | KeyPasteLost | KeyPasteEnd
     | KeyIgnored
     | KeyF1 | KeyF2 | KeyF3 | KeyF4 | KeyF5
     | KeyUnknown
+    deriving stock (Eq)

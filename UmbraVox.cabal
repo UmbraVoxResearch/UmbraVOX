@@ -337,6 +337,7 @@ library
       UmbraVox.TUI.Contacts.Share
       UmbraVox.TUI.Contacts.Nearby
       UmbraVox.TUI.Diagnostics
+      UmbraVox.TUI.Guides
       UmbraVox.TUI.Privacy
       UmbraVox.TUI.Contacts.ShareViews
       UmbraVox.App.DurableFile
@@ -820,6 +821,7 @@ test-suite umbravox-test
     Test.TUI.Types
     Test.TUI.Render
     Test.TUI.Composer
+    Test.TUI.UxContract
     Test.TUI.Screens
     Test.TUI.ChatWrap
     Test.TUI.Delivery

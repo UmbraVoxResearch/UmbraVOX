@@ -7,15 +7,24 @@ module UmbraVox.TUI.Diagnostics
     , selectedSession
     ) where
 
-import Data.IORef (readIORef)
-import Data.Maybe (isJust, listToMaybe)
+import Control.Monad (forM)
+import Data.ByteString (ByteString)
+import Data.IORef (readIORef, writeIORef)
+import Data.List (nub)
+import Data.Maybe (isJust, listToMaybe, mapMaybe)
 import qualified Data.Map.Strict as Map
 
 import UmbraVox.App.Connectivity
+import UmbraVox.App.Delivery (unconfirmed)
+import UmbraVox.Chat.Contacts (Contact(..), contactListToList)
+import UmbraVox.Identity.Pin (Fingerprint(..))
+import UmbraVox.Identity.Store (ContactState(..))
+import UmbraVox.TUI.Guides (troubleshooting)
 import UmbraVox.App.Relays (hasRelay, relayCount)
 import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..))
 import UmbraVox.TUI.Contacts.View
-import UmbraVox.TUI.RuntimeNetwork (cardReachInputsUsing)
+import UmbraVox.TUI.RuntimeNetwork
+    (cardReachInputsUsing, redialContact, startDHTParticipation, stopDHTParticipation)
 import UmbraVox.TUI.Types
 
 -- | The conversation selected in the list, if any.
@@ -49,4 +58,50 @@ openDiagnostics st = do
             ++ " through a relay"
         , "Selected conversation: " ++ routeText selected
         , "Card published for requests: " ++ either ("no, " ++) (const "when discovery is joined") card ]
-        [ ("Refresh", openDiagnostics st) ]
+        [ ("Refresh", openDiagnostics st), ("Retry", retry st)
+        , ("Help", writeIORef (asDialogScroll st) 0 >> writeIORef (asDialogMode st) (Just troubleshooting)) ]
+
+-- | Try again now what is waiting, only as the settings already permit: the
+-- selected conversation and those with unsent messages that are not
+-- connected, pending requests, and the DHT join.
+retry :: AppState -> IO ()
+retry st = do
+    let cfg = asConfig st
+    offline <- readIORef (cfgOffline cfg)
+    said <- if offline then pure "Retry: you are offline, nothing was tried" else do
+        peers <- waitingPeers st
+        mapM_ (redialContact st . Fingerprint) peers
+        dht <- retryDHT st
+        pure ("Retry: " ++ show (length peers) ++ " contact(s) tried" ++ dht)
+    openDiagnostics st
+    setStatus st said
+
+waitingPeers :: AppState -> IO [ByteString]
+waitingPeers st = do
+    let cfg = asConfig st
+    sessions <- Map.toList <$> readIORef (cfgSessions cfg)
+    peers <- readIORef (cfgSessionPeers cfg)
+    selected <- readIORef (asSelected st)
+    waiting <- forM (zip [0 ..] sessions) $ \(i, (sid, si)) -> do
+        status <- readIORef (siStatus si)
+        unsent <- unconfirmed si
+        pure [ sid | status == Offline, i == selected || unsent ]
+    pending <- filter ((== ContactPending) . contactState) . contactListToList <$> readIORef (cfgContacts cfg)
+    let ofSessions = mapMaybe (`Map.lookup` peers) (concat waiting)
+        asked = [ fp | c <- pending, let Fingerprint fp = contactFingerprint c ]
+    pure (nub (ofSessions ++ asked))
+
+-- | Join again when discovery is wanted and nothing was reached.
+retryDHT :: AppState -> IO String
+retryDHT st = do
+    let cfg = asConfig st
+    wanted <- readIORef (cfgWantDHT cfg)
+    relayOnly <- readIORef (cfgRelayOnly cfg)
+    state <- internetState cfg
+    case state of
+        NetJoined _ -> pure ""
+        _ | not wanted || relayOnly -> pure ""
+        _ -> do
+            stopDHTParticipation st
+            started <- startDHTParticipation st
+            pure (either ("; Internet discovery: " ++) (const "; joining Internet discovery again") started)

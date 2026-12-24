@@ -93,14 +93,14 @@ func uatNotGone(screen string) error {
 	return nil
 }
 
-// uatDoReset: Regenerate Key, the passphrase, the dialog's claims, the tick.
+// uatDoReset: Reset Identity, the passphrase, the dialog's claims, the tick.
 func (r *tnRun) uatDoReset() bool {
 	return r.uatAskReset() && r.uatResetClaims() && r.uatConfirmReset()
 }
 
 func (r *tnRun) uatAskReset() bool {
 	t := r.terms["a1"]
-	return r.step("a1 chooses Regenerate Key", t.RegenerateKey()) &&
+	return r.step("a1 chooses Reset Identity", t.ResetIdentity()) &&
 		r.step("a1 is asked for the passphrase before a reset", t.WaitText(uatResetPrompt, 20*time.Second)) &&
 		r.step("a1 gives the passphrase", t.Send(tnPass+"\r"))
 }

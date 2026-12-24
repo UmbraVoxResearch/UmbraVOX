@@ -170,7 +170,8 @@ testMainScreen = do
             (scOutside sc, scControls sc)
         y <- assertEq (show size ++ ": the status, the privacy tag and the fingerprint label are whole")
             (True, True, True, True)
-            (has "Session offline: reconnect first", has "DHT ", has "LAN ", has "Your fingerprint:")
+            (has "Session offline: reconnect first", has "DHT ", has "LAN "
+            , has (if fst size < 30 then "F3, My Identity" else "Your fingerprint:"))
         z <- assertEq (show size ++ ": the last row is one row wide") True
             (displayWidth (last ls) == snd size)
         pure (x && y && z)
@@ -228,7 +229,7 @@ testHostile = do
     sc <- shot st (24, 80)
     assertEq "a peer's escape sequences are not sent to the terminal" (True, True)
         ( null (scControls sc) && scOutside sc == 0
-        , any ("Your fingerprint:" `isInfixOf`) (screenLines (24, 80) sc) )
+        , any ("F3, My Identity" `isInfixOf`) (screenLines (24, 80) sc) )
 
 testStatusBar :: IO Bool
 testStatusBar = do
