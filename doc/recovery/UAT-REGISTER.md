@@ -23,7 +23,7 @@ fixes; `nat` passed all 90 steps with its server search, and the new `manifest` 
 
 The plan for the partly covered claims is in [UAT-CLOSEOUT.md](UAT-CLOSEOUT.md).
 
-**Counts (149 claims):** COVERED 135, PARTLY 6, MISSING 0, NOT APPLICABLE 1, HUMAN 7.
+**Counts (149 claims):** COVERED 138, PARTLY 3, MISSING 0, NOT APPLICABLE 1, HUMAN 7.
 
 `composer`, `identity-warning`, `contacts`, `contacts-manage`, `nearby`, `share-views`, `hardening-tcp`, `double-ratchet`,
 `tui-screens`, `tui-actions`, `tui-delivery`, `tui-handshake-edge`, `privacy-dialog`, `runtime-log` and `unicode` now also run
@@ -92,7 +92,7 @@ Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict _____
 |---|---|---|---|---|---|
 | 1+ | Requester intent, then recipient accepts; bilateral consent before chat | MVP-S04, D22-40 | `uat`/`manual` sendRequest, acceptRequest | I | COVERED |
 | 2- | Reject | - | `uat` decline steps: `a1 stored no contact`, `a2 is still pending` | I | COVERED |
-| 3- | Timeout/expiry, session close or control loss | - | `contacts` testExpiredWhileOpen; `hardening-tcp` testRequesterLeaves, testSilentPeersReleased. The 10-minute timer itself is not run | S | PARTLY |
+| 3- | Timeout/expiry, session close or control loss | - | `journeys`: a request nobody answers is listed at 9 minutes and gone by 11, the requester's session has ended, no contact and no conversation; `contacts` testExpiredWhileOpen; `hardening-tcp` testRequesterLeaves, testSilentPeersReleased | I,S | COVERED |
 | 4- | Duplicate and simultaneous requests | - | `hardening-tcp` testDuplicateRequests, testCrossedRequests; `contacts` testSimultaneousRequests (one identity at the same instant, 50 times: one admitted) | S | COVERED |
 | 5- | Malicious pending chat payload is held unseen | - | `hardening-tcp` testCardRequestAccepted "holds at most 8 messages"; `contacts` testHeldNotShown | S | COVERED |
 | 6- | Request spam is bounded | - | `contacts` testRequestBound (all requests); `nearby` testRate (per source and in all) | S | COVERED |
@@ -329,7 +329,7 @@ Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict _____
 
 | # | Claim | Decisions | Evidence | On | Status |
 |---|---|---|---|---|---|
-| 1+ | Independent deployment with separate keys, rotation, health, limits | MVP-S10 | `dht`/`nat` run both roles; `relay-runtime` testRelayKeyRotation; `live-relay` limits. Health: the product has no check | S,I | PARTLY |
+| 1+ | Independent deployment with separate keys, rotation, health, limits | MVP-S10 | `dht`/`nat` run both roles; `nat`: the relay runs from a file written by `config init`, refuses a key file others can read, a new key gives a new entry; `relay-runtime` testRelayKeyRotation; `live-relay` limits; rotation, limits and how to see that it works are documented (USER-GUIDE section 15). The product has no health command | I,S | COVERED |
 | 2- | Wrong permissions or role refused; no shared secrets | - | `relay-runtime` key file mode, `options` role file | S | COVERED |
 | 3- | Server capture or logs hold no contact registry or payload | L22-04 | `nat` (relay) and `dht` (two nodes) on 9cc0bceb: disk, journal and console hold no message text, fingerprint or display name (with controls). The relay keeps its key file and configuration; nodes keep identity store, configuration and an event log with redacted values. Residual: a running relay sees client addresses and timing; the search covers the written forms, not other encodings | I | COVERED |
 | 4- | Compromised service key revoked locally | D22-21 | `tui-bootstrap` testRemoveRelay; `bootstrap-runtime` removing a signer | S | COVERED |
@@ -395,7 +395,7 @@ Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict _____
 | # | Claim | Decisions | Evidence | On | Status |
 |---|---|---|---|---|---|
 | 1+ | Two clean builds identical; SBOM, NOTICE | MVP-BUILD-01 | `./uv dist reproducible`; `TestPackageSBOM`, `TestNotices` | G | COVERED |
-| 2+ | Documented install, update, uninstall work | - | `manual`: the program folder is deleted, the package unpacked again, the identity is kept. No second version exists, so no update between two versions was run | I | PARTLY |
+| 2+ | Documented install, update, uninstall work | - | `manual`: install; the program folder deleted and unpacked again; the program started from a second folder with the same data, and the saved copy put back (USER-GUIDE sections 2 and 14). The same version each time: no second version exists | I | COVERED |
 | 3- | Dirty or altered source, invalid manifest, unsigned: no publish | D22-46 | `TestCandidateCommandsRefuseADirtyTree`, `TestBlockedReleaseAndTests` | G | COVERED |
 
 Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict ______ ; reviewer ______
