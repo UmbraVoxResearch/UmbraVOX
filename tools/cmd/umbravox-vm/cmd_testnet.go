@@ -202,7 +202,7 @@ var tnScenarios = map[string]tnScenario{
 		},
 		clients:  tnJourneyClient,
 		run:      tnJourneys,
-		deadline: 60 * time.Minute,
+		deadline: 75 * time.Minute,
 	},
 	// AT-10 (the installed-package probe, cmd_testnet_at10.go): on the
 	// package a1 installed from dist/ (strict profile): the CLI surface,
@@ -257,12 +257,18 @@ func tnBootstrapNode(c testnet.Client) testnet.ClientOptions {
 	return o
 }
 
-// tnNATClient: r1 and r2 run public relays at boot; b1, b2 and c1 are
+// tnNATClient: r1 runs a public relay at boot, r2 from its configuration
+// file once the scenario has written it; b1, b2 and c1 are
 // started by the scenario once their entries are known. They allow card requests (requests
 // = card, a run-only option), so the pairing needs no panel change.
 func tnNATClient(c testnet.Client) testnet.ClientOptions {
 	o := tnAppClient(c)
-	if c.Name == "r1" || c.Name == "r2" {
+	if c.Name == "r2" { // run by the scenario from its configuration file
+		o.Args = []string{"relay", "--data", operatorRelayDir}
+		o.StartApp = false
+		return o
+	}
+	if c.Name == "r1" {
 		o.Args = []string{"relay", "--data", "/work/data", "--key-file", "/work/data/relay.key", "--host", tnClientAddr[c.Name]}
 		delete(o.Config, "identity_store") // the relay's key is its key file
 		return o
@@ -855,6 +861,9 @@ func tnManual(r *tnRun) {
 		return
 	}
 	if !r.connectAndChat("a2", "a1", fps["a1"]) || !r.reinstall("a2", fps["a2"]) {
+		return
+	}
+	if !r.otherFolder("a2", fps, "a1") {
 		return
 	}
 	tnOtherIdentityRefused(r, fps["a1"])
@@ -1455,6 +1464,9 @@ func (r *tnRun) relayOnlyThenLoad(entry, second string, fps map[string]string) {
 // natStart reads both relay entries, starts the count of r1's own
 // connections and starts b1 and c1 with both relays configured.
 func (r *tnRun) natStart() (string, string, bool) {
+	if !r.operatorRelay("r2") {
+		return "", "", false
+	}
 	entry, ok := r.relayEntry()
 	second, ok2 := r.relayEntryOf("r2")
 	if !ok || !ok2 || !r.relayDialsNobody() {
@@ -1606,6 +1618,9 @@ func tnJourneys(r *tnRun) {
 		return
 	}
 	tnServiceJourneys(r)
+	// UAT-05: s2 and s3 are the pair no journey has made contacts; lan has
+	// no spare pair.
+	r.unansweredRequest("s2", "s3")
 }
 
 // journeyNodes starts s2 and s3 and switches them findable, so that with s1

@@ -358,3 +358,161 @@ func (r *tnRun) secondBehindNAT(entries string, fps map[string]string) bool {
 	return ok && r.sendRequest("b2", "c1", card, both) && r.acceptRequest("b2", "c1", both) &&
 		r.shareRelays("b2", "c1") && r.restartApp("c1", "") && r.relayChat("b2", "c1", fps["c1"], "fast")
 }
+
+// otherFolder (UAT-32, USER-GUIDE section 14): the data folder is copied,
+// the package unpacked in a second folder and started with the same --data;
+// then the copy is put back and the first folder's program started. There is
+// only one package, so both folders hold the same version.
+func (r *tnRun) otherFolder(n string, fps map[string]string, peer string) bool {
+	return r.secondFolder(n) && r.keptInFolder(n, fps, peer, "the same version in another folder") &&
+		r.copyPutBack(n) && r.keptInFolder(n, fps, peer, "the copy put back and the first folder's program")
+}
+
+func (r *tnRun) secondFolder(n string) bool {
+	p := testnet.Package{Target: r.pkg.Target, File: filepath.Base(r.pkg.Artifact), Root: r.pkg.RootDir}
+	other := testnet.InstallDir + "2"
+	bin := testnet.ShellQuote(other + "/" + p.Root + "/bin/umbravox")
+	start := fmt.Sprintf("app_stop\nrm -rf /work/data.copy && cp -a /work/data /work/data.copy &&\n"+
+		"mkdir -p %s && tar -C %s -xzf %s && %s --version &&\n"+
+		"{ ( setsid --ctty --wait sh -c 'stty rows %d cols %d && exec \"$@\"' umbravox %s --data /work/data "+
+		"</dev/hvc0 >/dev/hvc0 2>&1; echo $? > /output/app-exit ) & }",
+		other, other, testnet.ShellQuote(p.Path()), bin, tnRows, tnCols, bin)
+	r.terms[n].Screen.Reset()
+	return r.expectCtl(r.clients[n], n+" copies its data folder and starts the same version from another folder",
+		start, 0, 3*time.Minute) &&
+		r.step(n+" unlocks its identity store in the other folder's program", r.terms[n].Startup(tnPass, 3*time.Minute))
+}
+
+func (r *tnRun) keptInFolder(n string, fps map[string]string, peer, when string) bool {
+	return r.sameFingerprint(n, fps[n], "with "+when) &&
+		r.step(n+" still lists its contact with "+when,
+			contactsDialog(r.terms[n], "Manage Contacts", shortOf(fps[peer])))
+}
+
+func (r *tnRun) copyPutBack(n string) bool {
+	back := fmt.Sprintf("pkill -TERM -f %[1]s; sleep 2; pkill -KILL -f %[1]s\n"+
+		"rm -rf /work/data/* && cp -a /work/data.copy/. /work/data/ &&\napp_start",
+		testnet.ShellQuote(testnet.InstallDir+"2/"))
+	r.terms[n].Screen.Reset()
+	return r.expectCtl(r.clients[n], n+" quits, puts the copy back and starts the first folder's program (same version)",
+		back, 0, 2*time.Minute) &&
+		r.step(n+" unlocks its identity store with the copy put back", r.terms[n].Startup(tnPass, 3*time.Minute))
+}
+
+const (
+	unansweredControl = 9 * time.Minute
+	unansweredEnd     = 11 * time.Minute // requestLifetimeSeconds is 10 minutes
+)
+
+// unansweredRequest (UAT-05): x asks y, y does not answer. The request is
+// still listed at 9 minutes (control) and gone by 11. x's request session
+// ends; x's pending record stays as "Outgoing", which it may send again.
+func (r *tnRun) unansweredRequest(x, y string) bool {
+	fps, ok := r.fingerprints(x, y)
+	if !ok {
+		return false
+	}
+	card, ok := r.shareCard(y)
+	if !ok {
+		return false
+	}
+	before := time.Now()
+	if !r.sendRequest(x, y, card, fps) {
+		return false
+	}
+	after := time.Now()
+	return r.expectCtl(r.clients[x], x+" marks its event log", testnet.LogMarkScript, 0, 30*time.Second) &&
+		r.stillWaiting(y, before) && r.requestEnded(x, y, after) && r.nothingMade(x, y)
+}
+
+func (r *tnRun) stillWaiting(y string, before time.Time) bool {
+	time.Sleep(time.Until(before.Add(unansweredControl)))
+	return r.step(y+" still lists the unanswered request after about 9 minutes (control)",
+		contactsDialog(r.terms[y], "Contact Requests", "Incoming: 1 "))
+}
+
+func (r *tnRun) requestEnded(x, y string, after time.Time) bool {
+	time.Sleep(time.Until(after.Add(unansweredEnd)))
+	return r.step(y+"'s Contact Requests is empty 11 minutes after the request",
+		contactsDialog(r.terms[y], "Contact Requests", "No contact requests.")) &&
+		r.expectCtl(r.clients[x], x+"'s request session has ended",
+			testnet.WaitLogScript(`transport\.(peer_disconnected|connection_lost)`, 60), 0, 2*time.Minute)
+}
+
+func (r *tnRun) nothingMade(x, y string) bool {
+	return r.step(y+" made no contact", contactsDialog(r.terms[y], "Manage Contacts", "No contacts yet.")) &&
+		r.step(y+" has no conversation with "+x, noConversation(r.terms[y])) &&
+		r.step(x+" has no conversation with "+y, noConversation(r.terms[x])) &&
+		r.step(x+" lists no incoming request and keeps one outgoing, not accepted (it may send again)",
+			contactsDialog(r.terms[x], "Contact Requests", "Incoming: 0   Outgoing, not accepted yet: 1"))
+}
+
+const (
+	operatorRelayDir = "/work/r2conf"
+	operatorBootDir  = "/work/bootconf"
+)
+
+// operatorRelay (UAT-26, USER-GUIDE section 15): the installed package
+// writes the relay's and a starting node's configuration files; n then runs
+// its relay from the relay's file, refuses a key file others can read, and
+// gets another entry from a new key. n is left running for the scenario.
+func (r *tnRun) operatorRelay(n string) bool {
+	return r.configInits(n) && r.relayFromConfig(n)
+}
+
+func (r *tnRun) launcher() string {
+	p := testnet.Package{Root: r.pkg.RootDir}
+	return testnet.ShellQuote(p.Installed() + "/bin/umbravox")
+}
+
+func configInitScript(bin, role, dir string) string {
+	return fmt.Sprintf("%[1]s config init --role %[2]s --data %[3]s || exit 1\n"+
+		"[ \"$(stat -c %%a %[3]s/config)\" = 600 ] || { echo 'mode is not 0600'; exit 1; }\n"+
+		"cp %[3]s/config /run/config.first\n"+
+		"out=$(%[1]s config init --role %[2]s --data %[3]s 2>&1) && { echo 'second run succeeded'; exit 1; }\n"+
+		"echo \"$out\" | grep -F 'exists; not overwritten' && cmp %[3]s/config /run/config.first",
+		bin, role, dir)
+}
+
+func (r *tnRun) configInits(n string) bool {
+	for _, c := range [][2]string{{"relay", operatorRelayDir}, {"bootstrap", operatorBootDir}} {
+		if !r.expectCtl(r.clients[n], n+": config init --role "+c[0]+
+			" writes a 0600 file and a second run refuses to overwrite it",
+			configInitScript(r.launcher(), c[0], c[1]), 0, time.Minute) {
+			return false
+		}
+	}
+	return true
+}
+
+func (r *tnRun) relayFromConfig(n string) bool {
+	key := operatorRelayDir + "/relay.key"
+	edit := fmt.Sprintf("sed -i -e 's|^relay_key_file = .*|relay_key_file = %s|' "+
+		"-e 's|^relay_port = .*|relay_port = 7855|' -e 's|^relay_host = .*|relay_host = %s|' %s/config\napp_start",
+		key, tnClientAddr[n], operatorRelayDir)
+	first, ok := r.startRelay(n, "from its configuration file", edit)
+	if !ok || !r.openKeyRefused(n, key) {
+		return false
+	}
+	again, ok := r.startRelay(n, "with a new key (old one moved away)",
+		fmt.Sprintf("chmod 600 %[1]s && mv %[1]s %[1]s.old && app_start", key))
+	return ok && r.step(n+"'s new key gives another entry", tnExpectDiffers(again, first))
+}
+
+func (r *tnRun) startRelay(n, how, script string) (string, bool) {
+	r.terms[n].Screen.Reset()
+	if !r.expectCtl(r.clients[n], n+" starts its relay "+how, script, 0, time.Minute) {
+		return "", false
+	}
+	entry, ok := r.relayEntryOf(n)
+	return entry, ok && r.step(n+" says the public relay is running",
+		r.terms[n].WaitText("Public relay running (no identity store, no contacts, no chat).", 30*time.Second))
+}
+
+func (r *tnRun) openKeyRefused(n, key string) bool {
+	script := fmt.Sprintf("app_stop\n[ \"$(stat -c %%a %[1]s)\" = 600 ] || { echo 'control: key not 0600'; exit 1; }\n"+
+		"chmod 644 %[1]s\nout=$(timeout 30 %[2]s relay --data %[3]s 2>&1); rc=$?\necho \"$out\"\n"+
+		"[ $rc != 0 ] && [ $rc != 124 ] && echo \"$out\" | grep -F 'must be mode 0600'",
+		key, r.launcher(), operatorRelayDir)
+	return r.expectCtl(r.clients[n], n+" refuses a key file that others can read", script, 0, 2*time.Minute)
+}
