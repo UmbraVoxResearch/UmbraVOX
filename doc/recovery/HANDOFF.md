@@ -10,7 +10,7 @@ documents it points to. It is a map, not evidence: evidence lives in
 `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`, `doc/TODO.txt`,
 `doc/assurance-matrix.md` and the commit messages.
 
-Last updated: 2026-12-24 00:15 (12414a4d pushed after full gates; `uat` and `manual` pass on it; `uat-relay` queued).
+Last updated: 2026-12-24 00:15 (12414a4d pushed after full gates; `uat`, `uat-relay` and `manual` pass on it).
 
 ## 0. Read first, in this order
 
@@ -62,14 +62,17 @@ Last updated: 2026-12-24 00:15 (12414a4d pushed after full gates; `uat` and `man
 
 - `origin/main` = 12414a4d, full gates passed 2026-12-23 23:33. It holds the whole batch of the next entry.
 - Test network on the package of 12414a4d (sha256 `fde663fc...2dd7`, clean tree): `uat` 154 of 154 steps, `manual` 64 of
-  64. A105 is confirmed fixed on the installed app. `uat` has no step for an identity reset or a paste. `uat-relay` is
-  queued (lane D, both slots) and has never run; lane A starts no VM job until it has ended.
+  64. A105 is confirmed fixed on the installed app. `uat-relay` passed all
+  95 steps on its first run. Gaps, being closed on lane D: no installed-app step for an identity reset or a paste, and no
+  search of the relay traffic for plaintext.
 - Lane E: slow typing in a very long message is a cost that grows as the square of the text (`nub` over the cursor
-  stops, and each unmatched `[` read to the end of the line). Fix written and reviewed; measurement and suites run.
+  stops, and each unmatched `[` read to the end of the line). Fixed and reviewed: 161 to 17 ms for a key press at the end of 4095
+  characters, 782 to 19 ms when they are `[`; 200,000 texts laid out as before. Its complexity check is still to run.
 - Lane A: three of the four known-answer statements of the X25519 proof files were false: RFC 7748 values copied to the
   wrong places (L22-12). The third entry of `test/vectors/rfc/x25519-rfc7748.json` had the same fault. The product's
-  X25519 is not affected: its own tests use other copies of the vectors. Gate runs of X25519, MLKEM768, Ed25519 and VRF
-  are in progress.
+  X25519 is not affected: its own tests use other copies of the vectors. X25519, MLKEM768 and Ed25519 now pass the gate.
+  `Spec.VRF` fails on a type error; it also is not RFC 9381 although it says so (sign, stubs, cofactor). The type error is
+  fixed and the comments corrected; following the RFC is after the MVP (T14, M36B.11a). Then Keccak, Impl, full verify.
 
 **Update 2026-12-23 21:45 (goes before the entries below where they differ):**
 

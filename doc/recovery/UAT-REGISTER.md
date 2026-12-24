@@ -14,8 +14,9 @@ gates. Suite names are the `Suite` identifiers of `test/Main.hs`; quoted text is
 `uat` ran for the first time on 217944f0 (2026-12-23): 147 checks passed, then it failed. After lock, unlock and a saved
 change the right passphrase was refused (A105). On 12414a4d, with the fix, `uat` passed all 154 steps and `manual` all 64
 (2026-12-24, package sha256 `fde663fcb15ac04e740b3b4793aafec53187ddaf0ae63f548ad3c6cef4d22dd7`). `uat` has no step for an
-identity reset or a paste. `uat-relay` has never run. `lan`, `nat`, `dht` and `journeys` last passed on 684d0884, before
-the later fixes. These are not candidate results: all of them run again on the candidate.
+identity reset or a paste. `uat-relay` ran for the first time on the same package and passed all 95 steps; it does not
+search the relay traffic for plaintext. `lan`, `nat`, `dht` and `journeys` last passed on 684d0884, before the later
+fixes. These are not candidate results: all of them run again on the candidate.
 
 **Counts (147 claims):** COVERED 80, PARTLY 52, MISSING 7, NOT APPLICABLE 1, HUMAN 7.
 
