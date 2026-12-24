@@ -146,7 +146,7 @@ func TestNearbyTexts(t *testing.T) {
 			t.Errorf("%q is not in the product", s)
 		}
 	}
-	for _, s := range []string{`" [o] "`, `"Go online"`, `"Go offline"`, `"     On " ++`} {
+	for _, s := range []string{`" [o] "`, `"Go online"`, `"Go offline"`, `"     On " ++`, nbNoNode, `"` + bootMain + `"`} {
 		if !strings.Contains(src, s) {
 			t.Errorf("%q is not in the product", s)
 		}

@@ -25,6 +25,10 @@ const (
 	nbOffHere   = "Find Nearby is off on this network: turn it on here"
 	nbVPN       = "tun0 is a VPN (point-to-point) link"
 	nbForgePort = 9999
+	nbNoNode    = "there is no node to start from."
+	// nbNotice is longer than two of the client's looks at its network (5 s):
+	// until it has looked, it may still announce on the link it is on.
+	nbNotice = 12 * time.Second
 )
 
 // The rules of a1's table "nb", in the order of the counters.
@@ -125,7 +129,32 @@ func (n *nbRun) prepare() bool {
 	fps, ok := n.fingerprints("a1", "a2")
 	n.fps = fps
 	return ok && n.ctl("a1", "a1 counts what leaves its tunnel and what comes from outside", nbCountScript()) &&
-		n.step("a1 turns Internet discovery on", n.dhtSwitch("a1", true))
+		n.step("a1 turns Internet discovery on", discoveryOnWithoutNodes(n.terms["a1"])) && n.internetOn("at the start")
+}
+
+// discoveryOnWithoutNodes presses d in the Privacy panel. a1 has no node to
+// start from, so the app says so in Bootstrap Peers and Relays, which takes
+// the panel's place (dhtSwitch would wait for the panel); it is closed.
+func discoveryOnWithoutNodes(t *testnet.Term) error {
+	if err := t.OpenPrivacy(); err != nil {
+		return err
+	}
+	if err := t.Type("d"); err != nil {
+		return err
+	}
+	if err := t.WaitText(testnet.StatusDHTOn, 30*time.Second); err != nil {
+		return err
+	}
+	if err := t.WaitModal(bootMain, nbNoNode, 30*time.Second); err != nil {
+		return err
+	}
+	if err := t.Type(testnet.KeyEsc); err != nil {
+		return err
+	}
+	return t.WaitFor("the closed Bootstrap box", 15*time.Second, func(s string) bool {
+		_, open := testnet.ModalBody(s, bootMain)
+		return !open
+	})
 }
 
 // sent is what a1 announced on one network so far.
@@ -529,8 +558,12 @@ func (n *nbRun) tunnelTakesOver() bool {
 	if err == nil && c[nbTunPing] == 0 {
 		err = fmt.Errorf("the ping into the tunnel was not counted")
 	}
-	return n.step("g: the tunnel counter sees a packet (control)", err) && n.quietNow("g: tunnel is the route", n.a) &&
-		n.dialogSays("g", nbVPN)
+	if !n.step("g: the tunnel counter sees a packet (control)", err) {
+		return false
+	}
+	// The tunnel's own counter runs from the start, so nothing is missed there.
+	time.Sleep(nbNotice)
+	return n.quietNow("g: tunnel is the route", n.a) && n.dialogSays("g", nbVPN)
 }
 
 // switchRefused (g): turning it on over the tunnel is refused.
