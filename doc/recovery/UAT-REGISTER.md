@@ -14,11 +14,12 @@ gates. Suite names are the `Suite` identifiers of `test/Main.hs`; quoted text is
 `uat` ran for the first time on 217944f0 (2026-12-23): 147 checks passed, then it failed. After lock, unlock and a saved
 change the right passphrase was refused (A105). On 12414a4d, with the fix, `uat` passed all 154 steps and `manual` all 64
 (2026-12-24, package sha256 `fde663fcb15ac04e740b3b4793aafec53187ddaf0ae63f548ad3c6cef4d22dd7`). `uat` has no step for an
-identity reset or a paste. `uat-relay` ran for the first time on the same package and passed all 95 steps; it does not
-search the relay traffic for plaintext. `lan`, `nat`, `dht` and `journeys` last passed on 684d0884, before the later
+identity reset or a paste. `uat-relay` ran for the first time on the same package and passed all 95 steps. With the
+new relay capture it passed all 110 on 01561f9c (package `cda5cb8c...b2bb`); `uat` with its paste and reset steps passed
+256 there and stopped at a wrong step (corrected in 992687ac, to be run again). `lan`, `nat`, `dht` and `journeys` last passed on 684d0884, before the later
 fixes. These are not candidate results: all of them run again on the candidate.
 
-**Counts (147 claims):** COVERED 80, PARTLY 52, MISSING 7, NOT APPLICABLE 1, HUMAN 7.
+**Counts (148 claims):** COVERED 82, PARTLY 53, MISSING 5, NOT APPLICABLE 1, HUMAN 7.
 
 `composer`, `identity-warning`, `contacts`, `contacts-manage`, `nearby`, `share-views` and `hardening-tcp` now also run
 in the strict build (`./uv test secure-mvp-strict`): where a row below gives them as D, read D,S.
@@ -169,11 +170,12 @@ Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict _____
 | # | Claim | Decisions | Evidence | On | Status |
 |---|---|---|---|---|---|
 | 1+ | Unicode display and message | - | `uat`: `a1 shows the non-ASCII text` (Latin and Cyrillic; no wide or combining characters); `unicode` | I,D | PARTLY |
-| 2+ | Status distinguishes sent from authenticated delivered or failed | - | The client has no delivery receipt and shows no per-message status (`SendDelivered` means written to the transport, log only) Approved requirement, being built (lead's delivery design, under review): words "sent", "delivered", "not confirmed"; the `uat` check of those words is not written. | - | MISSING |
+| 2+ | Status distinguishes sent from authenticated delivered or failed | L22-09 | `tui-delivery`: states, session end, live exchange. The `uat` check of the words on screen is not written yet | D | PARTLY |
 | 3+ | Live only: restart shows no history | D04-A | `uat` no message text on disk; locked and unlocked screen shows none | I | COVERED |
 | 4- | Terminal escapes and malicious names are inert | - | `tui-screens` "a peer's escape sequences are not sent"; `display-name`; `contacts` name cases | D,S | PARTLY |
-| 5- | ACK drop, spoof, duplicate, wrong session, route change; no false receipt | - | No ACK protocol in the chat path, so nothing to test; blocked by the row above Approved requirement, being built (same design, under review); ACK cases to be tested with it. | - | MISSING |
+| 5- | ACK drop, spoof, duplicate, wrong session, route change; no false receipt | L22-09 | `tui-delivery`: `unknown and repeated ids change nothing`, `an id of another session matches nothing`, codec refusals, `after the end`. A route change ends the session, so it is the session-end case | D | PARTLY |
 | 6- | No durable message, session or offline spool | D04-A | `uat`: `has no message text or passphrase on disk (control found)` | I | COVERED |
+| 7- | Pasted text never acts as keys | - | `uat`: `a1 receives nothing from the pasted line breaks`, `a1's panel is still open and unchanged after the paste`, `a2's field holds the text without line breaks` (each with its control); `composer` | I,D | COVERED |
 
 Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict ______ ; reviewer ______
 
@@ -213,7 +215,7 @@ Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict _____
 
 | # | Claim | Decisions | Evidence | On | Status |
 |---|---|---|---|---|---|
-| 1+ | Relay-only reaches the contact through the relay | MVP-S07, MVP-S08 | `nat` (penumbra step), `uat-relay`: `a1 is connected through the relay` | I | COVERED |
+| 1+ | Relay-only reaches the contact through the relay | MVP-S07, MVP-S08 | `nat` (penumbra step), `uat-relay`: `a1 is connected through the relay`; capture: `the capture holds the relayed session on all four legs` | I | COVERED |
 | 2- | No direct SYN, multicast or DNS in relay-only | - | `uat-relay`: `relay-only a1 dials no contact directly`, `sends no mDNS`, `asks no name` (each with a control) | I | COVERED |
 | 3- | No listener in relay-only | - | `uat-relay`: `relay-only a1 has no listener` (control before) | I | COVERED |
 | 4- | No DHT exposure in relay-only | D22-06 | DHT traffic is not separately counted; `reach-mode` "the DHT cannot start" | S | PARTLY |
@@ -248,7 +250,7 @@ Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict _____
 | 1+ | First-card request via relay, accepted, bidirectional chat; direct fallback when permitted | MVP-S07, D22-17 | `nat` pairUp b1-c1 and `fast` relay chat | I | COVERED |
 | 2- | Restrictive NAT, no shared relay, malicious relay or identity, open-proxy attempt | - | `relay-runtime`, `live-relay` "wrong relay key", "stranger may not park"; lab NAT is a plain masquerade | S | PARTLY |
 | 3- | First-time relay-only; disconnect and restart | - | `relay-runtime`; `uat-relay` restart | S,I | COVERED |
-| 4- | No plaintext or end-to-end key at the relay; no unauthorized direct fallback | - | `live-relay` pinned handshake; `uat-relay` direct counter. No capture of relay traffic for plaintext | S,I | PARTLY |
+| 4- | No plaintext or end-to-end key at the relay; no unauthorized direct fallback | - | `live-relay` pinned handshake; `uat-relay` direct counter and capture of the relay's link: `the relay capture does not hold a1's message text`, `... a2's message text`, `... the run's text marker` (control: `the search finds the plain string in the capture`). Does not show what the relay holds in memory; a1's display name is never sent there, so its absence proves nothing | S,I | COVERED |
 
 Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict ______ ; reviewer ______
 
@@ -347,7 +349,7 @@ Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict _____
 | 1+ | Fresh hybrid session and ratchet; contacts kept; no transcript | - | `uat`: restart both, `a2 is connected to a1`, disk search | I | COVERED |
 | 2- | Old session replay or ACK; failed key confirmation | - | `knock` replay cases; `hardening-tcp`; no installed replay | S,D | PARTLY |
 | 3- | Ratchet wrap and skip bounds | - | `double-ratchet` | D | PARTLY |
-| 4- | No conversation writes to disk; inspect wire and candidate | - | `uat` disk search; wire: no capture of chat traffic for plaintext | I | PARTLY |
+| 4- | No conversation writes to disk; inspect wire and candidate | - | `uat` disk search; wire: `uat-relay` capture (relayed path only; direct path not captured) | I | PARTLY |
 
 Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict ______ ; reviewer ______
 
