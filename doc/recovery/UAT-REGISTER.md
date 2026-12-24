@@ -16,10 +16,11 @@ change the right passphrase was refused (A105). On 12414a4d, with the fix, `uat`
 (2026-12-24, package sha256 `fde663fcb15ac04e740b3b4793aafec53187ddaf0ae63f548ad3c6cef4d22dd7`). `uat` has no step for an
 identity reset or a paste. `uat-relay` ran for the first time on the same package and passed all 95 steps. With the
 new relay capture it passed all 110 on 01561f9c (package `cda5cb8c...b2bb`); `uat` with its paste and reset steps passed all
-270 on 992687ac (package `8e03a7b0...f3b4`; same product source). `lan`, `nat`, `dht` and `journeys` last passed on 684d0884, before the later
+270 on 992687ac (package `8e03a7b0...f3b4`; same product source). On 84d67edd (package `be8876db...d28e`) `uat`
+with its delivery and capture steps passed all 327, and the new `uat-crash` all 89. `lan`, `nat`, `dht` and `journeys` last passed on 684d0884, before the later
 fixes. These are not candidate results: all of them run again on the candidate.
 
-**Counts (149 claims):** COVERED 83, PARTLY 53, MISSING 5, NOT APPLICABLE 1, HUMAN 7.
+**Counts (149 claims):** COVERED 85, PARTLY 52, MISSING 4, NOT APPLICABLE 1, HUMAN 7.
 
 `composer`, `identity-warning`, `contacts`, `contacts-manage`, `nearby`, `share-views` and `hardening-tcp` now also run
 in the strict build (`./uv test secure-mvp-strict`): where a row below gives them as D, read D,S.
@@ -120,8 +121,8 @@ Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict _____
 | # | Claim | Decisions | Evidence | On | Status |
 |---|---|---|---|---|---|
 | 1+ | Both directions hold the other's capability | MVP-S05 | `hardening-tcp` testCardRequestAccepted "both sides accepted, each holding the other's capability"; `dht` churn | D,I | COVERED |
-| 2+ | After power loss a fresh authenticated reconcile | - | No test kills a side between stages; `uat`/`dht` restart only after completion | - | MISSING |
-| 3- | Interrupt at each stage, replay or mixed epoch, reflection, wrong peer | - | `presence-sync`, `dht-record` replay cases; no interrupted-acceptance matrix | S | PARTLY |
+| 2+ | After power loss a fresh authenticated reconcile | - | `uat-crash`: both clients killed (SIGKILL) at two stages; stores open, no half contact can chat, then one accepted and verified contact on each side. A kill keeps the page cache: a real loss of power is not tested yet (being added) | I | PARTLY |
+| 3- | Interrupt at each stage, replay or mixed epoch, reflection, wrong peer | - | `uat-crash` two interrupted stages; `presence-sync`, `dht-record` replay cases; no full interrupted-acceptance matrix | I,S | PARTLY |
 | 4- | Capability direction confusion | - | `card-reach` "the card still opens its own record, not the pairwise one" | S | COVERED |
 | 5- | Disk full while saving an acceptance; no partial publish | - | `identity-store` testFailedWrite: a save cut off by a file size limit (stands for a full disk) is reported; file byte for byte unchanged, memory keeps the pending row; control without the limit | S | COVERED |
 | 6- | Out-of-order controls | - | `double-ratchet` covers ratchet messages; no control-payload order case | D | PARTLY |
@@ -171,7 +172,7 @@ Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict _____
 | # | Claim | Decisions | Evidence | On | Status |
 |---|---|---|---|---|---|
 | 1+ | Unicode display and message | - | `uat`: `a1 shows the non-ASCII text` (Latin and Cyrillic; no wide or combining characters); `unicode` | I,D | PARTLY |
-| 2+ | Status distinguishes sent from authenticated delivered or failed | L22-09 | `tui-delivery`: states, session end, live exchange. The `uat` check of the words on screen is not written yet | D | PARTLY |
+| 2+ | Status distinguishes sent from authenticated delivered or failed | L22-09 | `uat`: `a1 shows it delivered`; a text whose frames are dropped: `a1 shows the cut text as delivery unknown`, `a1 never shows the cut text delivered`; no session: the text stays in the box and the status line says so; `tui-delivery` | I,D | COVERED |
 | 3+ | Live only: restart shows no history | D04-A | `uat` no message text on disk; locked and unlocked screen shows none | I | COVERED |
 | 4- | Terminal escapes and malicious names are inert | - | `tui-screens` "a peer's escape sequences are not sent"; `display-name`; `contacts` name cases | D,S | PARTLY |
 | 5- | ACK drop, spoof, duplicate, wrong session, route change; no false receipt | L22-09 | `tui-delivery`: `unknown and repeated ids change nothing`, `an id of another session matches nothing`, codec refusals, `after the end`. A route change ends the session, so it is the session-end case | D | PARTLY |
@@ -350,7 +351,7 @@ Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict _____
 | 1+ | Fresh hybrid session and ratchet; contacts kept; no transcript | - | `uat`: restart both, `a2 is connected to a1`, disk search | I | COVERED |
 | 2- | Old session replay or ACK; failed key confirmation | - | `knock` replay cases; `hardening-tcp`; no installed replay | S,D | PARTLY |
 | 3- | Ratchet wrap and skip bounds | - | `double-ratchet` | D | PARTLY |
-| 4- | No conversation writes to disk; inspect wire and candidate | - | `uat` disk search; wire: `uat-relay` capture (relayed path only; direct path not captured) | I | PARTLY |
+| 4- | No conversation writes to disk; inspect wire and candidate | - | `uat` disk search and capture of a1's link (direct path: no text, no passphrase; control string found); `uat-relay` capture (relayed path). A capture shows that nothing is readable, it does not prove the encryption | I | COVERED |
 
 Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict ______ ; reviewer ______
 
@@ -418,7 +419,7 @@ The coverage matrix of MVP-09-ACCEPTANCE-REGISTER.md still holds; this table say
 | AT-06 | UAT-03, 06; `manual` (typed address removed, D22-24) |
 | AT-07 | NOT APPLICABLE for the private service (S2); relay half is UAT-19, 16: `nat`, `uat-relay` |
 | AT-08 | UAT-01, 24; `uat` restart and refused start; concurrent process and symlink cases MISSING |
-| AT-09 | UAT-12 (delivery status MISSING) |
+| AT-09 | UAT-12 |
 | AT-10 | UAT-27; `at-10` |
 | AT-11 | UAT-30, 32 |
 | AT-12 | HUMAN; D22-48 allows release without it, with the notice |

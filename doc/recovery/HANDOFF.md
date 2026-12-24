@@ -10,7 +10,7 @@ documents it points to. It is a map, not evidence: evidence lives in
 `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`, `doc/TODO.txt`,
 `doc/assurance-matrix.md` and the commit messages.
 
-Last updated: 2026-12-24 02:05 (12414a4d pushed after full gates; `uat`, `uat-relay` and `manual` pass on it).
+Last updated: 2026-12-24 03:25 (12414a4d pushed after full gates; `uat`, `uat-relay` and `manual` pass on it).
 
 ## 0. Read first, in this order
 
@@ -64,11 +64,11 @@ Last updated: 2026-12-24 02:05 (12414a4d pushed after full gates; `uat`, `uat-re
 - Test network on the package of 12414a4d (sha256 `fde663fc...2dd7`, clean tree): `uat` 154 of 154 steps, `manual` 64 of
   64. A105 is confirmed fixed on the installed app. `uat-relay` passed all
   95 steps on its first run. Steps for identity reset, pasting and a capture of the relay's
-  link were added since: `uat-relay` passed 110 of 110 on 01561f9c; `uat` passed 270 of 270 on 992687ac.
-- Before the candidate: five register claims have no test at all (UAT-01 7-, UAT-08 2+, UAT-18 3-, UAT-21 2+, UAT-26
-  3-), and the delivery words and the direct path's traffic are not checked on the installed app. Lane E: UAT-01 7-;
-  it found that a reseed that failed could be forgotten (after a fork with the same PID, or by age): fix in checks. The
-  others: lane D.
+  link were added since: `uat-relay` passed 110 of 110 on 01561f9c; on 84d67edd `uat` passed 327 of 327 and
+  the new `uat-crash` 89 of 89.
+- Before the candidate, claims with no test: UAT-18 3-, UAT-21 2+, UAT-26 3- (lane B: steps written, `nat`, `manifest`
+  and `dht` queued on 9cc0bceb) and UAT-01 7- (lane E: a reseed that failed could be forgotten, after a fork with the
+  same PID or by age; fixed, in checks). Lane D adds a loss of power to `uat-crash`.
 - Lane E: slow typing in a very long message is a cost that grows as the square of the text (`nub` over the cursor
   stops, and each unmatched `[` read to the end of the line). Combined
   here. Per key at the end of 4095 characters, in the default rich text mode: 519 to 34 ms, and 2186 to 29 ms when they
@@ -77,7 +77,8 @@ Last updated: 2026-12-24 02:05 (12414a4d pushed after full gates; `uat`, `uat-re
   wrong places (L22-12). The third entry of `test/vectors/rfc/x25519-rfc7748.json` had the same fault. The product's
   X25519 is not affected: its own tests use other copies of the vectors. X25519, MLKEM768 and Ed25519 now pass the gate.
   `Spec.VRF` fails on a type error; it also is not RFC 9381 although it says so (sign, stubs, cofactor). The type error is
-  fixed and the comments corrected; following the RFC is after the MVP (T14, M36B.11a). Then Keccak, Impl, full verify.
+  fixed and the comments corrected; following the RFC is after the MVP (T14, M36B.11a). It passes now, as do Keccak
+  Permutation and SHA3 and eleven Impl modules. Left: `Spec.Keccak.Sponge`, `Impl.AES256GCM.GCM` and `Api`, full verify.
 
 **Update 2026-12-23 21:45 (goes before the entries below where they differ):**
 
