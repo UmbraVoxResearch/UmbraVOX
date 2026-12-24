@@ -1,13 +1,13 @@
 {
   "schema": 1,
-  "revision": "2026-12-19.2",
+  "revision": "2026-12-24.1",
   "authority": "Owner decisions D07-A, S1/S2 (2026-12-15) and MVP-BUILD-01 (2026-12-18): the first MVP target is Linux x86-64 terminal. A target becomes required only by an owner-approved change to this file with its builder and installed smoke test (UAT-33).",
   "targets": [
     {
       "id": "linux-x86_64",
       "os": "linux",
       "arch": "x86_64",
-      "abi": "ELF x86-64, glibc and its loader bundled; Linux kernel 3.2 or later; SSE4.2 baseline (T09, no AVX/AES-NI)",
+      "abi": "ELF x86-64, glibc and its loader bundled; Linux kernel 3.10 or later (the toolchain's ABI note, untested); SSE4.2 baseline (T09, no AVX/AES-NI)",
       "profile": "strict",
       "package": "tar.gz",
       "artifact": "umbravox-{version}-linux-x86_64-strict.tar.gz",

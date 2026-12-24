@@ -245,7 +245,7 @@ Requires `./uv build` first (a verified `dist/` of this checkout) and the
 test-network image (`./uv vm build-testnet-image`).
 
 ```
-./uv vm testnet <scenario>       net-smoke, at-10, manual, lan, dht, nat, journeys
+./uv vm testnet <scenario>       net-smoke, at-10, manual, lan, dht, nat, journeys, study
   ├── Verifies dist/ as ./uv check dist does; refuses (no VM starts) when
   │  dist/ is missing, stale or tampered. No fallback to build/runtime/
   ├── Builds the package disk from the verified package bytes

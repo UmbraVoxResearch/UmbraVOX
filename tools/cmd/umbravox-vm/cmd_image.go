@@ -94,6 +94,7 @@ func vmActions() map[string]func([]string) int {
 		"build-runtime-image": vmBuildRuntimeImage,
 		"build-testnet-image": vmBuildTestnetImage,
 		"testnet":             vmTestnet,
+		"distro":              vmDistro,
 		"clean-image":         vmCleanImage,
 		"build-seed":          vmBuildSeed,
 		"seed-pack":           func([]string) int { return vmSeedPack() },
@@ -122,6 +123,7 @@ Actions:
   build-runtime-image [--keep-scratch] Build the runtime VM image (needs a seed with build-target support)
   build-testnet-image [--keep-scratch] Build the MVP-09 test-network image (needs a seed that knows the target)
   testnet SCENARIO                Run an MVP-09 test-network scenario (doc/recovery/TESTNET.md)
+  distro                          Run the dist/ package on an unmodified Debian cloud image (REV-11)
   clean-image [--image|--runtime|--testnet|--builder|--scratch|--output]
                                   Remove the selected cached image(s); no flag removes all of them
   build-seed                      Build the next builder seed inside the current one (self-hosting)

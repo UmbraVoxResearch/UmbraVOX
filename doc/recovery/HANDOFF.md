@@ -105,10 +105,14 @@ Last updated: 2026-12-24 20:20 (all work is in `main`; `nearby` passed; gaps aga
   `build/test-tmp/agents/`). Decided after expert agent review: L22-18 (one question at the first start), L22-19 (ASCII
   display), L22-20, and L22-21, a product fault: the accepting side can write although its acceptance never arrived.
   Also open: REV-11 "qualified distro": no run of the package on an ordinary distribution exists, and
-  packaging/targets.json (kernel 3.2) and doc/RELEASES.md (3.10) disagree. Then: the contract's points as
+  the check for it is written (below). Then: the contract's points as
   claims in UAT-REGISTER.md, and a new candidate.
-- Installed-app tool for the agent usability run (scenario `study`): written and unit-tested in
-  `build/worktrees/study` (`study.patch`), not yet run in VMs, not yet on `main`.
+- Installed-app tool for the agent usability run (`./uv vm testnet study`, `scripts/dev/study.sh`) and the package check
+  on an unmodified Debian 13 without network and on a CPU without AVX and AES-NI (`./uv vm distro`, REV-11): on `main`,
+  unit-tested, **neither has run in a VM yet**.
+- `nearby` failed once at step 111 on 861a4c1c (110 passed): a fault of the test. The app puts what it heard on the
+  screen every 5 s; the test looked once, too early. So step h "does not list the outside announcement" proved little
+  in the run of 159 either; it now waits first. To be run again.
 - On the new candidate, in this order:
   package, all scenarios (`manual`, `lan`, `nearby`, `nat`, `dht`, `journeys`, `manifest`, `uat`, `uat-relay`,
   `uat-crash`, `uat-power`), full gates, `./uv dist reproducible`, `./uv release secure-mvp`, the agent usability run

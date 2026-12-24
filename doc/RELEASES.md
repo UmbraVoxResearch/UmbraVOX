@@ -383,16 +383,31 @@ It is dynamically linked and points at a Nix store loader path.
 This is still a Linux terminal release, not a static binary. Kernel/ABI
 compatibility still matters.
 
-Current minimum compatibility policy for Linux release artifacts:
+This section describes the legacy `release` tool; `./uv release linux` is
+blocked. The package of the MVP is the one `./uv build` puts into `dist/`
+("Candidate gate" above).
 
-- Architecture: `x86_64`
-- Minimum kernel ABI target: `3.10`
-- Minimum glibc target: `2.31`
+What the `dist/` package needs of the system it runs on:
 
-These values are recorded in each artifact `RELEASE-MANIFEST.txt` and may be
-overridden for controlled CI release lanes via:
-`UMBRAVOX_RELEASE_ABI_ARCH`, `UMBRAVOX_RELEASE_ABI_KERNEL_MIN`,
-`UMBRAVOX_RELEASE_ABI_GLIBC_MIN`.
+- x86-64 with SSE4.2 (no AES-NI, no AVX).
+- A Linux kernel of 3.10 or later: the ABI note of the bundled C library and
+  of the executables says 3.10.0 (`file` on `lib/libc.so.6` and
+  `libexec/umbravox`). This lower bound comes from the toolchain and is
+  untested.
+- No glibc of the system's: the package carries its loader and glibc. The
+  launcher uses the system's `/bin/sh` and `readlink`, and the client runs
+  `stty`.
+
+The system it was tested on is the one the result file of `./uv vm distro`
+names (`build/vm-output/distro/result.json`: an unmodified Debian cloud
+image without a network device, its kernel and glibc, the CPU model and the
+package's SHA-256). No other distribution or kernel has been tried.
+
+The legacy tool writes `3.10` and `2.31` as kernel and glibc targets into its
+`RELEASE-MANIFEST.txt` (`UMBRAVOX_RELEASE_ABI_ARCH`,
+`UMBRAVOX_RELEASE_ABI_KERNEL_MIN`, `UMBRAVOX_RELEASE_ABI_GLIBC_MIN`, read by
+`tools/cmd/release` and `scripts/release-package.sh` only). Nothing checks
+those values, and they say nothing about the `dist/` package.
 
 ## Non-Linux Targets
 

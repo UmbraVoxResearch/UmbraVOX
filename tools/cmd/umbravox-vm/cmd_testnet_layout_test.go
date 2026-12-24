@@ -45,14 +45,11 @@ func dhtNetworks(sc tnScenario, own string) map[string]bool {
 	return lans
 }
 
-// UAT-18 reads the publisher's and the starting node's links; no other
-// scenario captures them.
+// UAT-18 reads the publisher's and the starting node's links and the study
+// keeps the participant's; no other scenario captures links.
 func TestOnlyDHTHasLinkCaptures(t *testing.T) {
 	for n, sc := range tnScenarios {
-		want := ""
-		if n == "dht" {
-			want = "u1,s1"
-		}
+		want := map[string]string{"dht": "u1,s1", "study": "p1"}[n]
 		if got := strings.Join(sc.links, ","); got != want {
 			t.Errorf("%s captures %q, expected %q", n, got, want)
 		}
@@ -74,6 +71,32 @@ func TestManifestTitles(t *testing.T) {
 		if !strings.Contains(string(src), s) {
 			t.Errorf("%q is not in the product", s)
 		}
+	}
+}
+
+// The study lab (not a candidate scenario): the participant's client is
+// started by it, with no identity and no request scope.
+func TestStudyScenario(t *testing.T) {
+	sc, ok := tnScenarios["study"]
+	if !ok {
+		t.Fatal("study is not registered")
+	}
+	if err := sc.topo.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if sc.deadline <= studyServeFor || sc.capture != "" {
+		t.Errorf("deadline %s, capture %q", sc.deadline, sc.capture)
+	}
+	participantStartsBlank(t, sc)
+}
+
+func participantStartsBlank(t *testing.T, sc tnScenario) {
+	t.Helper()
+	tnSetAddresses(sc.topo)
+	p1, _ := sc.topo.Client("p1")
+	o := sc.clients(p1)
+	if o.StartApp || len(o.Config) != 1 || o.Config["advertised_endpoint"] == "" {
+		t.Errorf("the participant's client: started %t, config %v", o.StartApp, o.Config)
 	}
 }
 

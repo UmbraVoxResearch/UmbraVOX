@@ -25,6 +25,9 @@ type Screen struct {
 	r, c       int // cursor, 0-based
 	savedR     int
 	savedC     int
+	reverse    bool // SGR 7: what is written now is highlighted
+	background bool // SGR 4x/10x: the same, by a background colour
+	hidden     bool // the cursor is hidden (?25l)
 	state      int
 	params     []byte
 	pending    []byte // an incomplete UTF-8 sequence
@@ -54,6 +57,18 @@ func NewScreen(rows, cols int) *Screen {
 		s.cells[i] = blankRow(cols)
 	}
 	return s
+}
+
+// highlightBit marks a cell written in reverse video or on a background
+// colour; it is above every code point and is stripped from the text.
+const highlightBit rune = 1 << 30
+
+func rowText(row []rune) string {
+	out := make([]rune, len(row))
+	for i, r := range row {
+		out[i] = r &^ highlightBit
+	}
+	return string(out)
 }
 
 func blankRow(cols int) []rune {
@@ -184,10 +199,13 @@ func (s *Screen) nums(def int) []int {
 
 func (s *Screen) csi(final byte) {
 	if len(s.params) > 0 && s.params[0] == '?' {
-		return // private modes: cursor visibility, mouse, alternate screen
+		s.privateMode(final) // cursor visibility; mouse and paste are ignored
+		return
 	}
 	n := s.nums(0)
 	switch final {
+	case 'm':
+		s.sgr(n)
 	case 'J':
 		s.eraseDisplay(n[0])
 	case 'K':
@@ -198,6 +216,26 @@ func (s *Screen) csi(final byte) {
 		s.r, s.c = s.savedR, s.savedC
 	default:
 		s.moveCursor(final, n)
+	}
+}
+
+func (s *Screen) privateMode(final byte) {
+	if string(s.params) == "?25" {
+		s.hidden = final == 'l'
+	}
+}
+
+// sgr keeps only what highlights: reverse video and background colours.
+func (s *Screen) sgr(n []int) {
+	for _, v := range n {
+		switch {
+		case v == 0:
+			s.reverse, s.background = false, false
+		case v == 7 || v == 27:
+			s.reverse = v == 7
+		case v >= 40 && v <= 49:
+			s.background = v <= 47
+		}
 	}
 }
 
@@ -301,6 +339,9 @@ func (s *Screen) put(r rune) {
 		s.c = 0
 		s.lineFeed()
 	}
+	if s.reverse || s.background {
+		r |= highlightBit
+	}
 	s.cells[s.r][s.c] = r
 	s.c++
 }
@@ -311,7 +352,7 @@ func (s *Screen) Text() string {
 	defer s.mu.Unlock()
 	lines := make([]string, s.rows)
 	for i, row := range s.cells {
-		lines[i] = strings.TrimRight(string(row), " ")
+		lines[i] = strings.TrimRight(rowText(row), " ")
 	}
 	return strings.Join(lines, "\n")
 }
@@ -324,7 +365,7 @@ func (s *Screen) StatusLine() string {
 	if len(s.cells) == 0 {
 		return ""
 	}
-	return strings.TrimSpace(string(s.cells[len(s.cells)-1]))
+	return strings.TrimSpace(rowText(s.cells[len(s.cells)-1]))
 }
 
 // Contains reports whether the current screen shows text on one line.
@@ -351,7 +392,68 @@ func (s *Screen) Reset() {
 	defer s.mu.Unlock()
 	s.clearAll()
 	s.r, s.c, s.savedR, s.savedC = 0, 0, 0, 0
+	s.reverse, s.background, s.hidden = false, false, false
 	s.state, s.params, s.pending = stGround, nil, nil
+}
+
+// Span is a highlighted run of one row (1-based row and first column).
+type Span struct {
+	Row, Col int
+	Text     string
+}
+
+// View is one consistent look at the screen; taking it changes nothing.
+type View struct {
+	Rows, Cols           int
+	Text                 string
+	CursorRow, CursorCol int // 1-based
+	CursorHidden         bool
+	Highlights           []Span
+}
+
+// View returns the screen, its cursor and its highlighted runs.
+func (s *Screen) View() View {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v := View{Rows: s.rows, Cols: s.cols, CursorRow: s.r + 1, CursorCol: min(s.c, s.cols-1) + 1, CursorHidden: s.hidden}
+	lines := make([]string, s.rows)
+	for i, row := range s.cells {
+		lines[i] = strings.TrimRight(rowText(row), " ")
+		v.Highlights = appendSpans(v.Highlights, i+1, row)
+	}
+	v.Text = strings.Join(lines, "\n")
+	return v
+}
+
+func appendSpans(spans []Span, n int, row []rune) []Span {
+	for c := 0; c < len(row); c++ {
+		from := c
+		for c < len(row) && row[c]&highlightBit != 0 {
+			c++
+		}
+		if c == from {
+			continue
+		}
+		if t := strings.TrimSpace(rowText(row[from:c])); t != "" {
+			spans = append(spans, Span{n, from + 1, t})
+		}
+	}
+	return spans
+}
+
+// Resize changes the size, keeping what fits (the client redraws).
+func (s *Screen) Resize(rows, cols int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cells := make([][]rune, rows)
+	for i := range cells {
+		cells[i] = blankRow(cols)
+		if i < s.rows {
+			copy(cells[i], s.cells[i])
+		}
+	}
+	s.cells, s.rows, s.cols = cells, rows, cols
+	s.r, s.c = clamp(s.r, rows), clamp(s.c, cols)
 }
 
 // RawLen returns the length of the raw output so far: a mark for RawSince.
