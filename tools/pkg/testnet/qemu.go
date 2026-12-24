@@ -18,6 +18,7 @@ type VMFiles struct {
 	TUI      string // unix socket of the client's console (hvc0)
 	LinkSock string // unix socket of the client's link (clients only)
 	Capture  string // pcap file of the client's link, written by QEMU (empty: none)
+	Reboots  bool   // the guest may reboot (PowerCut); otherwise QEMU exits on a reboot
 }
 
 // Resources of one VM.
@@ -27,18 +28,21 @@ type Resources struct {
 }
 
 func common(f VMFiles, r Resources) []string {
-	return []string{
+	args := []string{
 		"-machine", "q35,accel=kvm",
 		"-cpu", "host",
 		"-m", strconv.Itoa(r.MemoryMB),
 		"-smp", strconv.Itoa(r.Cores),
 		"-nodefaults", "-display", "none", "-vga", "none",
-		"-no-reboot",
 		"-drive", "if=virtio,format=qcow2,file=" + f.Overlay,
 		"-drive", "if=virtio,format=raw,readonly=on,file=" + f.Config,
 		"-virtfs", fmt.Sprintf("local,path=%s,mount_tag=output,security_model=mapped-xattr,id=output", f.Output),
 		"-serial", "file:" + f.Console,
 	}
+	if !f.Reboots {
+		args = append(args, "-no-reboot")
+	}
+	return args
 }
 
 // NetworkArgs returns the QEMU arguments of the network VM: one NIC per

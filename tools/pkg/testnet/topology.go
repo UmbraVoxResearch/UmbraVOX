@@ -395,6 +395,7 @@ func ClientScript(t Topology, c Client, o ClientOptions) (string, error) {
 	}
 	var b strings.Builder
 	b.WriteString(commonPrelude)
+	b.WriteString(bootRecord)
 	fmt.Fprintf(&b, `set -x
 ip link set lo up
 i=$(ls /sys/class/net | grep -v '^lo$' | head -1)

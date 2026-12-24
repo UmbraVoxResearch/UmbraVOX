@@ -25,6 +25,7 @@ type VM struct {
 	err   error
 	mu    sync.Mutex
 	seq   int
+	cuts  int // power cuts made by PowerCut
 }
 
 // StartVM launches qemu-system-x86_64 with args; its own stdout and stderr go

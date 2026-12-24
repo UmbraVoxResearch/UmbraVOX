@@ -70,6 +70,7 @@ type tnScenario struct {
 	deadline time.Duration
 	capture  string   // the client whose link QEMU writes to <out>/link.pcap
 	links    []string // clients written to <out>/link-<name>.pcap (UAT-18)
+	reboots  bool     // the clients are power cut: QEMU does not exit on a reboot
 }
 
 var tnScenarios = map[string]tnScenario{
@@ -638,6 +639,7 @@ func (r *tnRun) startClient(ctx context.Context, base string, i int, c testnet.C
 		return r.step("prepare", err)
 	}
 	cf.Capture = r.captureFor(c.Name)
+	cf.Reboots = sc.reboots
 	vm, err := testnet.StartVM(ctx, c.Name, cf, testnet.ClientArgs(i, cf, testnet.Resources{MemoryMB: 768, Cores: 1}))
 	if err != nil {
 		return r.step("start "+c.Name, err)

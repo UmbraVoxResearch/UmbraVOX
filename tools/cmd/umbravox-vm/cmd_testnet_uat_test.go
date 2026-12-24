@@ -3,17 +3,19 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/UmbraVoxResearch/UmbraVOX/tools/pkg/testnet"
 )
 
 // The UAT scenarios are registered, valid, within 60 minutes and 3 VMs.
 func TestUATScenarios(t *testing.T) {
-	for _, n := range []string{"uat", "uat-relay", "uat-crash"} {
+	for _, n := range []string{"uat", "uat-relay", "uat-crash", "uat-power"} {
 		sc, ok := tnScenarios[n]
 		if !ok {
 			t.Fatalf("%s is not registered", n)
@@ -111,6 +113,28 @@ func TestUATContactAndCutChecks(t *testing.T) {
 	if firstRuleCounted("counter packets 3 bytes 9\ncounter packets 0 bytes 0") != nil ||
 		firstRuleCounted("counter packets 0 bytes 0\ncounter packets 3 bytes 9") == nil {
 		t.Error("firstRuleCounted")
+	}
+}
+
+// Only uat-power may reboot; its cut and check lines are shell, and no
+// cut line syncs.
+func TestUATPower(t *testing.T) {
+	for n, sc := range tnScenarios {
+		if sc.reboots != (n == "uat-power") {
+			t.Errorf("%s reboots: %t", n, sc.reboots)
+		}
+	}
+	cut := uatCutLines("uatcut1abc")
+	if strings.Contains(strings.ReplaceAll(cut, "unsynced", ""), "sync") {
+		t.Errorf("the cut lines sync: %q", cut)
+	}
+	for _, s := range []string{cut, uatPrepareScript, uatUnsyncedLost("uatcut1abc"), uatRenameLost} {
+		if out, err := exec.Command("bash", "-n", "-c", s).CombinedOutput(); err != nil {
+			t.Errorf("bash -n: %v %s", err, out)
+		}
+	}
+	if within(time.Second, uatCutWithin) != nil || within(3*time.Second, uatCutWithin) == nil {
+		t.Error("within")
 	}
 }
 
