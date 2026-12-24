@@ -10,7 +10,7 @@ documents it points to. It is a map, not evidence: evidence lives in
 `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`, `doc/TODO.txt`,
 `doc/assurance-matrix.md` and the commit messages.
 
-Last updated: 2026-12-24 05:20 (merging all lanes into one; `dht` passes; no claim is without a test).
+Last updated: 2026-12-24 20:00 (all work is in `main`; full gates passed on 39f4831c; `nearby` scenario running).
 
 ## 0. Read first, in this order
 
@@ -89,11 +89,12 @@ Last updated: 2026-12-24 05:20 (merging all lanes into one; `dht` passes; no cla
   45542030: 56 of 56 modules, one run, one tree** (no proof or csrc file changed since); the reviewer documents say so.
 - **All work is in `main` (owner, 2026-12-24 evening): "All further completion work should be in main."** No lane or
   `wip/` branches any more; every finished change is committed and pushed to `main`, and the full gates run on `main`.
-  So `main` can be ahead of its last full gate run: **last fully gated commit 62203d82**; the run on this state,
-  which holds the L22-17 fix (Find Nearby consent per network), is started with this commit. All old branches,
-  the stash and the lane folders were compared with `main` line by line before their removal: what was not in it
-  was an earlier version of merged work, or the throwaway red commit 1105e68e.
-  Next: installed-app scenario `nearby` (two networks and a tunnel), then the release candidate runs.
+  So `main` can be ahead of its last full gate run: **last fully gated commit 39f4831c** (2026-12-24 19:57:
+  13 of 13 shards, strict, check and sbom passed). c14cca78 after it adds only the test-network scenario `nearby`
+  (Go test tool), which runs on the installed app now, followed by `lan`, `journeys` and `uat`.
+  All old branches, the stash and the lane folders were compared with `main` line by line before their removal: what
+  was not in it was an earlier version of merged work, or the throwaway red commit 1105e68e.
+  Next: the release candidate runs, once `nearby` passes.
 - Pushed on the owner's request, 2026-12-24 05:00, WITHOUT the full gates: branch `wip/2026-12-24-lead` (the combined
   commits after 12414a4d) and snapshots of unfinished work, `wip/2026-12-24-lane-a` (proofs), `-lane-c` (durable
   saves), `-lane-d` (`uat-power` disk), `-lane-e` (acceptance claims), `-lane-f` (fingerprint copy, package check).
