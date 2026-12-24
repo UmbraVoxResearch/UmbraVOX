@@ -68,6 +68,9 @@ Last updated: 2026-12-24 03:25 (12414a4d pushed after full gates; `uat`, `uat-re
   the new `uat-crash` 89 of 89.
 - Before the candidate, claims with no test: UAT-18 3-, UAT-21 2+, UAT-26 3- (lane B: steps written, `nat`, `manifest`
   and `dht` queued on 9cc0bceb). UAT-01 7- is done: a reseed that failed could be forgotten (A106), fixed.
+- `manifest` passed all 77 steps and `nat` all 90 on 9cc0bceb; `dht` is queued. The 51 partly covered claims are sorted in
+  [UAT-CLOSEOUT.md](UAT-CLOSEOUT.md): lane E takes groups 1, 2 and 4; group 3 (installed app) follows on lanes B and D.
+- The next push does not wait for the proofs: full gates once lane C's save fix is combined.
 - Found by reading: the identity store syncs its file but not the directory after the rename, so a change reported as
   saved can be gone after a power cut within seconds. Lane C fixes it (L22-13: a failed directory sync is a failed
   save); lane D writes a power-loss scenario, to run before and after the fix.

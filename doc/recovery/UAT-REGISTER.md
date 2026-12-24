@@ -18,9 +18,12 @@ identity reset or a paste. `uat-relay` ran for the first time on the same packag
 new relay capture it passed all 110 on 01561f9c (package `cda5cb8c...b2bb`); `uat` with its paste and reset steps passed all
 270 on 992687ac (package `8e03a7b0...f3b4`; same product source). On 84d67edd (package `be8876db...d28e`) `uat`
 with its delivery and capture steps passed all 327, and the new `uat-crash` all 89. `lan`, `nat`, `dht` and `journeys` last passed on 684d0884, before the later
-fixes. These are not candidate results: all of them run again on the candidate.
+fixes; `nat` passed all 90 steps with its server search, and the new `manifest` all 77, on 9cc0bceb (package
+`34cb4540...e7cb` for `manifest`). These are not candidate results: all of them run again on the candidate.
 
-**Counts (149 claims):** COVERED 86, PARTLY 52, MISSING 3, NOT APPLICABLE 1, HUMAN 7.
+The plan for the partly covered claims is in [UAT-CLOSEOUT.md](UAT-CLOSEOUT.md).
+
+**Counts (149 claims):** COVERED 88, PARTLY 51, MISSING 2, NOT APPLICABLE 1, HUMAN 7.
 
 `composer`, `identity-warning`, `contacts`, `contacts-manage`, `nearby`, `share-views` and `hardening-tcp` now also run
 in the strict build (`./uv test secure-mvp-strict`): where a row below gives them as D, read D,S.
@@ -270,8 +273,8 @@ Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict _____
 
 | # | Claim | Decisions | Evidence | On | Status |
 |---|---|---|---|---|---|
-| 1+ | Replace defaults; import a signed manifest; manual join; DNS TXT | MVP-S09, D22-17 (list ships empty), D22-21, D22-38 | DNS TXT: `dht`, `journeys`. Import and manual add have no screen in this tree (lane B); `bootstrap` CLI only signs | I | PARTLY |
-| 2+ | Import a list in the installed client | D22-19 | Screen not in 684d0884 | - | MISSING |
+| 1+ | Replace defaults; import a signed manifest; manual join; DNS TXT | MVP-S09, D22-17 (list ships empty), D22-21, D22-38 | `manifest`: a signed list imported, used, and used again after a restart; a node typed in, kept after a restart. DNS TXT: `dht`, `journeys` | I | COVERED |
+| 2+ | Import a list in the installed client | D22-19 | `manifest`: preview (new signer, local address unticked) stores and dials nothing; Trust and Import; changed and wrongly signed lists refused, the unchanged one previews (control). Another signer's valid list is previewed as a new signer, not refused, by design | I | COVERED |
 | 3- | Bad signer, key mismatch, expiry, version, rollback, tampered hints | D22-21 | `bootstrap-manifest`, `bootstrap-runtime` | S | COVERED |
 | 4- | DNS failure with static peers; attacker-only seed; no automatic relay or contact trust | D22-18 superseded | `bootstrap-runtime` DNS cases, `dht-dns-bootstrap`; eclipse bound `dht-adversarial` | S | COVERED |
 
