@@ -239,7 +239,9 @@ Choose how to give it:
   text, **s** saves. If the terminal is too small, make it bigger; 80x24 is
   the minimum, a long link may need more.
 - **Text**: the link alone, for selecting with the mouse (your terminal may
-  need Shift).
+  need Shift). Under it is your full fingerprint on one line, for the person
+  who checks it (see 6.2); **f** sends exactly that line to your terminal's
+  clipboard. The same limits as for **Copy Link** apply.
 - The dialog also shows the link in numbered parts: join all of them.
 - **Save**: writes a picture (`.png`) and a text file to
   `~/.umbravox/shared/`, readable only by you. The full path is shown.

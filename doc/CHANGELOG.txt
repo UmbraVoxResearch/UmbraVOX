@@ -1,3 +1,7 @@
+Copy your own fingerprint (2026-12-24; UNRELEASED)
+- Share My Card, Text: your full fingerprint is shown on one line, and F sends
+  it to your terminal's clipboard.
+
 Saved changes survive a power cut (2026-12-24; UNRELEASED)
 - Fixed: a power cut a few seconds after "accepted", "blocked", "removed" or
   "Identity reset" could bring the old state back.

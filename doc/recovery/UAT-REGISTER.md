@@ -23,7 +23,7 @@ fixes; `nat` passed all 90 steps with its server search, and the new `manifest` 
 
 The plan for the partly covered claims is in [UAT-CLOSEOUT.md](UAT-CLOSEOUT.md).
 
-**Counts (149 claims):** COVERED 91, PARTLY 50, MISSING 0, NOT APPLICABLE 1, HUMAN 7.
+**Counts (149 claims):** COVERED 92, PARTLY 49, MISSING 0, NOT APPLICABLE 1, HUMAN 7.
 
 `composer`, `identity-warning`, `contacts`, `contacts-manage`, `nearby`, `share-views` and `hardening-tcp` now also run
 in the strict build (`./uv test secure-mvp-strict`): where a row below gives them as D, read D,S.
@@ -34,7 +34,7 @@ in the strict build (`./uv test secure-mvp-strict`): where a row below gives the
 |---|---|---|---|---|---|
 | 1+ | Fresh local identity on first run, no registration or provider account | MVP-S01, D22-41 | `uat`: `a1 launch (identity store passphrase)`, `a1 shows its full fingerprint`; `journeys` J1 (nothing sent) | I | COVERED |
 | 2+ | Duplicate display names are allowed; identities stay distinct | D22-41 | `display-name`; `tui-actions`/`contacts` key by fingerprint. No check creates two identities with one name | D,S | PARTLY |
-| 3+ | Own fingerprint can be copied | - | Shown in full (`uat` fingerprint steps). The client has no copy action for it (terminal selection only) | I | PARTLY |
+| 3+ | Own fingerprint can be copied | L22-14 | Shown in full (`uat` fingerprint steps). `share-views` testOwnFingerprint: one unframed line in the text view of Share My Card, F sends exactly it to the terminal | I,S,D | COVERED |
 | 4+ | Restart gives the same identity | - | `uat`: `a1 keeps the same identity after a restart`, `a1 keeps the same identity of the reset, after a restart`; `identity-startup` "restarted identity" cases | I,S | COVERED |
 | 5- | No discovery, bootstrap or relay traffic before consent | MVP-S02, D22-17 | `journeys` J1 `a1's first launch sends nothing` (control: J2 mDNS counted); `lan` `a2 sends no mDNS before the LAN switch` | I | COVERED |
 | 6- | Wrong passphrase is refused, no reset | D22-42 | `uat`: three wrong entries, `ended with a failure and its identity store is unchanged`; `identity-startup` | I,S | COVERED |

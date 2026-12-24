@@ -11,7 +11,7 @@ import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as C8
 import Data.Char (isControl, isDigit)
 import Data.IORef (readIORef, writeIORef)
-import Data.List (elemIndex, isInfixOf, isPrefixOf, isSuffixOf, sort)
+import Data.List (elemIndex, intercalate, isInfixOf, isPrefixOf, isSuffixOf, sort)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe)
 import Data.Word (Word32)
@@ -27,6 +27,10 @@ import Test.Protocol.QRDecode (decodeSymbol)
 import Test.TUI.Contacts hiding (runTests)
 import Test.Util (assertEq, getProjectTmpDir, withLoopback)
 import UmbraVox.App.Options (Options(..), currentOptions, setOptions)
+import UmbraVox.Identity.Card (cardMaxSize)
+import UmbraVox.Identity.Pin (formatFingerprint, parseFingerprint)
+import UmbraVox.Identity.Store (identityStoreFingerprint)
+import UmbraVox.TUI.Contacts.ShareViews (CardText(..), openTextView)
 import UmbraVox.TUI.Input (handleDialog)
 import UmbraVox.TUI.Render (render)
 import UmbraVox.TUI.RuntimeCommand (runRuntimeCommand)
@@ -36,7 +40,7 @@ runTests :: IO Bool
 runTests = withLoopback $ do
     putStrLn "[share-views] QR view, text, save and copy of the contact card"
     and <$> sequence
-        [ testSameBytes, testSizes, testSmall, testSave, testLinks, testNewCard, testLock ]
+        [ testSameBytes, testOwnFingerprint, testLongestLink, testSizes, testSmall, testSave, testLinks, testNewCard, testLock ]
 
 -- Setup -----------------------------------------------------------------------
 
@@ -245,6 +249,50 @@ testSameBytes = withShare "sv-same" "../x[31m;z" $ \st folder -> do
     stripSgr ('\ESC' : rest) = stripSgr (drop 1 (dropWhile (/= 'm') rest))
     stripSgr (x : xs) = x : stripSgr xs
     stripSgr [] = []
+
+-- | L22-14: our fingerprint is shown in full and F copies exactly it.
+testOwnFingerprint :: IO Bool
+testOwnFingerprint = withShare "sv-fp" "Ann" $ \st folder -> do
+    link <- copied st
+    store <- readIORef (cfgIdentityStore (asConfig st)) >>= maybe (fail "no store") pure
+    fp <- identityStoreFingerprint store >>= maybe (fail "no fingerprint") (pure . formatFingerprint)
+    opened <- captured (() <$ press st "Text")
+    a <- assertEq "nothing is sent before the press" False ("\ESC]52;" `isInfixOf` opened)
+    text <- fullLines st 24 80
+    b <- assertEq "the full fingerprint on one line of its own" (79, True, True)
+        (length fp, fp `elem` text, "Your fingerprint:" `elem` text)
+    out <- captured (handleDialog st (KeyChar 'f'))
+    let payload = if "\ESC]52;c;" `isPrefixOf` out && "\a" `isSuffixOf` out
+            then C8.unpack (unbase64 (takeWhile (/= '\a') (drop 7 out))) else ""
+    c <- assertEq "the copy is exactly the fingerprint" fp payload
+    d <- assertEq "the pin parser accepts it" True (sameAs (parseFingerprint payload) fp)
+    after <- fullLines st 24 80
+    e <- assertEq "the view says others may see it, not that it was copied" (True, False)
+        (any ("Others may see the fingerprint" `isInfixOf`) after, any ("copied" `isInfixOf`) after)
+    handleDialog st (KeyChar 's')
+    names <- listDirectory folder
+    txt <- mapM (BS.readFile . (folder </>)) (filter (".txt" `isSuffixOf`) names)
+    g <- assertEq "the saved text file is still the link alone" [C8.pack (link ++ "\n")] txt
+    pure (and [a, b, c, d, e, g])
+  where
+    sameAs parsed fp = fmap formatFingerprint parsed == Just fp
+
+-- | The longest link a 512-byte card can give fits 80x24 with the
+-- fingerprint and the footer.
+testLongestLink :: IO Bool
+testLongestLink = withShare "sv-long" "Ann" $ \st _ -> do
+    let link = "umbravox://card#" ++ replicate ((cardMaxSize * 4 + 2) `div` 3) 'A'
+        fp = intercalate ":" (replicate 16 "abcd")
+    openTextView st (CardText link "2027-01-01" "card-x" (Just fp))
+    text <- fullLines st 24 80
+    a <- assertEq "within 80x24" (True, True)
+        (length text <= 24, all ((<= 80) . length) text)
+    b <- assertEq "link, fingerprint and keys all shown" (True, True, True)
+        (link `isInfixOf` concat text, fp `elem` text, "F copy fingerprint" `isInfixOf` last text)
+    _ <- captured (handleDialog st (KeyChar 'f'))
+    after <- fullLines st 24 80
+    c <- assertEq "still within 80x24 after the copy" True (length after <= 24 && all ((<= 80) . length) after)
+    pure (a && b && c)
 
 testSizes :: IO Bool
 testSizes = withShare "sv-sizes" "Ann" $ \st _ -> do

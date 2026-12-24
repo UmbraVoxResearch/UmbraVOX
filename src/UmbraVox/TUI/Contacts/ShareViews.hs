@@ -8,6 +8,7 @@ module UmbraVox.TUI.Contacts.ShareViews
     , openTextView
     , saveCard
     , copyLink
+    , copyFingerprint
     , clipboardSequence
     ) where
 
@@ -32,6 +33,7 @@ data CardText = CardText
     { ctLink    :: String
     , ctExpires :: String
     , ctFile    :: String
+    , ctOwn     :: Maybe String  -- ^ our full fingerprint, formatted
     }
 
 pngScale :: Int
@@ -72,15 +74,34 @@ qrLines invert code rows cols
                            , "(columns x rows); this one is " ++ show cols ++ "x" ++ show rows ++ "."
                            , "", "T text  S save  Esc close" ]
 
--- | The link alone, borderless, so it can be selected with the mouse.
+-- | The link alone, borderless, so it can be selected with the mouse, and
+-- our full fingerprint on one unframed line (L22-14).
 openTextView :: AppState -> CardText -> IO ()
-openTextView st card = showFull st "share-text" draw [ ('s', saveCard st card False) ]
+openTextView st card = textView st card []
+
+-- | The text view; @note@ replaces the lines under the fingerprint.
+textView :: AppState -> CardText -> [String] -> IO ()
+textView st card note = showFull st "share-text" draw
+    (('s', saveCard st card False) : [ ('f', copyFingerprint st card fp) | Just fp <- [ctOwn card] ])
   where
     draw rows cols
         | not (sizeValid rows cols) = tooSmall rows cols
         | otherwise = wrapped cols (ctLink card)
-            ++ [ "", "Valid until " ++ ctExpires card ++ " (UTC)."
-               , "S save  Esc close (selecting may need Shift)" ]
+            ++ [ "", "Valid until " ++ ctExpires card ++ " (UTC)." ]
+            ++ maybe [] (\fp -> [ "Your fingerprint:", fp ]) (ctOwn card)
+            ++ concatMap (wrapped cols) note
+            ++ [ "S save" ++ maybe "" (const "  F copy fingerprint") (ctOwn card)
+                 ++ "  Esc close (selecting may need Shift)" ]
+
+-- | Only on a press of F, like 'copyLink'.  The status line is hidden behind
+-- a full view, so the view says it too.
+copyFingerprint :: AppState -> CardText -> String -> IO ()
+copyFingerprint st card fp = do
+    putStr (clipboardSequence fp)
+    hFlush stdout
+    let said = "Others may see the fingerprint: it was sent to the terminal"
+    applyRuntimeEvents st [ EventSetStatus said ]
+    textView st card [ said ]
 
 -- | Save the picture and the link; ask before replacing a file.  Works at
 -- any terminal size (D22-02).
