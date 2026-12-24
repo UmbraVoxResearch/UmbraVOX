@@ -26,6 +26,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -53,6 +54,9 @@ type tnRun struct {
 	net      *testnet.VM
 	clients  map[string]*testnet.VM
 	terms    map[string]*testnet.Term
+	names    map[string]string // display name a client's new store is given
+	captured string            // client whose link is captured, or none
+	nonce    string            // makes this run's text markers unique
 	steps    []tnStep
 	failed   bool
 }
@@ -62,6 +66,7 @@ type tnScenario struct {
 	clients  func(c testnet.Client) testnet.ClientOptions
 	run      func(r *tnRun)
 	deadline time.Duration
+	capture  string // the client whose link QEMU writes to <out>/link.pcap
 }
 
 var tnScenarios = map[string]tnScenario{
@@ -312,6 +317,7 @@ func vmTestnet(args []string) int {
 	ctx, release := tnContext(sc.deadline)
 	defer release()
 
+	r.captured = sc.capture
 	tnSetAddresses(sc.topo)
 	if r.start(ctx, image, stage, sc) {
 		sc.run(r)
@@ -375,6 +381,7 @@ func newTnRun(repoRoot string, topo testnet.Topology, scenario string) (*tnRun, 
 		tmp:     filepath.Join(vmTmp, "tn"),
 		out:     filepath.Join(repoRoot, "build", "vm-output", "testnet", scenario),
 		clients: map[string]*testnet.VM{}, terms: map[string]*testnet.Term{},
+		names: map[string]string{}, nonce: tnNonce(),
 	}
 	if err := os.RemoveAll(r.out); err != nil {
 		return nil, err
@@ -385,6 +392,24 @@ func newTnRun(repoRoot string, topo testnet.Topology, scenario string) (*tnRun, 
 		}
 	}
 	return r, nil
+}
+
+// tnNonce is six characters that differ from run to run.
+func tnNonce() string {
+	s := "000000" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	return s[len(s)-6:]
+}
+
+// capturePath is the capture of the run's captured client, outside every
+// VM's share.
+func (r *tnRun) capturePath() string { return filepath.Join(r.out, "link.pcap") }
+
+// captureFor is where client's link is captured, or empty.
+func (r *tnRun) captureFor(client string) string {
+	if client != r.captured {
+		return ""
+	}
+	return r.capturePath()
 }
 
 // recordPackage writes what the clients install to the run's output.
@@ -584,6 +609,7 @@ func (r *tnRun) startClient(ctx context.Context, base string, i int, c testnet.C
 	if err != nil {
 		return r.step("prepare", err)
 	}
+	cf.Capture = r.captureFor(c.Name)
 	vm, err := testnet.StartVM(ctx, c.Name, cf, testnet.ClientArgs(i, cf, testnet.Resources{MemoryMB: 768, Cores: 1}))
 	if err != nil {
 		return r.step("start "+c.Name, err)
@@ -765,7 +791,7 @@ func (r *tnRun) launch(n string) bool {
 	if !r.step(n+" terminal", err) {
 		return false
 	}
-	return r.step(n+" launch (identity store passphrase)", t.Startup(tnPass, 3*time.Minute))
+	return r.step(n+" launch (identity store passphrase)", t.StartupNamed(r.names[n], tnPass, 3*time.Minute))
 }
 
 // fingerprint reads the full fingerprint a client's identity panel shows.
@@ -1049,11 +1075,7 @@ func tnSay(t *testnet.Term, text string) error {
 	// prompt on 2026-12-19); a click anywhere in the chat region focuses
 	// it (Input.hs handleChatRegionClick). The formatting toolbar sits on
 	// the top border of the composer: two rows below it is the composer.
-	row, col, ok := testnet.FindText(t.Screen.Text(), "[ Bold ]")
-	if !ok {
-		return fmt.Errorf("the composer is not on screen")
-	}
-	if err := t.ClickAt(col+5, row+3); err != nil {
+	if err := focusComposer(t); err != nil {
 		return err
 	}
 	if err := t.TypeText(text); err != nil {
@@ -1064,6 +1086,15 @@ func tnSay(t *testnet.Term, text string) error {
 		return fmt.Errorf("the composer does not show %q", text)
 	}
 	return t.Type(testnet.KeyEnter)
+}
+
+// focusComposer clicks into the message box (see tnSay).
+func focusComposer(t *testnet.Term) error {
+	row, col, ok := testnet.FindText(t.Screen.Text(), "[ Bold ]")
+	if !ok {
+		return fmt.Errorf("the composer is not on screen")
+	}
+	return t.ClickAt(col+5, row+3)
 }
 
 // The network VM's packet counters (nftables, bridge family, prerouting

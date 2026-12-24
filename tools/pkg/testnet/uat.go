@@ -15,6 +15,40 @@ import (
 // Ctrl+L locks (src/UmbraVox/TUI/Input.hs).
 const KeyCtrlL = "\x0c"
 
+// The marks a terminal puts around pasted text when the program has asked
+// for bracketed paste (ESC [ ? 2004 h).
+const (
+	PasteStart  = "\x1b[200~"
+	PasteEnd    = "\x1b[201~"
+	pasteModeOn = "\x1b[?2004h"
+)
+
+// Paste delivers text as a terminal delivers a paste: in one write between
+// the marks, a line break as a carriage return.
+func (t *Term) Paste(text string) error { return t.Send(PasteStart + text + PasteEnd) }
+
+// PasteModeOn fails unless the client asked its terminal for bracketed
+// paste: without that a real terminal sends no marks.
+func (t *Term) PasteModeOn() error {
+	if !strings.Contains(t.Screen.Raw(), pasteModeOn) {
+		return fmt.Errorf("the client did not ask for bracketed paste")
+	}
+	return nil
+}
+
+// RegenerateKey opens the Identity menu and runs its first item,
+// "Regenerate Key".
+func (t *Term) RegenerateKey() error { return t.menu(KeyF3, 0) }
+
+// PlainSendScript sends text in clear over TCP to addr:port: a string that a
+// capture of that link must hold.
+func PlainSendScript(addr string, port int, text string) (string, error) {
+	if !uatWord.MatchString(text) {
+		return "", fmt.Errorf("%q is not a plain word", text)
+	}
+	return fmt.Sprintf("timeout 5 bash -c 'printf %%s %s > /dev/tcp/%s/%d'", text, addr, port), nil
+}
+
 // BlockedContacts opens the Contacts menu item "Blocked Contacts".
 func (t *Term) BlockedContacts() error { return t.ContactsMenu("Blocked Contacts") }
 

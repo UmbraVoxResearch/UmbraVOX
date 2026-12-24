@@ -17,6 +17,7 @@ type VMFiles struct {
 	Console  string // ttyS0 log file
 	TUI      string // unix socket of the client's console (hvc0)
 	LinkSock string // unix socket of the client's link (clients only)
+	Capture  string // pcap file of the client's link, written by QEMU (empty: none)
 }
 
 // Resources of one VM.
@@ -78,6 +79,11 @@ func ClientArgs(i int, f VMFiles, r Resources) []string {
 		"-device", "virtio-serial-pci,id=vser",
 		"-device", "virtconsole,chardev=tui,name=umbravox-tui",
 	)
+	if f.Capture != "" {
+		// Every frame of this client's link, both directions, as QEMU
+		// sees it: the capture needs no tool in the guest image.
+		args = append(args, "-object", "filter-dump,id=cap0,netdev=l0,file="+f.Capture)
+	}
 	return args
 }
 

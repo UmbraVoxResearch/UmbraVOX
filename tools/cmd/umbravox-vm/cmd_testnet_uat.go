@@ -32,6 +32,7 @@ func init() {
 		clients:  tnUATRelayClient,
 		run:      tnUATRelay,
 		deadline: 60 * time.Minute,
+		capture:  "r1",
 	}
 }
 
@@ -61,7 +62,7 @@ func tnUAT(r *tnRun) {
 		return
 	}
 	_ = r.uatWrongPassphrase("a1", fps["a1"]) && r.uatFirstContact(fps) && r.uatChat(fps) &&
-		r.uatLock(fps) && r.uatBlock(fps)
+		r.uatLock(fps) && r.uatBlock(fps) && r.uatReset(fps)
 }
 
 // uatWrongPassphrase (UAT-01): three wrong entries end the start and leave
@@ -251,7 +252,7 @@ func (r *tnRun) uatDeclineIt(fps map[string]string) bool {
 // passphrase is on disk.
 func (r *tnRun) uatChat(fps map[string]string) bool {
 	return r.restartApp("a1", "") && r.restartApp("a2", "") && r.uatKept(fps) && r.uatUnicode() &&
-		r.uatNoTrace()
+		r.uatPaste() && r.uatNoTrace()
 }
 
 func (r *tnRun) uatKept(fps map[string]string) bool {
@@ -446,12 +447,20 @@ func (r *tnRun) uatRelayCounters(when string) bool {
 	return r.expectCtl(r.net, "install a1's counters "+when, all, 0, 30*time.Second)
 }
 
+// uatNameClients gives a1 and a2 display names of this run.
+func (r *tnRun) uatNameClients() {
+	for _, n := range []string{"a1", "a2"} {
+		r.names[n] = "uatname" + n + r.nonce
+	}
+}
+
 // tnUATRelay (UAT-16): on one LAN, where a direct path exists, a1 first
 // connects directly with Find Nearby and Internet discovery on (the controls
 // of every counter); with relay-only on, and after a restart, it reaches a2
 // only through the relay and sends none of the others.
 func tnUATRelay(r *tnRun) {
 	defer r.dumpScreens()
+	r.uatNameClients()
 	entry, ok := r.relayEntry()
 	if !ok || !r.publishEntry(tnClientAddr["r1"]+":7854#"+strings.Repeat("ab", 32)) {
 		return
@@ -460,7 +469,7 @@ func tnUATRelay(r *tnRun) {
 		return
 	}
 	fps, ok := r.fingerprints("a1", "a2")
-	if !ok || !r.pairUp("a1", "a2", fps) {
+	if !ok || !r.pairUp("a1", "a2", fps) || !r.uatNamesKnown(fps) {
 		return
 	}
 	_ = r.uatDirect(fps) && r.uatRelayOnly(fps)
@@ -480,7 +489,18 @@ func (r *tnRun) uatDirect(fps map[string]string) bool {
 }
 
 func (r *tnRun) uatRelayOnly(fps map[string]string) bool {
-	return r.uatRelayOn() && r.uatViaRelay(fps) && r.uatRelaySilent()
+	if !r.uatRelayOn() {
+		return false
+	}
+	before, ok := r.capturedSoFar()
+	mark := "ro" + r.nonce + " "
+	if !ok || !r.uatViaRelay(fps, mark) {
+		return false
+	}
+	// The window ends after the exchange; the counters are read in any case.
+	after, ok := r.capturedSoFar()
+	silent := r.uatRelaySilent()
+	return ok && r.uatNoPlaintext(before, after, mark) && silent
 }
 
 func (r *tnRun) uatRelayOn() bool {
@@ -495,11 +515,11 @@ func (r *tnRun) uatRelayOn() bool {
 	return r.uatRelayCounters("with relay-only on") && r.restartApp("a1", "")
 }
 
-func (r *tnRun) uatViaRelay(fps map[string]string) bool {
+func (r *tnRun) uatViaRelay(fps map[string]string, mark string) bool {
 	t := r.terms["a1"]
 	return r.step("a1 opens its chat with a2", openChat(t, fps["a2"])) &&
 		r.step("a1 is connected through the relay", t.WaitText("via relay", 3*time.Minute)) &&
-		r.exchange("relay-only: ", "ro ", "a1", "a2", r.terms["a2"])
+		r.exchange("relay-only: ", mark, "a1", "a2", r.terms["a2"])
 }
 
 // uatRelaySilent reports every counter, also after one has failed.

@@ -81,7 +81,12 @@ func (t *Term) TypeText(s string) error {
 // terminal, reset the screen (Screen.Reset) so the old main screen does not
 // count.
 func (t *Term) Startup(passphrase string, timeout time.Duration) error {
-	if err := t.answerName(timeout); err != nil {
+	return t.StartupNamed("", passphrase, timeout)
+}
+
+// StartupNamed is Startup with the display name a new store is given.
+func (t *Term) StartupNamed(name, passphrase string, timeout time.Duration) error {
+	if err := t.answerName(name, timeout); err != nil {
 		return err
 	}
 	if err := t.WaitText("Identity store passphrase", timeout); err != nil {
@@ -109,8 +114,8 @@ func (t *Term) Startup(passphrase string, timeout time.Duration) error {
 const NamePromptText = "Display name (leave empty"
 
 // answerName waits for the first prompt and, when a new store asks for the
-// display name, leaves it empty.
-func (t *Term) answerName(timeout time.Duration) error {
+// display name, types name (empty: the client picks one).
+func (t *Term) answerName(name string, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		s := t.Screen.Text()
@@ -118,7 +123,7 @@ func (t *Term) answerName(timeout time.Duration) error {
 			return nil
 		}
 		if strings.Contains(s, NamePromptText) {
-			return t.Send("\r")
+			return t.Send(name + "\r")
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
