@@ -20,9 +20,11 @@ import qualified Data.ByteString.Char8 as C8
 import System.Directory (createDirectoryIfMissing, removeDirectoryRecursive)
 import System.FilePath ((</>))
 
+import Test.Lan (homeLan)
 import Test.Util (assertEq, getProjectTmpDir, strToBS)
 import UmbraVox.App.Config (AppConfig(..), PathMode(..), ReachMode(..), RequestPolicy(..), reachModeOf)
 import UmbraVox.App.Startup (newDefaultAppConfig)
+import UmbraVox.App.LanConsent (allowLan)
 import UmbraVox.App.Switches
 import UmbraVox.BuildProfile (buildSupportsDiscovery)
 import UmbraVox.Crypto.SecureBytes (fromByteString)
@@ -394,6 +396,12 @@ testStartupOrder dir = do
                     writeIORef (cfgIdentityStore (asConfig st)) (Just store)
                     writeIORef (cfgRelayEntries (asConfig st)) []
                     pure st
+            old <- withStoreSt
+            _ <- applyStartupPrivacy old noStartupEnv
+            unasked <- readIORef (cfgMDNSEnabled (asConfig old))
+            o <- assertEq "a stored LAN switch with no network consent starts nothing (L22-17)" False unasked
+            _ <- homeLan seed
+            _ <- allowLan seed
             st1 <- withStoreSt
             r1 <- applyStartupPrivacy st1 noStartupEnv
             v1 <- snapshot' st1
@@ -422,7 +430,7 @@ testStartupOrder dir = do
             r5 <- applyStartupPrivacy noRelay noStartupEnv { seRelayOnly = Just True }
             f <- assertEq "relay-only without a relay stops the start"
                 True (either (const True) (const False) r5)
-            pure (a && b && c && d && e && f)
+            pure (a && o && b && c && d && e && f)
   where
     snapshot' :: AppState -> IO (ReachMode, Bool, Bool, Bool)
     snapshot' st = do

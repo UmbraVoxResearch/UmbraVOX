@@ -16,6 +16,7 @@ import Data.List (find)
 import UmbraVox.App.Nearby (nearbyPeers, nearbyRemaining, timeLeft)
 import UmbraVox.Network.MDNS (MDNSPeer(..))
 import UmbraVox.TUI.Contacts.View
+import UmbraVox.Network.LocalNet (LanState(..), NetInfo(..), showIPv4)
 import UmbraVox.TUI.RuntimeNetwork (connectNearby, syncListener)
 import UmbraVox.TUI.RuntimeReach (toggleNearbyRequests)
 import UmbraVox.TUI.RuntimeSettings (toggleMDNSSetting)
@@ -33,6 +34,9 @@ shortId = concatMap hex . BS.unpack . BS.take 8
   where
     hex w = [intToDigit (fromIntegral w `div` 16), intToDigit (fromIntegral w `mod` 16)]
 
+whereOn :: NetInfo -> String
+whereOn n = "On " ++ take 15 (niInterface n) ++ ", address " ++ showIPv4 (niAddress n)
+
 listView :: AppState -> Int -> IO ()
 listView st page = do
     let cfg = asConfig st
@@ -40,6 +44,7 @@ listView st page = do
     relayOnly <- readIORef (cfgRelayOnly cfg)
     offline <- readIORef (cfgOffline cfg)
     peers <- nearbyPeers cfg
+    view <- readIORef (lanView (cfgLan cfg))
     left <- nearbyRemaining cfg
     let (page', shown) = paged pageSize page peers
         blocked
@@ -47,7 +52,7 @@ listView st page = do
             | relayOnly = Just "Relay-only is on: no local network is used."
             | otherwise = Nothing
         offBody =
-            [ "Find Nearby is off."
+            [ either id (const "Find Nearby is off.") view
             , ""
             , "When on, your local network sees your address,"
             , "your port, a random ID and that you run UmbraVOX."
@@ -56,6 +61,7 @@ listView st page = do
             , "again. No name and no key is announced." ]
         onBody =
             [ "Find Nearby is on. Found: " ++ show (length peers) ++ " (none verified)"
+            , maybe "" whereOn (either (const Nothing) id view)
             , "" ]
             ++ (if null shown then ["No one yet. Wait a moment, then Refresh."]
                 else [ show n ++ ". ID " ++ shortId (mdnsPubkey p) | (n, p) <- shown ])

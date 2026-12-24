@@ -5,23 +5,31 @@
 module Test.TUI.Nearby (runTests) where
 
 import Control.Concurrent (killThread, threadDelay)
-import Control.Concurrent.MVar (newMVar, readMVar)
+import Control.Concurrent.MVar (newEmptyMVar, newMVar, readMVar, takeMVar, tryPutMVar)
 import Control.Exception (SomeException, displayException, finally, try)
-import Control.Monad (forM, forM_, replicateM, when)
+import Control.Monad (forM, forM_, replicateM, void, when)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as C8
-import Data.IORef (readIORef, writeIORef)
+import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (isInfixOf)
 import Data.Maybe (isNothing)
 import qualified Data.Map.Strict as Map
 import Data.Time.Clock.POSIX (getPOSIXTime)
+import System.Timeout (timeout)
 
 import Test.TUI.Contacts hiding (runTests)
+import Test.Lan
 import Test.Util (assertEq, withLoopback)
 import UmbraVox.App.Nearby
+import UmbraVox.App.LanConsent
+import UmbraVox.App.Switches (loadSwitches)
+import UmbraVox.Network.LocalNet (LanState(..), NetInfo(..), NetReader(..))
+import UmbraVox.App.Connectivity (localState)
+import UmbraVox.TUI.Dialog (privacyOverlayLines)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.App.Startup (acceptPersistentContact)
-import UmbraVox.Identity.Store (ContactState(..), StoredContact(..))
+import UmbraVox.Identity.Store
+    (ContactState(..), StoredContact(..), identityStoreSetSetting, identityStoreSetting)
 import UmbraVox.Network.Listener (closeListener)
 import UmbraVox.Network.MDNS (MDNSPeer(..), buildAnnouncement, newNearbyIdent, updatePeerList)
 import qualified UmbraVox.Network.Transport as TCP
@@ -47,7 +55,10 @@ runTests = withLoopback $ do
     and <$> sequence
         [ testAnnouncement, testSources, testRefusedWhenOff, testRequestAndAccept, testBlocked
         , testRate, testOffEnds, testSettingRules, testGivenReported, testScreen, testForeignSource
-        , testRoomForContacts, testConcurrentRoom, testTwoAddresses, testRequestsOnly ]
+        , testRoomForContacts, testConcurrentRoom, testTwoAddresses, testRequestsOnly
+        , testPerNetwork, testRemembered, testRunOnly, testChangeWhileRunning, testSubnetOnly
+        , testGatewayLate, testNeverProvokedWhenOff, testFailedStart
+        , testOffWhilePending, testOffForgetsRunning ]
 
 -- Peers -------------------------------------------------------------------
 
@@ -55,9 +66,7 @@ identityOf :: Peer -> IO IdentityKey
 identityOf p = readIORef (cfgIdentity (asConfig (pSt p))) >>= maybe (ioError (userError "no identity")) pure
 
 lanOn :: Peer -> IO ()
-lanOn p = do
-    writeIORef (cfgWantLAN (asConfig (pSt p))) True
-    writeIORef (cfgMDNSEnabled (asConfig (pSt p))) True
+lanOn p = lanOnHere (asConfig (pSt p))
 
 -- | Bob listening on @port@ with requests from nearby users on; runs @act@
 -- with the announced ID.
@@ -134,9 +143,10 @@ fingerprintOf ik = identityFingerprint (ikEd25519Public ik) (ikX25519Public ik)
 -- the announcement.
 testAnnouncement :: IO Bool
 testAnnouncement = do
-    me <- mkPeer "nearby-announce"
+    me <- mkPeerAt "nearby-announce" 19636
     let cfg = asConfig (pSt me)
     ik <- identityOf me
+    lanOnHere cfg
     ids <- forM [1 :: Int, 2] $ \_ -> do
         restartMDNS (pSt me)
         ident <- readIORef (ksNearbyId (cfgKnock cfg))
@@ -153,6 +163,18 @@ testAnnouncement = do
     b <- assertEq "no identity key in the announcement, raw or as hex" False
         (or [ n `BS.isInfixOf` p | p <- packets, k <- keys, n <- [k, hexOf (BS.take 8 k)] ])
     pure (a && b)
+
+-- | A subnet that holds every source, for tests of the limits alone.
+anySubnet :: AppConfig -> IO ()
+anySubnet cfg = writeIORef (lanView (cfgLan cfg)) (Right (Just (NetInfo "eth0" 0x0A000001 0 Nothing)))
+
+-- | A peer with its own listener port: the watcher opens a listener, and
+-- the fixture's one port cannot be bound twice.
+mkPeerAt :: String -> Int -> IO Peer
+mkPeerAt name port = do
+    p <- mkPeer name
+    writeIORef (cfgListenPort (asConfig (pSt p))) port
+    pure p
 
 testSources :: IO Bool
 testSources = do
@@ -242,7 +264,8 @@ testBlocked = withBob "nearby-blk-bob" 19613 $ \bob ident -> do
 testRate :: IO Bool
 testRate = withBob "nearby-rate" 19614 $ \bob _ -> do
     let cfg = asConfig (pSt bob)
-        -- Each handshake ends before the next: its place is given back.
+    anySubnet cfg
+    let -- Each handshake ends before the next: its place is given back.
         admit host = nearbyGate cfg host >>= maybe (pure False) ngAdmit
             >>= \ok -> ok <$ when ok (releaseNearby cfg)
     one <- replicateM (nearbyPerSource + 1) (admit "tcp:192.168.1.2:1")
@@ -277,7 +300,7 @@ testOffEnds = withBob "nearby-end-bob" 19615 $ \bob ident -> do
 -- is said once, with a count.
 testSettingRules :: IO Bool
 testSettingRules = do
-    me <- mkPeer "nearby-rules"
+    me <- mkPeerAt "nearby-rules" 19641
     let cfg = asConfig (pSt me)
     refused <- startNearbyRequests cfg
     a <- assertEq "nearby requests need Find Nearby" True (either (const True) (const False) refused)
@@ -357,9 +380,9 @@ testRoomForContacts = withBob "nearby-room" 19616 $ \bob ident -> do
     mine <- fingerprintOf ik
     Right _ <- contactCardURIFor (pSt bob) store False
     token <- identityStoreLiveCardToken store
-    (other, _) <- mkIdentity
+    (stranger, _) <- mkIdentity
     t <- TCP.connect "127.0.0.1" 19616
-    _ <- try (handshakeInitiatorTo (AnyTransport t) other
+    _ <- try (handshakeInitiatorTo (AnyTransport t) stranger
                  (KnockTarget mine (ikX25519Public ik) BS.empty token)) :: IO (Either SomeException ChatSession)
     TCP.close t
     card <- contactsRoom
@@ -387,6 +410,7 @@ testRoomForContacts = withBob "nearby-room" 19616 $ \bob ident -> do
 testConcurrentRoom :: IO Bool
 testConcurrentRoom = withBob "nearby-concurrent" 19617 $ \bob _ -> do
     let cfg = asConfig (pSt bob)
+    anySubnet cfg
     admitted <- forM [1 .. nearbyMaxPending + 3] $ \i ->
         nearbyGate cfg ("tcp:10.1.0." ++ show i ++ ":1") >>= maybe (pure False) ngAdmit
     assertEq "no more places than may wait" nearbyMaxPending (length (filter id admitted))
@@ -407,7 +431,7 @@ testTwoAddresses = do
 -- Internet discovery stays on.
 testRequestsOnly :: IO Bool
 testRequestsOnly = do
-    me <- mkPeer "nearby-only"
+    me <- mkPeerAt "nearby-only" 19642
     let cfg = asConfig (pSt me)
     lanOn me
     writeIORef (cfgWantDHT cfg) True
@@ -426,3 +450,282 @@ testRequestsOnly = do
     c <- assertEq "the status names what is still on" True
         ("Still on: Internet discovery, Find Nearby. " `isInfixOf` said)
     pure (a && b && c)
+
+-- L22-17 -------------------------------------------------------------------
+
+-- | A network as a fresh run sees it: what this run turned on is gone, the
+-- store is read again.
+freshRun :: AppConfig -> IO ()
+freshRun cfg = do
+    writeIORef (lanRun (cfgLan cfg)) []
+    writeIORef (cfgWantLAN cfg) False
+    _ <- loadSwitches cfg
+    pure ()
+
+-- | Consent is for one network: elsewhere a start stays off with the
+-- reason and no ID is made; back on the known one it resumes.
+testPerNetwork :: IO Bool
+testPerNetwork = do
+    me <- mkPeerAt "nearby-per-network" 19630
+    let cfg = asConfig (pSt me)
+        state = (,,) <$> readIORef (cfgMDNSEnabled cfg)
+            <*> (isNothing <$> readIORef (ksNearbyId (cfgKnock cfg))) <*> status (pSt me)
+    net <- homeLan cfg
+    toggleMDNSSetting (pSt me)
+    (onA, noIdA, _) <- state
+    stopMDNSManager (pSt me)
+    closeListener (asConfig (pSt me))
+    writeIORef net other
+    freshRun cfg
+    wanted <- readIORef (cfgWantLAN cfg)
+    restartMDNS (pSt me)
+    (onB, noIdB, saidB) <- state
+    here <- lanHere cfg
+    stopMDNSManager (pSt me)
+    closeListener (asConfig (pSt me))
+    writeIORef net home
+    restartMDNS (pSt me)
+    (onBack, _, _) <- state
+    stopMDNSManager (pSt me)
+    closeListener (asConfig (pSt me))
+    a <- assertEq "on at A" (True, False) (onA, noIdA)
+    b <- assertEq "B: the switch is kept, nothing runs, the reason is said" (True, False, True, True, False)
+        (wanted, onB, noIdB, "off on this network" `isInfixOf` saidB, here)
+    c <- assertEq "back on A it resumes" True onBack
+    writeIORef net other
+    restartMDNS (pSt me)
+    toggleMDNSSetting (pSt me)
+    toggleMDNSSetting (pSt me)
+    stillWanted <- readIORef (cfgWantLAN cfg)
+    -- Turned off at B, the watcher still sees A come back.
+    writeIORef net home
+    resumed <- waitLong (readIORef (cfgMDNSEnabled cfg))
+    stopMDNSManager (pSt me)
+    closeListener (asConfig (pSt me))
+    freshRun cfg
+    aKept <- lanHere cfg
+    toggleMDNSSetting (pSt me)
+    lastGone <- readIORef (cfgWantLAN cfg)
+    d <- assertEq "A remembered while B is turned off; the last one off ends the switch"
+        (True, True, False) (stillWanted, aKept, lastGone)
+    e <- assertEq "A resumes by itself after off at B" True resumed
+    pure (a && b && c && d && e)
+
+-- | At most sixteen networks, the oldest dropped; no name, address or
+-- hardware address in the stored value; an unreadable value and an older
+-- build's bare switch give no consent.
+testRemembered :: IO Bool
+testRemembered = do
+    me <- mkPeerAt "nearby-remembered" 19637
+    let cfg = asConfig (pSt me)
+        gate n = home { fGate = "02:00:00:00:01:" ++ (if n < 10 then "0" else "") ++ show (n :: Int) }
+    net <- homeLan cfg
+    store <- readIORef (cfgIdentityStore cfg) >>= maybe (ioError (userError "no store")) pure
+    mapM_ (\n -> writeIORef net (gate n) >> allowLan cfg) [1 .. 17]
+    freshRun cfg
+    seen <- forM [1, 2, 17] $ \n -> writeIORef net (gate n) >> lanHere cfg
+    a <- assertEq "the seventeenth drops the oldest" [False, True, True] seen
+    value <- maybe BS.empty id <$> identityStoreSetting store lanNetworksKey
+    b <- assertEq "salt and sixteen hashes, nothing readable" (16 + 16 * 31, False)
+        (BS.length value, any (`BS.isInfixOf` value)
+            [ C8.pack "eth0", C8.pack "02:00", BS.pack [127, 0, 0], C8.pack "127.0" ])
+    _ <- identityStoreSetSetting store lanNetworksKey (Just (C8.pack "garbage"))
+    freshRun cfg
+    bad <- lanHere cfg
+    notice <- lanNetworksNotice cfg
+    c <- assertEq "unreadable: no consent, said" (False, True) (bad, not (isNothing notice))
+    _ <- identityStoreSetSetting store lanNetworksKey Nothing
+    freshRun cfg
+    older <- (,) <$> readIORef (cfgWantLAN cfg) <*> lanHere cfg
+    d <- assertEq "an older build's switch alone is no consent" (True, False) older
+    pure (a && b && c && d)
+
+-- | No gateway: this run only.  Point-to-point and no network: refused.
+testRunOnly :: IO Bool
+testRunOnly = do
+    me <- mkPeerAt "nearby-run-only" 19638
+    let cfg = asConfig (pSt me)
+    net <- homeLan cfg
+    writeIORef net home { fGate = "" }
+    before <- lanDecision cfg
+    _ <- allowLan cfg
+    now <- lanHere cfg
+    freshRun cfg
+    later <- lanHere cfg
+    a <- assertEq "no gateway: only for the run it was turned on in" (True, True, False)
+        (either (const True) (const False) before, now, later)
+    writeIORef (cfgWantLAN cfg) False
+    refusals <- forM [home { fP2P = True }, home { fUp = False }] $ \f -> do
+        writeIORef net f
+        toggleMDNSSetting (pSt me)
+        (,) <$> readIORef (cfgMDNSEnabled cfg) <*> status (pSt me)
+    b <- assertEq "point-to-point and no network refused, with the reason" (True, True)
+        ( all (not . fst) refusals
+        , and (zipWith isInfixOf ["point-to-point", "no local network"] (map snd refusals)) )
+    pure (a && b)
+
+-- | A change during a run stops at once, ends the requests switch and
+-- clears the list; on return there is a new ID.
+testChangeWhileRunning :: IO Bool
+testChangeWhileRunning = do
+    me <- mkPeerAt "nearby-change" 19631
+    let cfg = asConfig (pSt me)
+        ident = readIORef (ksNearbyId (cfgKnock cfg))
+    net <- homeLan cfg
+    toggleMDNSSetting (pSt me)
+    first <- ident
+    Right () <- startNearbyRequests cfg
+    writeIORef net other
+    stopped <- waitLong (not <$> readIORef (cfgMDNSEnabled cfg))
+    gone <- (,,) <$> (isNothing <$> ident) <*> nearbyRemaining cfg
+        <*> (null <$> readIORef (cfgMDNSPeers cfg))
+    writeIORef net home
+    back <- waitLong (readIORef (cfgMDNSEnabled cfg))
+    second <- ident
+    stopMDNSManager (pSt me)
+    closeListener (asConfig (pSt me))
+    a <- assertEq "stopped, requests ended, list cleared" (True, (True, 0, True)) (stopped, gone)
+    b <- assertEq "back with a new ID" (True, True)
+        (back, not (isNothing second) && second /= first)
+    pure (a && b)
+
+-- | A nearby request is answered only for a source in the subnet in use.
+testSubnetOnly :: IO Bool
+testSubnetOnly = do
+    me <- mkPeerAt "nearby-subnet" 19640
+    let cfg = asConfig (pSt me)
+    lanOnHere cfg
+    Right () <- startNearbyRequests cfg
+    newNearbyIdent >>= writeIORef (ksNearbyId (cfgKnock cfg)) . Just
+    writeIORef (lanView (cfgLan cfg)) (Right (Just (NetInfo "eth0" 0xC0A80102 24 Nothing)))
+    let answered s = not . isNothing <$> nearbyGate cfg s
+    got <- mapM answered ["tcp:192.168.1.9:1", "tcp:192.168.2.9:1", "tcp:10.0.0.9:1"]
+    writeIORef (lanView (cfgLan cfg)) (Right Nothing)
+    none <- answered "tcp:192.168.1.9:1"
+    assertEq "in the subnet only; nothing without a network" ([True, False, False], False) (got, none)
+
+waitLong :: IO Bool -> IO Bool
+waitLong c = go (1500 :: Int)
+  where
+    go n = do
+        ok <- c
+        if ok || n <= 0 then pure ok else threadDelay 10000 >> go (n - 1)
+
+-- | The kernel names a gateway only after traffic: it is asked for; never
+-- answered, the consent is for the run; answered later, the run keeps going
+-- under the same ID and the network is remembered.
+testGatewayLate :: IO Bool
+testGatewayLate = do
+    me <- mkPeerAt "nearby-late" 19632
+    let cfg = asConfig (pSt me)
+        ident = readIORef (ksNearbyId (cfgKnock cfg))
+        silentGate = home { fGate = "" }
+    net <- homeLan cfg
+    _ <- allowLan cfg
+    freshRun cfg
+    writeIORef net silentGate { fLate = fGate home }
+    atStart <- lanHere cfg
+    a <- assertEq "asked for, so a remembered network is on at a start" True atStart
+    writeIORef net silentGate
+    writeIORef (lanRun (cfgLan cfg)) []
+    never <- lanHere cfg
+    writeIORef (cfgWantLAN cfg) False
+    toggleMDNSSetting (pSt me)
+    first <- ident
+    writeIORef net other
+    remembered <- waitLong $ do
+        stored <- readIORef (cfgIdentityStore cfg)
+        value <- maybe (pure Nothing) (`identityStoreSetting` lanNetworksKey) stored
+        pure (maybe 0 BS.length value == 16 + 2 * 31)
+    second <- ident
+    running <- readIORef (cfgMDNSEnabled cfg)
+    stopMDNSManager (pSt me)
+    closeListener (asConfig (pSt me))
+    freshRun cfg
+    kept <- lanHere cfg
+    b <- assertEq "never answered: not the remembered network" False never
+    c <- assertEq "answered later: running, same ID, remembered" (True, True, True, True)
+        (remembered, running, first == second && not (isNothing first), kept)
+    pure (a && b && c)
+
+-- | While Find Nearby is off nothing is sent to the gateway.
+testNeverProvokedWhenOff :: IO Bool
+testNeverProvokedWhenOff = do
+    me <- mkPeerAt "nearby-quiet" 19639
+    let cfg = asConfig (pSt me)
+    asked <- newIORef (0 :: Int)
+    net <- homeLan cfg
+    writeIORef net home { fGate = "" }
+    writeIORef (lanReader (cfgLan cfg))
+        (fakeReader net) { nrProvoke = \_ _ -> modifyIORef' asked (+ 1) }
+    restartMDNS (pSt me)
+    _ <- lanShown cfg
+    _ <- privacyOverlayLines (pSt me)
+    _ <- localState cfg
+    n <- readIORef asked
+    assertEq "off: no provocation" 0 n
+
+-- | A socket that cannot be opened leaves it off and watching; on the next
+-- network it starts.
+testFailedStart :: IO Bool
+testFailedStart = do
+    me <- mkPeerAt "nearby-failed" 19633
+    let cfg = asConfig (pSt me)
+    net <- homeLan cfg
+    _ <- allowLan cfg
+    writeIORef net home { fBad = True }
+    toggleMDNSSetting (pSt me)
+    failedNow <- readIORef (cfgWantLAN cfg)
+    off <- if failedNow then waitLong (not <$> readIORef (cfgMDNSEnabled cfg)) else pure False
+    writeIORef net home
+    started <- waitLong (readIORef (cfgMDNSEnabled cfg))
+    stopMDNSManager (pSt me)
+    closeListener (asConfig (pSt me))
+    assertEq "off after the failure, on at the next network" (True, True) (off, started)
+
+storedBytes :: AppConfig -> IO Int
+storedBytes cfg = do
+    store <- readIORef (cfgIdentityStore cfg)
+    maybe 0 (maybe 0 BS.length) <$> traverse (`identityStoreSetting` lanNetworksKey) store
+
+-- | Off while the watcher waits for a late gateway answer: nothing is
+-- remembered and nothing runs.
+testOffWhilePending :: IO Bool
+testOffWhilePending = do
+    me <- mkPeerAt "nearby-pending" 19634
+    let cfg = asConfig (pSt me)
+    net <- homeLan cfg
+    writeIORef net home { fGate = "" }
+    toggleMDNSSetting (pSt me)
+    asked <- newEmptyMVar
+    writeIORef (lanReader (cfgLan cfg))
+        (fakeReader net) { nrProvoke = \_ _ -> void (tryPutMVar asked ()) }
+    waiting <- timeout 15000000 (takeMVar asked)
+    writeIORef net home
+    toggleMDNSSetting (pSt me)
+    threadDelay 2000000
+    after <- (,,) <$> storedBytes cfg <*> readIORef (cfgMDNSEnabled cfg) <*> readIORef (cfgWantLAN cfg)
+    stopMDNSManager (pSt me)
+    closeListener (asConfig (pSt me))
+    assertEq "off sticks while an answer is pending" (True, (16, False, False)) (not (isNothing waiting), after)
+
+-- | Off forgets the network it runs on too: its gateway entry gone, or the
+-- network changed before the next look.
+testOffForgetsRunning :: IO Bool
+testOffForgetsRunning = do
+    me <- mkPeerAt "nearby-forget" 19635
+    let cfg = asConfig (pSt me)
+        offAfter change = do
+            net <- homeLan cfg
+            toggleMDNSSetting (pSt me)
+            writeIORef net change
+            toggleMDNSSetting (pSt me)
+            stopMDNSManager (pSt me)
+            closeListener (asConfig (pSt me))
+            left <- storedBytes cfg
+            here <- forM [home, other] $ \f -> writeIORef net f >> freshRun cfg >> lanHere cfg
+            pure (left, here)
+    lost <- offAfter home { fGate = "" }
+    moved <- offAfter other
+    assertEq "entry gone, or moved to B just before off: neither is on"
+        ((16, [False, False]), (16, [False, False])) (lost, moved)

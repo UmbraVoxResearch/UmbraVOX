@@ -62,6 +62,7 @@ import qualified Network.Socket as NS
 
 import UmbraVox.Network.LookupCache (emptyLookupCache, forgetOwner)
 import UmbraVox.App.RuntimeLog (logEvent)
+import UmbraVox.Network.LocalNet (newLanState)
 import UmbraVox.Protocol.Knock (newKnockState)
 import UmbraVox.App.Options (Options(..), currentOptions, dataDirectory)
 import UmbraVox.Network.Discovery (newDiscoveryManager)
@@ -203,6 +204,7 @@ newDefaultAppConfig = do
         <*> newIORef Nothing
         <*> newIORef Nothing
         <*> newIORef []
+        <*> newLanState     -- cfgLan: the real network, nothing turned on
         <*> newIORef 30
         <*> newIORef initialAutoSave
         <*> newIORef Nothing

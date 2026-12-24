@@ -153,6 +153,23 @@ keys. Each ID is new at every start. Anyone on your network can announce an
 ID, so it proves nothing. A port other than the default (7853) can be used to
 recognise you again.
 
+**You turn it on once on each network.** Turning it on remembers the network
+you are on (its interface, subnet and router), as a salted hash inside your
+encrypted store, for at most 16 networks. On any other network it stays off
+and says so, at the start, after an unlock, after going online and when you
+change networks while it runs. Back on a remembered network it comes on again
+with a new ID. **Turn off** forgets the network you are on. A network whose
+router cannot be recognised is allowed until you quit. To recognise the router, one
+empty packet may be sent to it while Find Nearby is wanted. It never runs on a VPN
+(point-to-point) link, sends and listens on one interface only, and ignores
+devices outside that subnet. The Privacy panel and this screen name the
+interface and address in use. If you used an earlier version with Find Nearby
+on, turn it on once again.
+
+Limits: an attacker can copy a router's hardware address, a bridged VPN looks
+like a local network, and the chat port itself still listens on all
+interfaces.
+
 To ask someone nearby: choose **View**, then **Send Request**. Your identity
 is shown to whoever answers there. It works only if they have switched on
 **Nearby requests**.

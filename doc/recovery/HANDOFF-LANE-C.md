@@ -351,3 +351,15 @@ See build/test-tmp/agents/A8-report.md (worktree) for gates and commit text.
   remove the old Browse dialog (reachable only from the browse search prompt and startBrowse)."
 - QUICKSTART, Privacy panel sentence: "DHT (d), LAN (l)" becomes "Internet discovery (d), Find Nearby (l),
   Network Diagnostics (g); a click on a row does what its key does".
+
+## Find Nearby consent per network (L22-17, D02-B, A108)
+
+- CHANGELOG: "Find Nearby is turned on per network (L22-17): on a network you have not turned it on for it
+  stays off and says why, also after a start, unlock, going online or a change of network. It sends and listens
+  on one interface only, never on a VPN link, takes announcements and nearby requests only from its subnet, and
+  shows the interface and address. After updating, turn it on once on each network."
+- QUICKSTART, in the Find Nearby sentence after "only while Find Nearby is on": ", which you turn on once on each
+  network (L22-17); elsewhere it stays off and says so".
+- Threat model A108: implemented. Residual: a gateway address can be copied, a bridged VPN looks local, the chat
+  port listens on all interfaces. A gateway with no ARP entry is asked with one empty datagram (port 9), only
+  while Find Nearby is wanted; a gateway that never answers gives consent for the run only.

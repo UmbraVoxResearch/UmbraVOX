@@ -50,8 +50,9 @@ module UmbraVox.Network.MDNS
 
 import Control.Concurrent (ThreadId, forkIO, killThread, threadDelay)
 import Control.Concurrent.MVar (MVar, newMVar, readMVar, modifyMVar, modifyMVar_)
-import Control.Exception (AsyncException, SomeException, bracket, catch, fromException, throwIO)
-import Control.Monad (forever, void)
+import Control.Exception
+    (AsyncException, SomeException, bracket, bracketOnError, catch, finally, fromException, throwIO)
+import Control.Monad (forever)
 import Data.Bits (shiftL, shiftR, (.&.))
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
@@ -59,6 +60,7 @@ import qualified Data.ByteString.Char8 as C8
 import Data.Char (intToDigit)
 import Data.List (sortOn)
 import Data.Word (Word16, Word32)
+import Foreign.C.Error (throwErrnoIfMinus1_)
 import Foreign.C.Types (CInt(..))
 import Foreign.Marshal.Alloc (allocaBytes)
 import Foreign.Ptr (Ptr, castPtr)
@@ -72,6 +74,7 @@ import System.IO (hPutStrLn, stderr)
 import UmbraVox.App.Defaults (mdnsAnnounceIntervalUs, mdnsPeerEvictionSeconds)
 import qualified UmbraVox.Crypto.Generated.FFI.HKDF as HKDFFFI
 import UmbraVox.Crypto.Random (randomBytes)
+import UmbraVox.Network.LocalNet (NetInfo(..), hostToNumber, inSubnet, numberToHost)
 
 ------------------------------------------------------------------------
 -- Types and constants
@@ -140,6 +143,22 @@ ipAddMembership = 35
 #endif
 
 #if defined(darwin_HOST_OS) || defined(freebsd_HOST_OS) || defined(openbsd_HOST_OS) || defined(netbsd_HOST_OS)
+ipMulticastIf :: CInt
+ipMulticastIf = 9
+#elif defined(solaris2_HOST_OS)
+ipMulticastIf :: CInt
+ipMulticastIf = 16
+#else
+ipMulticastIf :: CInt
+ipMulticastIf = 32
+#endif
+
+#if defined(linux_HOST_OS)
+ipMulticastAll :: CInt
+ipMulticastAll = 49
+#endif
+
+#if defined(darwin_HOST_OS) || defined(freebsd_HOST_OS) || defined(openbsd_HOST_OS) || defined(netbsd_HOST_OS)
 ipMulticastLoop :: CInt
 ipMulticastLoop = 11
 #elif defined(solaris2_HOST_OS)
@@ -159,11 +178,14 @@ ipMulticastLoop = 34
 -- Spawns a background thread that announces our service periodically and
 -- listens for peer announcements.  Discovery never auto-connects; callers
 -- consume 'getDiscoveredPeers' and perform their own consent checks.
--- It announces the given ID ('newNearbyIdent') and the port, nothing else.
-startMDNS :: Int -> ByteString -> IO (MVar [MDNSPeer], ThreadId)
-startMDNS ourPort ephemeralId = do
+-- It sends, joins and listens on the interface of the given network only,
+-- and takes announcements only from its subnet (L22-17); a socket that
+-- cannot be set up so throws.  It announces the given ID ('newNearbyIdent') and the port, nothing else.
+startMDNS :: NetInfo -> Int -> ByteString -> IO (MVar [MDNSPeer], ThreadId)
+startMDNS net ourPort ephemeralId = do
     peersRef <- newMVar []
-    tid <- forkIO (runMDNS ourPort ephemeralId peersRef)
+    sock <- openMulticastSocket net
+    tid <- forkIO (runMDNS net sock ourPort ephemeralId peersRef)
     pure (peersRef, tid)
 
 -- | A random ID for one start of discovery (D22-39): made from fresh
@@ -187,14 +209,13 @@ getDiscoveredPeers = readMVar
 ------------------------------------------------------------------------
 
 -- | Main mDNS loop: announce and listen on a shared UDP multicast socket.
-runMDNS :: Int -> ByteString -> MVar [MDNSPeer] -> IO ()
-runMDNS ourPort ourId peersRef =
-    bracket openMulticastSocket NS.close $ \sock ->
-        -- The announcing thread stops with this one (security review
-        -- 2026-12-17, L1): before, a stopped mDNS left it running until its
-        -- next send failed on the closed socket.
-        bracket (forkIO (announceLoop sock ourPort ourId)) killThread $ \_ ->
-            listenLoop sock peersRef ourPort ourId
+runMDNS :: NetInfo -> NS.Socket -> Int -> ByteString -> MVar [MDNSPeer] -> IO ()
+runMDNS net sock ourPort ourId peersRef =
+    -- The announcing thread stops with this one (security review
+    -- 2026-12-17, L1): before, a stopped mDNS left it running until its
+    -- next send failed on the closed socket.
+    (bracket (forkIO (announceLoop sock ourPort ourId)) killThread (\_ ->
+        listenLoop net sock peersRef ourPort ourId) `finally` NS.close sock)
   `catch` \e -> case fromException e of
       -- Being stopped is not a failure: rethrow without a message.
       Just (_ :: AsyncException) -> throwIO e
@@ -204,19 +225,24 @@ runMDNS ourPort ourId peersRef =
           hPutStrLn stderr ("mDNS worker failed: " ++ show (e :: SomeException))
           ioError (userError "mDNS worker terminated")
 
--- | Open a UDP socket and join the mDNS multicast group.
-openMulticastSocket :: IO NS.Socket
-openMulticastSocket = do
-    sock <- NS.socket NS.AF_INET NS.Datagram NS.defaultProtocol
-    NS.setSocketOption sock NS.ReuseAddr 1
-    NS.setSocketOption sock NS.ReusePort 1
-    let bindAddr = NS.SockAddrInet (fromIntegral mdnsPort_) 0
-    NS.bind sock bindAddr
-    let mcastAddr = tupleToHostAddress (224, 0, 0, 251)
-        localAddr = tupleToHostAddress (0, 0, 0, 0)
-    joinMulticast sock mcastAddr localAddr
-    enableMulticastLoop sock
-    pure sock
+-- | Open a UDP socket and join the mDNS multicast group on the network's
+-- own address.
+openMulticastSocket :: NetInfo -> IO NS.Socket
+openMulticastSocket net =
+    bracketOnError (NS.socket NS.AF_INET NS.Datagram NS.defaultProtocol) NS.close $ \sock -> do
+        NS.setSocketOption sock NS.ReuseAddr 1
+        NS.setSocketOption sock NS.ReusePort 1
+        NS.bind sock (NS.SockAddrInet (fromIntegral mdnsPort_) 0)
+        let mcastAddr = tupleToHostAddress (224, 0, 0, 251)
+            localAddr = numberToHost (niAddress net)
+        joinMulticast sock mcastAddr localAddr
+        setIPOption sock ipMulticastIf localAddr
+#if defined(linux_HOST_OS)
+        -- Only groups this socket joined, not every join on the host.
+        setIPOption sock ipMulticastAll 0
+#endif
+        setIPOption sock ipMulticastLoop 1
+        pure sock
 
 joinMulticast :: NS.Socket -> NS.HostAddress -> NS.HostAddress -> IO ()
 joinMulticast sock mcastAddr localAddr =
@@ -224,14 +250,16 @@ joinMulticast sock mcastAddr localAddr =
         pokeByteOff ptr 0 (mcastAddr :: Word32)
         pokeByteOff ptr 4 (localAddr :: Word32)
         NS.withFdSocket sock $ \fd ->
-            void (c_setsockopt fd ipprotoIP ipAddMembership (castPtr ptr) 8)
+            throwErrnoIfMinus1_ "join multicast group"
+                (c_setsockopt fd ipprotoIP ipAddMembership (castPtr ptr) 8)
 
-enableMulticastLoop :: NS.Socket -> IO ()
-enableMulticastLoop sock =
+setIPOption :: NS.Socket -> CInt -> Word32 -> IO ()
+setIPOption sock option value =
     allocaBytes 4 $ \ptr -> do
-        pokeByteOff ptr 0 (1 :: Word32)
+        pokeByteOff ptr 0 value
         NS.withFdSocket sock $ \fd ->
-            void (c_setsockopt fd ipprotoIP ipMulticastLoop (castPtr ptr) 4)
+            throwErrnoIfMinus1_ "setsockopt"
+                (c_setsockopt fd ipprotoIP option (castPtr ptr) 4)
 
 -- | Periodically announce our service on the multicast group.
 announceLoop :: NS.Socket -> Int -> ByteString -> IO ()
@@ -247,16 +275,21 @@ multicastDest =
     pure (NS.SockAddrInet (fromIntegral mdnsPort_) (tupleToHostAddress (224, 0, 0, 251)))
 
 -- | Listen for mDNS announcements and update the bounded peer list.
-listenLoop :: NS.Socket -> MVar [MDNSPeer] -> Int -> ByteString -> IO ()
-listenLoop sock peersRef ourPort ourId = forever $ do
+listenLoop :: NetInfo -> NS.Socket -> MVar [MDNSPeer] -> Int -> ByteString -> IO ()
+listenLoop net sock peersRef ourPort ourId = forever $ do
     (payload, srcAddr) <- NSB.recvFrom sock mdnsMaxPacket
     now <- floor <$> getPOSIXTime
-    case parseAnnouncement payload srcAddr now of
+    case parseAnnouncement payload srcAddr now >>= fromSubnet net srcAddr of
         Nothing -> pure ()
         Just peer ->
             if isSelfAnnouncement ourPort ourId peer
                 then pure ()
                 else updatePeerList peersRef peer now
+
+-- | Kept only from a source in the network's subnet.
+fromSubnet :: NetInfo -> NS.SockAddr -> a -> Maybe a
+fromSubnet net (NS.SockAddrInet _ h) x | inSubnet net (hostToNumber h) = Just x
+fromSubnet _ _ _ = Nothing
 
 ------------------------------------------------------------------------
 -- DNS wire encoding

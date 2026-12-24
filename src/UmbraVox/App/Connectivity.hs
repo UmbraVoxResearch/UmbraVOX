@@ -13,11 +13,12 @@ module UmbraVox.App.Connectivity
 
 import Control.Monad (filterM)
 import Data.IORef (readIORef)
-import Data.List (isPrefixOf)
+import Data.List (isPrefixOf, stripPrefix)
 import GHC.Conc (ThreadStatus(..), threadStatus)
 
 import UmbraVox.App.Config (AppConfig(..))
 import UmbraVox.App.Nearby (nearbyPeers)
+import UmbraVox.Network.LocalNet (LanState(..))
 import UmbraVox.App.Types (SessionInfo(..))
 import UmbraVox.BuildProfile (buildSupportsDiscovery)
 import UmbraVox.Network.DHT (DHTState(..))
@@ -75,7 +76,10 @@ internetState cfg = do
 localState :: AppConfig -> IO NetState
 localState cfg = do
     wanted <- readIORef (cfgWantLAN cfg)
-    whenWanted cfg wanted $ do
+    view <- readIORef (lanView (cfgLan cfg))
+    whenWanted cfg wanted $ either (pure . NetUnavailable . lanReason) (const running) view
+  where
+    running = do
         thread <- readIORef (cfgMDNSThread cfg)
         status <- traverse threadStatus thread
         case status of
@@ -85,6 +89,10 @@ localState cfg = do
                     then NetJoining "announcing; no one heard yet"
                     else NetJoined (show found ++ " found")
             _ -> pure (NetUnavailable "could not start")
+
+-- | The gate's reason without its heading.
+lanReason :: String -> String
+lanReason why = dropWhile (\c -> c == ':' || c == ' ') (maybe why id (stripPrefix "Find Nearby is off" why))
 
 -- | How the selected conversation is connected.
 routeText :: Maybe SessionInfo -> String

@@ -35,6 +35,7 @@ import qualified Data.Map.Strict as Map
 import Data.Time.Clock.POSIX (getPOSIXTime)
 
 import UmbraVox.App.Config (AppConfig(..), PendingRequest(..))
+import UmbraVox.App.LanConsent (lanSource)
 import UmbraVox.App.Defaults (maxPendingRequests, mdnsPeerEvictionSeconds)
 import UmbraVox.App.Options (Options(..), currentOptions)
 import UmbraVox.App.RequestClose (closeRequestsWhere)
@@ -140,9 +141,10 @@ nearbyGate :: AppConfig -> String -> IO (Maybe NearbyGate)
 nearbyGate cfg source = do
     open <- nearbyOpen cfg
     loop <- loopbackToo
+    inside <- lanSource cfg loop source
     ident <- readIORef (ksNearbyId (cfgKnock cfg))
     pure $ case ident of
-        Just i | open, localNetworkSource loop source -> Just NearbyGate
+        Just i | open, localNetworkSource loop source, inside -> Just NearbyGate
             { ngIdent = i, ngAdmit = admit cfg (addressKey source)
             , ngReplay = ksNearbyReplay (cfgKnock cfg), ngGave = pure () }
         _ -> Nothing

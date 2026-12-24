@@ -39,6 +39,7 @@ import UmbraVox.TUI.Layout (calcLayout)
 import UmbraVox.Chat.OutboundQueue (newQueue, maxQueueDepth, maxMessageAge)
 import UmbraVox.Chat.Session (initChatSession)
 import UmbraVox.Crypto.Random (randomBytes)
+import Test.Lan (homeLan)
 
 -- | Create a minimal AppState suitable for testing.
 mkTestState :: IO AppState
@@ -92,6 +93,7 @@ calcTestLayout = calcLayout 40 120
 mkTestConfig :: IO AppConfig
 mkTestConfig = do
     cfg <- newDefaultAppConfig
+    _ <- homeLan cfg   -- never the machine's own network
     writeIORef (cfgDisplayName cfg) "testuser"
     writeIORef (cfgDebugLogPath cfg) "build/test-runtime.log"
     -- Tests use ephemeral mode by default (in-memory storage, no disk

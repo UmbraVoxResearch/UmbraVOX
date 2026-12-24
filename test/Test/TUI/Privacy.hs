@@ -10,6 +10,7 @@ import Data.IORef (writeIORef)
 import Data.List (isInfixOf)
 import Data.Maybe (isNothing)
 
+import Test.Lan (lanOnHere)
 import Test.TUI.Contacts hiding (runTests)
 import Test.Util (assertEq)
 import UmbraVox.App.Connectivity
@@ -47,7 +48,7 @@ testStates = do
     relay <- internetState cfg
     d <- assertEq "relay-only is the reason" (NetUnavailable "relay-only is on") relay
     writeIORef (cfgRelayOnly cfg) False
-    writeIORef (cfgMDNSEnabled cfg) True
+    lanOnHere cfg
     restartMDNS (pSt me)
     running <- localState cfg
     stopMDNSManager (pSt me)

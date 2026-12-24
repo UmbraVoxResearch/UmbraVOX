@@ -378,8 +378,8 @@ runUi flags = do
                     ++ " unavailable; using " ++ show activeListenPort
                 Nothing -> pure ()
             void (startListenerIfNeeded st identity activeListenPort "startup")
-    mdnsOn <- readIORef (cfgMDNSEnabled cfg)
-    when (buildSupportsDiscovery && mdnsOn) (restartMDNS st)
+    wantLAN <- readIORef (cfgWantLAN cfg)
+    when (buildSupportsDiscovery && wantLAN) (restartMDNS st)
     -- MVP-NET-DHT / MVP-NET-03: opt-in participation starts with the app
     -- when the user enabled it (the dht option).  A DHT start failure is
     -- reported and the preference cleared; it never blocks the session.

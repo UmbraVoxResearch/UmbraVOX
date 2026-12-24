@@ -334,9 +334,7 @@ resumeNetworking st ik source = do
     wantDHT <- readIORef (cfgWantDHT cfg)
     wantLAN <- readIORef (cfgWantLAN cfg)
     let allowed = not relayOnly && buildSupportsDiscovery
-    when (wantLAN && allowed) $ do
-        writeIORef (cfgMDNSEnabled cfg) True
-        restartMDNS st
+    when (wantLAN && allowed) (restartMDNS st)
     dht <- if wantDHT && allowed then startDHTParticipation st else pure (Right ())
     startPresenceSync st
     _ <- syncListener st source

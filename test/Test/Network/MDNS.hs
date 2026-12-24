@@ -15,6 +15,7 @@ import Data.Bits ((.&.))
 import qualified Network.Socket as NS
 import Data.Word (Word8)
 import Test.Util (assertEq)
+import UmbraVox.Network.LocalNet
 import UmbraVox.Network.MDNS
 
 runTests :: IO Bool
@@ -41,6 +42,7 @@ runTests = do
         , testSafeReadPort
         , testAddrToIP
         , testDeriveEphemeralId
+        , testNetworks
         ]
     pure (and results)
 
@@ -399,3 +401,46 @@ testDeriveEphemeralId = do
     b <- assertEq "ephemeral id deterministic" e1 e3
     c <- assertEq "ephemeral id varies with nonce" True (e1 /= e2)
     pure (a && b && c)
+
+-- | L22-17: the network read from the kernel's files.
+testNetworks :: IO Bool
+testNetworks = do
+    let head' = "Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT\n"
+        def i via metric = i ++ " 00000000 " ++ via ++ " 0003 0 0 " ++ metric ++ " 00000000 0 0 0\n"
+        link i dest mask = i ++ " " ++ dest ++ " 00000000 0001 0 0 100 " ++ mask ++ " 0 0 0\n"
+        lan i = link i "0001A8C0" "00FFFFFF"   -- 192.168.1.0/24
+        gw = "0101A8C0"                        -- 192.168.1.1
+        arpLine i hw flags = "192.168.1.1 0x1 " ++ flags ++ " " ++ hw ++ " * " ++ i ++ "\n"
+        arpHead = "IP address HW type Flags HW address Mask Device\n"
+        arp = arpHead ++ arpLine "eth0" "AA:bb:cc:00:00:01" "0x2"
+        mine = Just 0xC0A80132
+        at own routes arp' flags = detectNetwork NetReader
+            { nrAddress = pure own, nrRoutes = pure routes, nrArp = pure arp'
+            , nrFlags = \_ -> pure flags, nrProvoke = \_ _ -> pure () }
+        found i gate = LocalNet (NetInfo i 0xC0A80132 24 gate)
+        mac = Just "aa:bb:cc:00:00:01"
+        table = head' ++ def "eth0" gw "100" ++ lan "eth0"
+    a <- at mine table arp "0x1003"
+    noGw <- at mine (head' ++ lan "eth0") arp "0x1003"
+    twoCards <- at mine (head' ++ def "wlan0" "0100000A" "50" ++ def "eth0" gw "100"
+        ++ link "wlan0" "0000000A" "000000FF" ++ lan "eth0") arp "0x1003"
+    vpn <- at mine (head' ++ "tun0 00000000 0100080A 0003 0 0 0 00000080 0 0 0\n"
+        ++ "tun0 00000080 0100080A 0003 0 0 0 00000080 0 0 0\n" ++ lan "eth0" ++ def "eth0" gw "100")
+        arp "0x1003"
+    noEntry <- at mine table arpHead "0x1003"
+    incomplete <- at mine table (arpHead ++ arpLine "eth0" "00:00:00:00:00:00" "0x0") "0x1003"
+    otherCard <- at mine table (arpHead ++ arpLine "wlan0" "aa:bb:cc:00:00:01" "0x2") "0x1003"
+    junk <- at mine "garbage\n\1\2 zz\neth0 x y z\n" "junk" "junk"
+    nowhere <- at Nothing table arp "0x1003"
+    tunnel <- at (Just 0x0A080002) (head' ++ def "tun0" "00000000" "0"
+        ++ "tun0 00000000 0100080A 0003 0 0 0 00000000 0 0 0\n") arp "0x1091"
+    b <- assertEq "gateway found" (found "eth0" mac) a
+    c <- assertEq "no gateway, no entry, incomplete, another card's entry: none"
+        (replicate 4 (found "eth0" Nothing)) [noGw, noEntry, incomplete, otherCard]
+    d <- assertEq "two cards and a VPN's two halves: the address's own link" (found "eth0" mac, found "eth0" mac)
+        (twoCards, vpn)
+    e <- assertEq "garbage, no address, point-to-point" (NoNetwork, NoNetwork, PointToPoint "tun0")
+        (junk, nowhere, tunnel)
+    f <- assertEq "subnet" (True, False) (inSubnet (NetInfo "e" 0xC0A80132 24 Nothing) 0xC0A801FE
+                                        , inSubnet (NetInfo "e" 0xC0A80132 24 Nothing) 0xC0A802FE)
+    pure (b && c && d && e && f)

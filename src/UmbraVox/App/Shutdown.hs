@@ -69,6 +69,7 @@ import qualified Data.Set as Set
 import Data.Time.Clock.POSIX (getPOSIXTime)
 
 import UmbraVox.Network.LookupCache (clearLookupCache)
+import UmbraVox.Network.LocalNet (LanState(..))
 import UmbraVox.App.Config (AppConfig(..), BootstrapRun(..), SessionId)
 import UmbraVox.App.Delivery (endDelivery)
 import UmbraVox.App.RuntimeLog (logEvent)
@@ -293,6 +294,7 @@ stopMDNSRuntime cfg = do
     -- relay-only, offline, the lock and Quit (L22-05).
     writeIORef (ksNearbyUntil (cfgKnock cfg)) 0
     writeIORef (cfgMDNSPeers cfg) []
+    writeIORef (lanView (cfgLan cfg)) (Right Nothing)
 
 -- | Stop the rendezvous-only presence timer.  Idempotent.
 stopPresenceRuntime :: AppConfig -> IO ()

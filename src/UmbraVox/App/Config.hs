@@ -36,6 +36,7 @@ import UmbraVox.Protocol.Group (GroupId, GroupState)
 import UmbraVox.Network.ProviderCatalog
     ( CachedTransportProvider, ProviderManifest, TransportProvider )
 import UmbraVox.Network.Discovery (DiscoveryManager, DiscoverySource)
+import UmbraVox.Network.LocalNet (LanState)
 import UmbraVox.Network.MDNS (MDNSPeer)
 import UmbraVox.Network.PeerManager (PeerManager)
 import UmbraVox.Plugin.Types (PluginRegistry)
@@ -155,6 +156,8 @@ data AppConfig = AppConfig
     , cfgListenerThread :: IORef (Maybe ThreadId)
     , cfgMDNSThread  :: IORef (Maybe ThreadId)
     , cfgMDNSPeers   :: IORef [MDNSPeer]
+    , cfgLan         :: LanState
+      -- ^ the local network and the run's Find Nearby consent (L22-17)
     -- Retention settings
     , cfgRetentionDays    :: IORef Int              -- days to keep messages (0 = forever)
     , cfgAutoSaveMessages :: IORef Bool             -- auto-save messages to DB

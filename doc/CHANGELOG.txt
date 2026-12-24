@@ -1,3 +1,12 @@
+Find Nearby asks once per network (2026-12-24; UNRELEASED)
+- Security: Find Nearby had one switch for all networks, so after a start or
+  unlock it announced the app on any network, a VPN too. You now turn it on once
+  on each network; elsewhere it stays off and says why. After updating, turn it
+  on once again.
+- It uses one interface only, never a VPN (point-to-point) link, hears only
+  devices of that network, takes a new random ID on each network, and shows the
+  interface and address in use.
+
 Internet discovery finds its way back (2026-12-24; UNRELEASED)
 - Fixed: if no starting node answered when the app started (no network yet, or
   the nodes were down), or after an outage of over an hour, Internet discovery

@@ -14,25 +14,23 @@ module UmbraVox.TUI.RuntimeSettings
     , clearSelectedHistoryConfirmed
     ) where
 
-import Control.Concurrent (threadDelay, forkIO)
-import Control.Exception (SomeException, bracket, catch)
-import Control.Monad (forM_, forever)
-import Data.ByteString (ByteString)
+import Control.Exception (SomeException, catch)
+import Control.Monad (forM_)
 import Data.IORef (IORef, atomicWriteIORef, readIORef, writeIORef, modifyIORef')
 import UmbraVox.App.DisplayName (checkDisplayName, keepDisplayName)
-import UmbraVox.App.Defaults (mdnsPollIntervalUs)
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.App.Shutdown (stopMDNSRuntime)
-import UmbraVox.App.Switches (lanKey, storeSwitch, withSaveNote)
+import UmbraVox.App.LanConsent (allowLan, lanShown, revokeLan)
+import UmbraVox.App.Switches (withSaveNote)
 import UmbraVox.BuildProfile
     ( BuildPluginId(..), pluginEnabled, pluginUnavailableStatus
     )
 import UmbraVox.App.Startup (restorePersistentState, setPersistencePreference)
 import UmbraVox.App.Nearby (endNearbyRequests)
-import UmbraVox.Network.MDNS (startMDNS, stopMDNS, getDiscoveredPeers, newNearbyIdent)
-import UmbraVox.Protocol.Knock (KnockState(..))
 import UmbraVox.Storage.Anthony (clearConversation, closeDB, pruneMessages)
 import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
+import UmbraVox.Network.LocalNet (LanState(..))
+import UmbraVox.TUI.RuntimeNetwork (restartMDNS)
 import UmbraVox.TUI.Types
 import UmbraVox.TUI.Draft (syncComposer)
 
@@ -42,62 +40,52 @@ emitStatus st msg = applyRuntimeEvents st [EventSetStatus msg]
 toggleMDNSSetting :: AppState -> IO ()
 toggleMDNSSetting st = do
     relayOnly <- readIORef (cfgRelayOnly (asConfig st))
-    on <- readIORef (cfgMDNSEnabled (asConfig st))
+    here <- lanShown (asConfig st)
     if not (pluginEnabled PluginDiscovery)
         then emitStatus st (pluginUnavailableStatus PluginDiscovery)
-        else if relayOnly && not on
+        else if relayOnly && not here
         then emitStatus st "Relay-only: Find Nearby stays off (relays only)"
-        else do
-            -- The LAN switch (owner decision 2026-12-17): one record, kept
-            -- in the identity store; 'cfgMDNSEnabled' is whether it runs.
-            modifyIORef' (cfgMDNSEnabled (asConfig st)) not
-            enabled <- readIORef (cfgMDNSEnabled (asConfig st))
-            ended <- if enabled then pure False else endNearbyRequests (asConfig st)
-            writeIORef (cfgWantLAN (asConfig st)) enabled
-            kept <- storeSwitch (asConfig st) lanKey enabled
-            if enabled
-                then restartMDNS st
-                else stopMDNSManager st
-            logEvent (asConfig st) "settings.mdns" [("enabled", show enabled)]
-            emitStatus st $ withSaveNote kept $
-                (if enabled then "Find Nearby ON: address visible to your network, with port and a random ID"
-                 else "Find Nearby OFF")
-                ++ (if ended then "; nearby requests ended" else "")
+        else if here
+        then turnLanOff st
+        else turnLanOn st
 
-restartMDNS :: AppState -> IO ()
-restartMDNS st = do
-    relayOnly <- readIORef (cfgRelayOnly (asConfig st))
-    if not (pluginEnabled PluginDiscovery) || relayOnly
-        then pure ()
-        else do
-            stopMDNSManager st
-            port <- readIORef (cfgListenPort (asConfig st))
-            mIk <- readIORef (cfgIdentity (asConfig st))
-            case mIk of
-                Nothing -> pure ()
-                Just _ -> do
-                    -- A new random ID at each start (D22-39).
-                    ident <- newNearbyIdent
-                    writeIORef (ksNearbyId (cfgKnock (asConfig st))) (Just ident)
-                    managerTid <- forkIO (mdnsManagerWorker st port ident)
-                    writeIORef (cfgMDNSThread (asConfig st)) (Just managerTid)
+-- | Off on this network (L22-17): it is forgotten.
+turnLanOff :: AppState -> IO ()
+turnLanOff st = do
+    let cfg = asConfig st
+    -- Read before the watcher goes (it clears the view); stopped before the
+    -- network is forgotten, so that it cannot remember it again.
+    running <- either (const Nothing) id <$> readIORef (lanView (cfgLan cfg))
+    ended <- endNearbyRequests cfg
+    writeIORef (cfgMDNSEnabled cfg) False
+    stopMDNSManager st
+    kept <- revokeLan cfg running
+    -- Another network may still be remembered: keep watching for it.
+    restartMDNS st
+    logEvent cfg "settings.mdns" [("enabled", "False")]
+    emitStatus st $ withSaveNote kept $
+        "Find Nearby OFF" ++ (if ended then "; nearby requests ended" else "")
+
+-- | On for this network: it is remembered, when it can be recognised.
+turnLanOn :: AppState -> IO ()
+turnLanOn st = do
+    let cfg = asConfig st
+    allowed <- allowLan cfg
+    case allowed of
+        Left why -> emitStatus st why
+        Right kept -> do
+            restartMDNS st
+            on <- readIORef (cfgMDNSEnabled cfg)
+            logEvent cfg "settings.mdns" [("enabled", show on)]
+            offline <- readIORef (cfgOffline cfg)
+            emitStatus st $ withSaveNote kept $
+                if offline then "Find Nearby ON for this network: starts when you go online"
+                else "Find Nearby ON: address visible to your network, with port and a random ID"
 
 -- | The mDNS manager stops through 'stopMDNSRuntime' (App.Shutdown,
 -- shared with the lock and Quit since WF-09).
 stopMDNSManager :: AppState -> IO ()
 stopMDNSManager = stopMDNSRuntime . asConfig
-
-mdnsManagerWorker :: AppState -> Int -> ByteString -> IO ()
-mdnsManagerWorker st port ident =
-    -- Security review 2026-12-17, L1: 'bracket' masks the start, so a kill
-    -- (LAN turned off, a stop change) that arrives while mDNS starts still
-    -- stops the announcing thread; with 'finally' after the start, a kill
-    -- in between left it announcing.
-    bracket (startMDNS port ident) (stopMDNS . snd) $ \(peersRef, _) ->
-        forever $ do
-            peers <- getDiscoveredPeers peersRef
-            writeIORef (cfgMDNSPeers (asConfig st)) peers
-            threadDelay mdnsPollIntervalUs
 
 togglePersistentStorage :: AppState -> IO ()
 togglePersistentStorage st = do

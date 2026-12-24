@@ -78,6 +78,8 @@ import qualified Data.Set as Set
 import qualified UmbraVox.Version
 import UmbraVox.TUI.Types
 import Data.Maybe (listToMaybe)
+import UmbraVox.App.LanConsent (lanShown)
+import UmbraVox.Network.LocalNet (LanState(..), NetInfo(..), showIPv4)
 import UmbraVox.App.Connectivity (internetState, localState, netStateText, routeText)
 import UmbraVox.TUI.Draft (syncComposer)
 import UmbraVox.App.Nearby (nearbyRemaining, timeLeft)
@@ -1228,7 +1230,8 @@ privacyOverlayLines st = do
     relayOnly <- readIORef (cfgRelayOnly cfg)
     stop <- currentReachMode cfg
     dhtOn <- readIORef (cfgWantDHT cfg)
-    lanOn <- readIORef (cfgWantLAN cfg)
+    lanOn <- lanShown cfg
+    lanView_ <- readIORef (lanView (cfgLan cfg))
     internet <- internetState cfg
     local <- localState cfg
     sessions <- Map.elems <$> readIORef (cfgSessions cfg)
@@ -1259,7 +1262,7 @@ privacyOverlayLines st = do
         ++ held
         ++ [ " [a] Findable  " ++ findable ]
         ++ [ " [l] Find Nearby: " ++ onOff lanOn ++ "  " ++ netStateText local
-           , "     Your network sees your address, port and a random ID."
+           , lanWhereLine lanView_
            , " Selected conversation: " ++ route
            , " [p] Path      " ++ privacyPathText stop path
            , " [r] Requests: " ++ show requests ++ " pending (accept, decline or block)"
@@ -1279,6 +1282,12 @@ privacyOverlayLines st = do
            , "               entered again (sessions and live messages are gone; Ctrl+L)"
            , ""
            , "[ Close ]" ]
+
+-- | Where Find Nearby runs, or what it shows when it does.
+lanWhereLine :: Either String (Maybe NetInfo) -> String
+lanWhereLine (Right (Just n)) = "     On " ++ take 15 (niInterface n) ++ " " ++ showIPv4 (niAddress n)
+    ++ ": it sees your address, port and a random ID."
+lanWhereLine _ = "     Your network sees your address, port and a random ID."
 
 onOffLabel :: Bool -> String
 onOffLabel b = if b then "ON " else "OFF"

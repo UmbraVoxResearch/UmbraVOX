@@ -10,6 +10,7 @@ module UmbraVox.TUI.RuntimeNetwork
     , startListenerIfNeeded
     , inboundPathOpen
     , syncListener
+    , restartMDNS
     , tuiCallbacks
     , restartListener
     , connectGroupPeers
@@ -133,7 +134,7 @@ import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
 import UmbraVox.TUI.RuntimeRelay
     ( joinCardViaRelays, joinViaRelaysNoting, publishThroughRelays, relayHints, tuiCallbacks
     , tuiCallbacksSince )
-import UmbraVox.TUI.RuntimeSettings (restartMDNS)
+import UmbraVox.TUI.RuntimeLan (restartLan)
 import UmbraVox.TUI.Types
 
 emitStatus :: AppState -> String -> IO ()
@@ -215,6 +216,11 @@ listenerWork :: AppState -> IdentityKey -> IO (ListenerCallbacks, IdentityKey)
 listenerWork st handed = do
     (g, ik) <- epochIdentity (asConfig st) handed
     pure (tuiCallbacksSince g st, ik)
+
+-- | Find Nearby, as far as this network has consent ('restartLan'); its
+-- changes open and close the listener.
+restartMDNS :: AppState -> IO ()
+restartMDNS = restartLan syncListener
 
 -- | Whether anything tells anyone where to reach us directly: an
 -- advertised endpoint (cards and presence carry it) or LAN

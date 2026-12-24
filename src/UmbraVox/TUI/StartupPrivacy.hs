@@ -20,8 +20,10 @@ module UmbraVox.TUI.StartupPrivacy
 import Control.Monad (when)
 import Data.IORef (readIORef, writeIORef)
 import Data.List (intercalate)
-import Data.Maybe (fromMaybe)
+import Data.Maybe (catMaybes, fromMaybe)
 import UmbraVox.App.Options (Options(..), currentOptions)
+import UmbraVox.App.LanConsent (lanDecision, lanNetworksNotice)
+import UmbraVox.Network.LocalNet (LanState(..))
 import UmbraVox.App.Switches (loadSwitches, parseRequestPolicyName)
 
 import UmbraVox.App.MVPGate (validateMVPConfig)
@@ -57,7 +59,10 @@ startupEnvFromProcess = do
 applyStartupPrivacy :: AppState -> StartupEnv -> IO (Either String (Maybe String))
 applyStartupPrivacy st env = do
     let cfg = asConfig st
-    (loaded, notice) <- loadSwitches cfg
+    (loaded, switchNotice) <- loadSwitches cfg
+    lanNotice <- lanNetworksNotice cfg
+    let said = catMaybes [switchNotice, lanNotice]
+        notice = if null said then Nothing else Just (intercalate "; " said)
     logEvent cfg "settings.loaded" loaded
     -- A malformed relays entry stops the start, as in Settings
     -- (all or nothing): a relay silently dropped would leave the user
@@ -114,7 +119,9 @@ applyStartupDiscovery st env notice = do
     wantLAN <- readIORef (cfgWantLAN cfg)
     let allowed = not relayOnly && buildSupportsDiscovery
     writeIORef (cfgDHTEnabled cfg) (wantDHT && allowed)
-    writeIORef (cfgMDNSEnabled cfg) (wantLAN && allowed)
+    here <- if wantLAN && allowed then lanDecision cfg else pure (Left "")
+    writeIORef (cfgMDNSEnabled cfg) (either (const False) (const True) here)
+    when (wantLAN && allowed) (writeIORef (lanView (cfgLan cfg)) (Just <$> here))
     gate <- validateMVPConfig cfg
     pure $ case gate of
         Left violations -> Left ("configuration violates the strict MVP profile: "

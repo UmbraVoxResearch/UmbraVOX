@@ -214,6 +214,7 @@ library
       UmbraVox.Network.LiveRelay.Places
       UmbraVox.Network.LiveRelay.Protocol
       UmbraVox.Network.LiveRelay.Server
+      UmbraVox.Network.LocalNet
       UmbraVox.Network.MDNS
       UmbraVox.Network.Presence
       UmbraVox.Network.PresenceHint
@@ -289,6 +290,7 @@ library
       UmbraVox.Protocol.Handshake
       UmbraVox.Protocol.Knock
       UmbraVox.App.KnockKeys
+      UmbraVox.App.LanConsent
       UmbraVox.App.Nearby
       UmbraVox.App.Connectivity
       UmbraVox.App.RequestClose
@@ -341,6 +343,7 @@ library
       UmbraVox.App.SharedFile
       UmbraVox.Runtime.BootstrapSign
       UmbraVox.Runtime.RelayNode
+      UmbraVox.TUI.RuntimeLan
       UmbraVox.TUI.RuntimeSettings
       UmbraVox.TUI.RuntimeLock
       UmbraVox.TUI.StartupPrivacy
@@ -793,6 +796,7 @@ test-suite umbravox-test
     Test.Network.RelayRuntime
     Test.Network.RelayAnnounce
     Test.Network.ReachMode
+    Test.Lan
     Test.Network.MDNS
     Test.Network.Protocol
     Test.CryptoIntegrity
