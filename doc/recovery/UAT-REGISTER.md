@@ -50,7 +50,7 @@ Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict _____
 |---|---|---|---|---|---|
 | 1+ | LAN and Internet are toggled separately and each consent is remembered | D02-B, MVP-S02, L22-07 | `journeys` J2, J3 (`opt-in is remembered`, `opt-out is remembered`); `privacy-switches` | I,S | COVERED |
 | 2+ | Changing one does not disable unrelated consent | L22-07 (request setting no longer switches discovery off) | `privacy-switches`, `reach-mode` "a request change leaves LAN and DHT as they are" | S | COVERED |
-| 3+ | Advanced controls | D22-40, D22-06, L22-08 | `lan`: Find Nearby, nearby requests and findable are separate settings, each with its effect; `uat`: relay-only; `nearby`, `privacy-dialog`, `self-announce` | I,S | COVERED |
+| 3+ | Advanced controls | D22-40, D22-06, L22-08 | `lan`: Find Nearby, nearby requests and findable are separate settings, each with its effect; `uat-relay`: relay-only refuses findable; `nearby`, `privacy-dialog`, `self-announce` | I,S | COVERED |
 | 4- | First-run packet capture shows nothing | - | `journeys` J1 with per-port counters; control J2 | I | COVERED |
 | 5- | Lock stops concurrent network workers | - | `uat`: `the locked a1 sends no mDNS` (control before and after), `starts no connection` (no own control: the SYN rule is shown to count by `uat-save`; no DHT or relay worker runs in this scenario); `lock-workflow` | I,S | COVERED |
 | 6- | Unknown configuration or environment value does not enable networking | S2 (no environment variables) | `options` (refuses unknown keys, bad values; no UMBRAVOX_ variable read); `at-10` headless refusals | S,I | COVERED |
@@ -224,7 +224,7 @@ Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict _____
 | 1+ | Relay-only reaches the contact through the relay | MVP-S07, MVP-S08 | `nat` (penumbra step), `uat-relay`: `a1 is connected through the relay`; capture: `the capture holds the relayed session on all four legs` | I | COVERED |
 | 2- | No direct SYN, multicast or DNS in relay-only | - | `uat-relay`: `relay-only a1 dials no contact directly`, `sends no mDNS`, `asks no name` (each with a control) | I | COVERED |
 | 3- | No listener in relay-only | - | `uat-relay`: `relay-only a1 has no listener` (control before) | I | COVERED |
-| 4- | No DHT exposure in relay-only | D22-06 | `uat`: `relay-only a1 dials no DHT node, also when asked for Internet discovery` (control: it dials one in direct mode); `reach-mode` | I,S | COVERED |
+| 4- | No DHT exposure in relay-only | D22-06 | `uat-relay`: `relay-only a1 dials no DHT node, also when asked for Internet discovery` (control: it dials one in direct mode); `reach-mode` | I,S | COVERED |
 | 5- | Misconfigured endpoint, no silent fallback, no implicit enable from import | - | `reach-mode`, `relay-runtime`; import: `uat` Save only | S,I | COVERED |
 
 Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict ______ ; reviewer ______
