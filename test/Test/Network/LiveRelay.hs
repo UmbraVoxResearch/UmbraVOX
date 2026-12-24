@@ -4,6 +4,8 @@
 -- including the pinned chat handshake through a circuit and every limit.
 module Test.Network.LiveRelay (runTests) where
 
+import Data.IORef (modifyIORef', newIORef, readIORef)
+import qualified Network.Socket.ByteString as NSB
 import Control.Concurrent (forkIO, threadDelay)
 import Control.Concurrent.MVar (MVar, newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (SomeException, finally, try)
@@ -48,6 +50,8 @@ runTests = do
         , testCircuit
         , testLargestMessage
         , testRefusals
+        , testReplayedReserve
+        , testCircuitsStayApart
         , testPolicy
         , testNewestWins
         , testKeyQuota
@@ -269,6 +273,69 @@ testRefusals = withRelay 19432 RelayPublic defaultRelayLimits $ \_ entry -> do
     d <- assertEq "wrong relay key: handshake fails" (Just RelayHandshakeFailed) (leftOf wrongKey)
     either (const (pure ())) anyClose first
     pure (a && b && c && d)
+
+-- | UAT-20: the bytes of a reservation, recorded on the way and sent to the
+-- relay again, reserve nothing.
+testReplayedReserve :: IO Bool
+testReplayedReserve = withRelay 19541 RelayPublic defaultRelayLimits $ \rs entry -> do
+    listener <- listenOn 19542
+    recorded <- newIORef BS.empty
+    _ <- forkIO $ do
+        down <- accept listener
+        up <- connectWithTimeoutUs stepUs "127.0.0.1" 19541
+        let pipe from to keep = do
+                chunk <- NSB.recv (tSocket from) 4096
+                unless (BS.null chunk) $ do
+                    _ <- keep chunk
+                    NSB.sendAll (tSocket to) chunk
+                    pipe from to keep
+        _ <- forkIO (void (try (pipe up down (\_ -> pure ())) :: IO (Either SomeException ())))
+        void (try (pipe down up (\c -> modifyIORef' recorded (<> c))) :: IO (Either SomeException ()))
+    keys <- freshKeys
+    eRv <- relayReserve entry { rePort = 19542 } keys rid1
+    case eRv of
+        Left e -> failWith ("reserve: " ++ show e)
+        Right rv -> do
+            (parked, _) <- relayCounts rs
+            incoming <- newEmptyMVar
+            _ <- forkIO (awaitCircuit rv >>= putMVar incoming)
+            joined <- relayJoin entry rid1
+            either (const (pure ())) anyClose joined
+            bytes <- readIORef recorded
+            again <- connectWithTimeoutUs stepUs "127.0.0.1" 19541
+            NSB.sendAll (tSocket again) bytes
+            threadDelay 1000000
+            (replayed, _) <- relayCounts rs
+            late <- relayJoin entry rid1
+            closeListener listener
+            void (try (anyClose (AnyTransport again)) :: IO (Either SomeException ()))
+            assertEq "the original reserves; its replay reserves nothing"
+                (1, False, 0, True)
+                (parked, BS.null bytes, replayed, isRefusal RefuseUnavailable late)
+
+-- | UAT-20: two circuits at once carry only their own bytes.
+testCircuitsStayApart :: IO Bool
+testCircuitsStayApart = withRelay 19543 RelayPublic defaultRelayLimits $ \_ entry -> do
+    let open rid = do
+            keys <- freshKeys
+            rv <- relayReserve entry keys rid >>= either (ioError . userError . show) pure
+            incoming <- newEmptyMVar
+            _ <- forkIO (awaitCircuit rv >>= putMVar incoming)
+            joiner <- relayJoin entry rid >>= either (ioError . userError . show) pure
+            parked <- timeout stepUs (takeMVar incoming)
+            case parked of
+                Just (Just p) -> pure (joiner, p)
+                _ -> ioError (userError "no incoming circuit")
+    (j1, p1) <- open rid1
+    (j2, p2) <- open rid2
+    anySend j1 "first"
+    anySend j2 "other"
+    anySend p2 "reply2"
+    anySend p1 "reply1"
+    got <- mapM (\(t, n) -> timeout stepUs (recvAll t n)) [(p1, 5), (p2, 5), (j1, 6), (j2, 6)]
+    mapM_ anyClose [j1, j2]
+    assertEq "each side reads its own circuit"
+        [Just "first", Just "other", Just "reply1", Just "reply2"] got
 
 -- | Relaying for contacts: only allowed keys may park; joining needs no key.
 testPolicy :: IO Bool

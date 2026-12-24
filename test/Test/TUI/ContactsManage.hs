@@ -49,7 +49,7 @@ runTests :: IO Bool
 runTests = withLoopback $ do
     putStrLn "[contacts-manage] manage, verify, rename, remove, block, unblock, share"
     and <$> sequence
-        [ testMenus, testPendingLimits, testTitles, testKeyedByFingerprint, testStaleDetail
+        [ testMenus, testPendingLimits, testTitles, testKeyedByFingerprint, testSameName, testStaleDetail
         , testVerify, testVerifyStale, testRename, testRemove, testBlock, testBlockInFlight, testUnblock
         , testShare, testShareNeedsStore, testNewCard, testCardLease, testLock, testMouse, testScreensFit ]
 
@@ -138,6 +138,29 @@ testKeyedByFingerprint = withContactOf "m-keyed" ContactAccepted $ \me them -> d
     left <- map scFingerprint <$> contactsOf me
     assertEq "the contact shown is removed, whatever the list holds now" (True, False, 3)
         (all (`elem` left) others, snd them `elem` left, length left)
+
+-- | UAT-01: two identities with one display name stay two contacts, each
+-- listed and opened by its own fingerprint; removing one keeps the other.
+testSameName :: IO Bool
+testSameName = do
+    me <- mkPeer "m-samename"
+    one <- mkIdentity
+    two <- mkIdentity
+    mapM_ (\who -> addContactRow me (row who (Just "Alex") ContactAccepted)) [one, two]
+    names <- map scName <$> contactsOf me
+    runRuntimeCommand (pSt me) CmdManageContacts
+    body <- bodyOf (pSt me)
+    let listed = map (\who -> shortFingerprint (snd who) `isInfixOf` body) [one, two]
+    opened <- manage me (snd two)
+    detail <- bodyOf (pSt me)
+    _ <- press (pSt me) "Remove"
+    _ <- press (pSt me) "Remove now"
+    left <- map scFingerprint <$> contactsOf me
+    assertEq "one name, two contacts, each by its fingerprint"
+        ([Just "Alex", Just "Alex"], [True, True], True, True, False, [snd one])
+        ( names, listed, opened, take 4 (fpHex (snd two)) `isInfixOf` detail
+        , take 4 (fpHex (snd one)) `isInfixOf` detail && fpHex (snd one) `isInfixOf` filter (/= ':') detail
+        , left )
 
 testStaleDetail :: IO Bool
 testStaleDetail = do

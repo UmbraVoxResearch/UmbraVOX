@@ -46,7 +46,7 @@ runTests = withLoopback $ do
     putStrLn "[nearby] Find Nearby and requests from nearby users"
     and <$> sequence
         [ testAnnouncement, testSources, testRefusedWhenOff, testRequestAndAccept, testBlocked
-        , testRate, testOffEnds, testSettingRules, testGivenReported, testScreen
+        , testRate, testOffEnds, testSettingRules, testGivenReported, testScreen, testForeignSource
         , testRoomForContacts, testConcurrentRoom, testTwoAddresses, testRequestsOnly ]
 
 -- Peers -------------------------------------------------------------------
@@ -297,6 +297,19 @@ testGivenReported = withBob "nearby-given" 19618 $ \bob ident -> do
     TCP.close t
     told <- waitUntil (("got your identity" `isInfixOf`) <$> status (pSt bob))
     assertEq "a hang-up after our reply is reported" True told
+
+-- | UAT-14: what is heard from an address outside the local network ranges
+-- is not listed.  Control: the local one is.
+testForeignSource :: IO Bool
+testForeignSource = do
+    alice <- mkPeer "nearby-foreign"
+    lanOn alice
+    now <- floor <$> getPOSIXTime
+    writeIORef (cfgMDNSPeers (asConfig (pSt alice)))
+        [ MDNSPeer (BS.replicate 32 i) Nothing ip 7853 now
+        | (i, ip) <- [(1, "192.168.1.9"), (2, "203.0.113.9"), (3, "100.64.0.9")] ]
+    found <- map mdnsIP <$> nearbyPeers (asConfig (pSt alice))
+    assertEq "only the local source" ["192.168.1.9"] found
 
 testScreen :: IO Bool
 testScreen = do

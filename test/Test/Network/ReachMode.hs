@@ -4,6 +4,10 @@
 -- 2026-12-16/17 and MVP-S08 of 2026-12-18).
 module Test.Network.ReachMode (runTests) where
 
+import UmbraVox.Network.DHT.Types (DHTNode(..), deriveNodeId)
+import UmbraVox.Network.DHT.Service (bootstrapNodeSpec)
+import Data.IORef (atomicModifyIORef', newIORef)
+import Control.Monad (forever)
 import Control.Concurrent (forkIO, killThread, threadDelay)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (SomeException, catch, finally, try)
@@ -46,7 +50,7 @@ import UmbraVox.Protocol.Handshake (genIdentity)
 import UmbraVox.TUI.Render (sessionPathLabel)
 import UmbraVox.TUI.RuntimeCommand (runRuntimeCommand)
 import UmbraVox.TUI.RuntimeNetwork
-    ( connectToContact, connectToPeer, startDHTParticipation, startListenerIfNeeded, syncListener )
+    ( connectToContact, connectToPeer, restartDHT, startDHTParticipation, startListenerIfNeeded, syncListener )
 import UmbraVox.TUI.RuntimeReach
 import UmbraVox.TUI.RuntimeRelay (ensureRelayRuntime, paddedSlotCount, stopRelayRuntime)
 import UmbraVox.TUI.RuntimeSettings (stopMDNSManager)
@@ -73,8 +77,9 @@ runTests = do
     o <- testInFlightDialAborted True
     p <- testInFlightDialAborted False
     q <- testPenumbraDialsOurEntry
+    s <- testRelayOnlyNoDHTTraffic
     r <- testOfflineDuringRestart
-    pure (and [a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q, r])
+    pure (and [a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q, r, s])
 
 -- | Go offline while an expiry restart holds the DHT lock, with the node
 -- halted and not yet started again: the node does not stay on.
@@ -91,6 +96,40 @@ testOfflineDuringRestart = do
     takeMVar done
     on <- readIORef (cfgDHTEnabled cfg)
     assertEq "race: DHT on after Go offline" False on
+
+-- | UAT-16: with relay-only on, nothing is sent to a configured DHT node,
+-- by a direct start or by the switch.  Control: with it off the same start
+-- reaches the node.
+testRelayOnlyNoDHTTraffic :: IO Bool
+testRelayOnlyNoDHTTraffic = do
+    st <- mkTestState
+    let cfg = asConfig st
+    relay <- someRelay
+    writeIORef (cfgRelayEntries cfg) [relay]
+    peer <- genNodeIdentity
+    nid <- deriveNodeId (niPublic peer)
+    let node = DHTNode nid (niPublic peer) "127.0.0.1:19538" 0 Nothing
+    dials <- newIORef (0 :: Int)
+    listener <- TCP.listenOn 19538
+    acceptor <- forkIO . forever $ do
+        t <- TCP.accept listener
+        atomicModifyIORef' dials (\n -> (n + 1, ()))
+        TCP.close t
+    writeIORef (cfgDHTPort cfg) 19539
+    writeIORef (cfgDHTBootstrapNodes cfg) [bootstrapNodeSpec node]
+    (do
+        _ <- setRelayOnly st True
+        refused <- startDHTParticipation st
+        writeIORef (cfgWantDHT cfg) True
+        restartDHT st 0
+        threadDelay 2000000
+        private <- readIORef dials
+        _ <- setRelayOnly st False
+        started <- startDHTParticipation st
+        reached <- waitUntil 5000 ((> 0) <$> readIORef dials)
+        assertEq "relay-only: refused, nothing dialled; off: the node is reached"
+            (True, 0, Right (), True) (isLeft refused, private, started, reached))
+      `finally` (goOffline st >> killThread acceptor >> TCP.closeListener listener)
 
 someRelay :: IO RelayEntry
 someRelay = do

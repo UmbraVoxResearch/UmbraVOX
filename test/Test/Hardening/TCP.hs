@@ -2,6 +2,11 @@
 -- | Real TCP end-to-end hardening scenarios.
 module Test.Hardening.TCP (runTests) where
 
+import UmbraVox.App.Startup (syncContactsFromStore)
+import UmbraVox.Protocol.Handshake (handshakeInitiator)
+import UmbraVox.TUI.Actions.Session (addSessionFor, sendRelayNotice)
+import UmbraVox.Network.Transport.Loopback (newLoopbackPair)
+import Control.Monad (unless, when)
 import Control.Concurrent (ThreadId, forkIO, killThread, threadDelay)
 import Control.Monad (forM, forM_, replicateM_, void)
 import Control.Concurrent.MVar (MVar, newEmptyMVar, putMVar, takeMVar, withMVar)
@@ -35,14 +40,15 @@ import Test.TUI.Sim.Util (addTestContact, addTestContactAt, mkTestState)
 import UmbraVox.Network.LookupCache (clearLookupCache)
 import UmbraVox.App.Startup
     ( acceptPersistentContact, addPendingContact, addPersistentContact, markPersistentContactVerified )
-import UmbraVox.Crypto.SecureBytes (fromByteString)
+import UmbraVox.Crypto.SecureBytes (fromByteString, toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Identity.Pin
-    ( Fingerprint, InvEndpoint(..), InvRelay(..), formatFingerprint, identityFingerprint
+    ( Fingerprint(..), deriveInvitationCapability, InvEndpoint(..), InvRelay(..), formatFingerprint, identityFingerprint
     , shortFingerprint )
 import UmbraVox.Identity.Store
-    (ContactState(..), StoreError(..), StoredContact(..), createIdentityStore, identityStoreCardToken
-    , identityStoreContacts)
+    ( BlockedKey(..), ContactState(..), IdentityStore, StoreError(..), StoredContact(..), createIdentityStore
+    , identityStoreBlock, identityStoreBlocked, identityStoreCardToken, identityStoreContacts
+    , identityStoreRemoveContact, identityStoreSetContactCapability )
 import System.FilePath ((</>))
 import Test.Network.StemNet (withStemNet)
 import Test.Util (assertEq, getProjectTmpDir, strToBS, withLoopback)
@@ -61,7 +67,7 @@ import UmbraVox.Network.DHT (DHTState(..))
 import UmbraVox.Network.DHT.Service
     ( DHTService(..), DHTServiceConfig(..), defaultDHTServiceConfig, serviceNodeSpec
     , startDHTService, stopDHTService )
-import UmbraVox.Network.DHT.Transport (dhtSendRPC)
+import UmbraVox.Network.DHT.Transport (DHTNodeIdentity(..), dhtSendRPC, genNodeIdentity)
 import UmbraVox.Network.Discovery (dmDHTService, startDHTWith, stopDHT)
 import UmbraVox.Network.TransportClass (AnyTransport(..), anyClose)
 import UmbraVox.Protocol.Handshake (KnockTarget(..), handshakeProbe, handshakeResponderOpen)
@@ -100,12 +106,18 @@ runTests = withLoopback $ do
         , testRequestBlocked
         , testDuplicateRequests
         , testCrossedRequests
+        , testRequesterLeaves
+        , testUnreachedRequestNotSentLater
         , testAcceptanceSharesRelays
         , testCardRequestInTwilight
         , testCardRequestViaReachRecord
         , testLearnedAddressPublished
         , testTrustOnFirstUse
         , testKeyChangeRefused
+        , testBlockedPublishesNothing
+        , testNewCardKeepsContacts
+        , testAcceptanceReconciled
+        , testAcceptanceOutOfOrder
         ]
     let passed = length (filter id results)
         total = length results
@@ -974,6 +986,45 @@ testCrossedRequests = do
             (1, 1, Just (ContactAccepted, False), Just (ContactAccepted, False))
             (onAlice, onBob, (\c -> (scState c, scVerified c)) <$> a, (\c -> (scState c, scVerified c)) <$> b)
 
+-- | UAT-05: the requester's session closes before an answer (control
+-- loss): the request is gone and accepting it gives no contact.
+testRequesterLeaves :: IO Bool
+testRequesterLeaves = do
+    (alice, bob, _, port, listenerTid) <- requestPair 19531 RequestsCard
+    (`finally` requestCleanup alice bob listenerTid) $ do
+        aliceIk <- maybe (ioError (userError "alice has no identity")) pure
+            =<< readIORef (cfgIdentity (asConfig alice))
+        uri <- bobCard bob port
+        dialWithCard alice uri
+        waiting <- waitForRequests bob 1 5000
+        cleanupSessions alice
+        left <- waitForNoRequests bob 5000
+        answer <- answerFirst 0 acceptRequest (asConfig bob)
+        row <- storedContactFor bob aliceIk
+        assertEq "the request waits while the requester is there and goes when it leaves"
+            (1, 0, "no such request", False) (waiting, left, answer, isJust row)
+
+waitForNoRequests :: AppState -> Int -> IO Int
+waitForNoRequests st ms = do
+    have <- Map.size <$> readIORef (cfgRequests (asConfig st))
+    if have == 0 || ms <= 0 then pure have else threadDelay 50000 >> waitForNoRequests st (ms - 50)
+
+-- | UAT-05, D04-A: a request to an owner who is not listening is not kept
+-- and sent later.  Control: the user sends it again and it arrives.
+testUnreachedRequestNotSentLater :: IO Bool
+testUnreachedRequestNotSentLater = do
+    (alice, bob, bobIk, _, listenerTid) <- requestPair 19532 RequestsCard
+    let late = 19533
+    uri <- bobCard bob late
+    dialWithCard alice uri
+    threadDelay 1000000
+    lateTid <- forkIO (acceptLoopTUI bob bobIk late)
+    (`finally` (killThread lateTid >> requestCleanup alice bob listenerTid)) $ do
+        queued <- waitForRequests bob 1 5000
+        dialWithCard alice uri
+        sent <- waitForRequests bob 1 5000
+        assertEq "nothing arrives by itself; sent again by the user it arrives" (0, 1) (queued, sent)
+
 -- | The number of pending requests once it reaches @n@, or after @ms@.
 waitForRequests :: AppState -> Int -> Int -> IO Int
 waitForRequests st n ms = do
@@ -1419,6 +1470,224 @@ testPendingRowPublishesNothing = do
     after <- fmap piCaps <$> presenceInputs (asConfig st)
     assertEq "a pending row with a capability publishes nothing; accepted, it publishes under it"
         (Right (), Nothing, Right (), Just [cap]) (added, before, acc, after)
+
+-- | UAT-09: a blocked and a removed contact publish nothing.  Control:
+-- before that each publishes under its capability.
+testBlockedPublishesNothing :: IO Bool
+testBlockedPublishesNothing = do
+    results <- forM ["block", "remove"] $ \how -> do
+        a <- party
+        b <- party
+        fpb <- fingerprintOrFail (pIdent b)
+        writeIORef (cfgAdvertisedEndpoints (asConfig (pApp a))) [InvEndpoint "198.51.100.20" 7000]
+        setRow a b ContactAccepted False (BS.replicate 32 9)
+        before <- fmap piCaps <$> presenceInputs (asConfig (pApp a))
+        store <- storeOfParty a
+        if how == "block"
+            then identityStoreBlock store (blockKey (pIdent b)) >>= either (ioError . userError . show) pure
+            else identityStoreRemoveContact store fpb >>= either (ioError . userError . show) pure
+        syncContactsFromStore (asConfig (pApp a)) store
+        after <- fmap piCaps <$> presenceInputs (asConfig (pApp a))
+        assertEq (how ++ ": published before, nothing after") (Just [BS.replicate 32 9], Nothing) (before, after)
+    pure (and results)
+
+-- | UAT-15: after New card an accepted contact still connects and the
+-- credential published for it is unchanged, while a holder of the old card
+-- (with its cached address) gets nothing, also from the stored row.
+-- Control: the new card gives a request.
+testNewCardKeepsContacts :: IO Bool
+testNewCardKeepsContacts = do
+    (alice, bob, bobIk, port, listenerTid) <- requestPair 19537 RequestsCard
+    carol <- party
+    dave <- party
+    (`finally` (cleanupSessions (pApp carol) >> cleanupSessions (pApp dave)
+                >> requestCleanup alice bob listenerTid)) $ do
+        aliceIk <- maybe (ioError (userError "alice has no identity")) pure
+            =<< readIORef (cfgIdentity (asConfig alice))
+        requireContact bob aliceIk
+        requireContactAt alice bobIk port
+        aliceFp <- fingerprintOrFail aliceIk
+        Just store <- readIORef (cfgIdentityStore (asConfig bob))
+        identityStoreSetContactCapability store aliceFp (BS.replicate 32 9)
+            >>= either (ioError . userError . show) pure
+        old <- bobCard bob port
+        before <- fmap piCaps <$> presenceInputs (asConfig bob)
+        new <- either (const "") fst <$> contactCardURIFor bob store True
+        after <- fmap piCaps <$> presenceInputs (asConfig bob)
+        dial alice port
+        still <- waitForSessionCount bob 1 10000
+        dialWithCard (pApp carol) old
+        refused <- waitForStatusLine bob "without a contact's knock" 5000
+        bobFp <- fingerprintOrFail bobIk
+        connectToContact (pApp carol) bobFp
+        threadDelay 1500000
+        none <- Map.size <$> readIORef (cfgRequests (asConfig bob))
+        dialWithCard (pApp dave) new
+        one <- waitForRequests bob 1 5000
+        assertEq "new card: contact connects, same credential; old card and its address give nothing"
+            (True, (True, before), True, 0, 1)
+            (new /= old, (before /= Nothing, after), still && "without a contact's knock" `isInfixOf` refused
+            , none, one)
+
+-- | One side of an acceptance: an app state with an identity and a store.
+data Party = Party { pApp :: AppState, pIdent :: IdentityKey }
+
+party :: IO Party
+party = do
+    st <- mkTestState
+    ik <- genIdentity
+    writeIORef (cfgIdentity (asConfig st)) (Just ik)
+    other <- genIdentity
+    requireContact st other
+    pure (Party st ik)
+
+storeOfParty :: Party -> IO IdentityStore
+storeOfParty p = maybe (ioError (userError "no store")) pure =<< readIORef (cfgIdentityStore (asConfig (pApp p)))
+
+fingerprintOrFail :: IdentityKey -> IO Fingerprint
+fingerprintOrFail ik = identityFingerprint (ikEd25519Public ik) (ikX25519Public ik)
+    >>= maybe (ioError (userError "no fingerprint")) pure
+
+blockKey :: IdentityKey -> BlockedKey
+blockKey ik = BlockedKey (ikEd25519Public ik) (ikX25519Public ik)
+
+-- | Make @peer@ a row of @me@ in the given state.
+setRow :: Party -> Party -> ContactState -> Bool -> BS.ByteString -> IO ()
+setRow me peer state verified cap = do
+    fp <- fingerprintOrFail (pIdent peer)
+    let cfg = asConfig (pApp me)
+        row = StoredContact
+            { scFingerprint = fp, scEd25519Public = ikEd25519Public (pIdent peer)
+            , scX25519Public = ikX25519Public (pIdent peer), scName = Nothing, scVerified = False
+            , scEndpoints = [], scCapability = BS.empty, scRelays = []
+            , scState = state, scCardToken = BS.empty }
+        must what = either (ioError . userError . ((what ++ ": ") ++) . show) pure
+    if state == ContactPending
+        then addPendingContact cfg row >>= must "add pending"
+        else addPersistentContact cfg row >>= must "add"
+    store <- storeOfParty me
+    unless (BS.null cap) $ identityStoreSetContactCapability store fp cap >>= must "capability"
+    when verified $ markPersistentContactVerified cfg fp True >>= must "verify"
+
+-- | (state, verified, capability) of @peer@'s row at @me@.
+rowOf :: Party -> Party -> IO (Maybe (ContactState, Bool, BS.ByteString))
+rowOf me peer = fmap (\c -> (scState c, scVerified c, scCapability c))
+    <$> storedContactFor (pApp me) (pIdent peer)
+
+-- | The capability @from@ issues to @to@.
+issuedBy :: Party -> Party -> IO BS.ByteString
+issuedBy from to = do
+    secret <- toByteString (ikEd25519Secret (pIdent from))
+    fingerprintOrFail (pIdent to) >>= deriveInvitationCapability secret
+
+-- | A fresh session between two parties, @a@ dialling, each side pinned to
+-- the other.
+linkParties :: Party -> Party -> IO ()
+linkParties a b = do
+    (ta, tb) <- newLoopbackPair "acceptance"
+    done <- newEmptyMVar
+    _ <- forkIO (handshakeResponderOpen (AnyTransport tb) (pIdent b) (const (pure True)) >>= putMVar done)
+    mA <- timeout 20000000 (handshakeInitiator (AnyTransport ta) (pIdent a))
+    mB <- timeout 20000000 (takeMVar done)
+    case (mA, mB) of
+        (Just sa, Just sb) -> do
+            Fingerprint fa <- fingerprintOrFail (pIdent a)
+            Fingerprint fb <- fingerprintOrFail (pIdent b)
+            _ <- addSessionFor (asConfig (pApp b)) (AnyTransport tb) sb "a" (Just fa)
+            _ <- addSessionFor (asConfig (pApp a)) (AnyTransport ta) sa "b" (Just fb)
+            threadDelay 1500000
+        _ -> ioError (userError "linkParties: no handshake")
+
+-- | UAT-08: an acceptance interrupted at each stage is completed by the next
+-- session with the exact peer; a stale credential is replaced, verification
+-- kept; repeated notices change nothing; another peer's notice, a block or
+-- no acceptance at all give nothing.
+testAcceptanceReconciled :: IO Bool
+testAcceptanceReconciled = do
+    let accepted cap = Just (ContactAccepted, False, cap)
+        stage label aState aCap bState bCap = do
+            a <- party
+            b <- party
+            setRow a b aState False aCap
+            setRow b a bState False bCap
+            linkParties a b
+            toA <- issuedBy b a
+            toB <- issuedBy a b
+            got <- (,) <$> rowOf a b <*> rowOf b a
+            assertEq label (accepted toA, accepted toB) got
+    s1 <- stage "notice lost: the requester still pending" ContactPending BS.empty ContactAccepted BS.empty
+    s2 <- stage "lost half way: one side has no credential" ContactAccepted BS.empty
+        ContactAccepted (BS.replicate 32 5)
+    s3 <- stage "an older credential is replaced by the current one" ContactAccepted (BS.replicate 32 7)
+        ContactAccepted (BS.replicate 32 7)
+    none <- party
+    nobody <- party
+    setRow none nobody ContactPending False BS.empty
+    setRow nobody none ContactPending False BS.empty
+    linkParties none nobody
+    control <- (,) <$> rowOf none nobody <*> rowOf nobody none
+    s4 <- assertEq "neither accepted: nothing changes"
+        (Just (ContactPending, False, BS.empty), Just (ContactPending, False, BS.empty)) control
+    a <- party
+    b <- party
+    c <- party
+    setRow a b ContactPending False BS.empty
+    setRow a c ContactAccepted True BS.empty
+    setRow c a ContactAccepted False BS.empty
+    linkParties a c
+    capC <- issuedBy c a
+    wrong <- (,) <$> rowOf a b <*> rowOf a c
+    s5 <- assertEq "another peer's notice changes only its own row; verification kept"
+        (Just (ContactPending, False, BS.empty), Just (ContactAccepted, True, capC)) wrong
+    Just sessions <- Just . Map.keys <$> readIORef (cfgSessions (asConfig (pApp c)))
+    mapM_ (sendAcceptNotice (asConfig (pApp c))) (sessions ++ sessions)
+    threadDelay 1000000
+    again <- (,) <$> rowOf a b <*> rowOf a c
+    s6 <- assertEq "replayed notices change nothing" wrong again
+    d <- party
+    e <- party
+    setRow d e ContactPending False BS.empty
+    setRow e d ContactAccepted False BS.empty
+    stale <- storedContactFor (pApp d) (pIdent e)
+    store <- storeOfParty d
+    identityStoreBlock store (blockKey (pIdent e)) >>= either (ioError . userError . show) pure
+    -- The notice was already being handled: it holds the row from before.
+    late <- maybe (ioError (userError "no row")) (acceptPersistentContact (asConfig (pApp d))) stale
+    gone <- rowOf d e
+    blocked <- length <$> identityStoreBlocked store
+    s7 <- assertEq "a block that races the accept wins: no row, still blocked"
+        (Left StoreBlockedContact, Nothing, 1) (late, gone, blocked)
+    pure (and [s1, s2, s3, s4, s5, s6, s7])
+
+-- | UAT-08: a relay notice that arrives before the acceptance is refused and
+-- does not accept; after the acceptance the same notice is taken.
+testAcceptanceOutOfOrder :: IO Bool
+testAcceptanceOutOfOrder = do
+    a <- party
+    b <- party
+    setRow a b ContactPending False BS.empty
+    -- B holds A pending too while the session starts, so nothing is sent.
+    setRow b a ContactPending False BS.empty
+    linkParties a b
+    key <- niPublic <$> genNodeIdentity
+    writeIORef (cfgRelayEntries (asConfig (pApp b))) [RelayEntry "relay.example" 7855 key]
+    row <- storedContactFor (pApp b) (pIdent a)
+    maybe (ioError (userError "no row")) (acceptPersistentContact (asConfig (pApp b))) row
+        >>= either (ioError . userError . show) pure
+    sids <- Map.keys <$> readIORef (cfgSessions (asConfig (pApp b)))
+    let settle = threadDelay 1000000
+        relaysAtA = fmap (map irHost . scRelays) <$> storedContactFor (pApp a) (pIdent b)
+    mapM_ (sendRelayNotice (asConfig (pApp b))) sids
+    settle
+    early <- (,) <$> rowOf a b <*> relaysAtA
+    mapM_ (sendAcceptNotice (asConfig (pApp b))) sids
+    settle
+    mapM_ (sendRelayNotice (asConfig (pApp b))) sids
+    settle
+    late <- (,) <$> (fmap (\(s, _, _) -> s) <$> rowOf a b) <*> relaysAtA
+    assertEq "relays before the acceptance: refused; after it: taken"
+        ((Just (ContactPending, False, BS.empty), Just []), (Just ContactAccepted, Just ["relay.example"]))
+        (early, late)
 
 -- | Alice (no contacts) and Bob listening on @port@ with the request policy
 -- @policy@ (relay-only off), with an identity store (made by adding a third,

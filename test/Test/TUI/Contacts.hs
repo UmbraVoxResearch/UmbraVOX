@@ -10,6 +10,14 @@ module Test.TUI.Contacts
     , screenFits
     ) where
 
+import UmbraVox.TUI.Actions.Session (addRequestSession)
+import UmbraVox.Network.TransportClass (AnyTransport(..))
+import UmbraVox.Network.Transport.Loopback (newLoopbackPair)
+import UmbraVox.Chat.Session (initChatSession)
+import UmbraVox.App.Defaults (maxPendingRequests)
+import Control.Monad (replicateM)
+import Control.Exception (try)
+import Control.Concurrent.MVar (newEmptyMVar, putMVar, readMVar, takeMVar)
 import Control.Concurrent (forkIO, killThread, threadDelay)
 import Control.Exception (SomeException, bracket, catch)
 import Control.Monad (forM, forever)
@@ -53,6 +61,7 @@ runTests = withLoopback $ do
     and <$> sequence
         [ testMenu, testMenuMouse, testImportStoresNothing, testClaimedName, testNoConnectionBeforeSend
         , testBlockedRefused, testBlockedAfterPreview, testDetailsSurviveReorder, testExpiredWhileOpen
+        , testHeldNotShown, testSimultaneousRequests, testRequestBound
         , testLettersDoNothing, testEmptyRequests, testMouseOnRequests, testOutgoingCancel
         , testCancelAfterAccept, testPendingNotOffered, testStaleChatRefused, testVerifyPending
         , testVerifyNothing, testLockAtAddContact, testScreensFit, testDatedCards, testLocalTicks, testOldInviteLink
@@ -368,6 +377,73 @@ testExpiredWhileOpen = do
         assertEq (action ++ " on an expired request does nothing to the others") (True, 1, 0, 0, True)
             (pressed, left, length stored, length blocked, "no such request" `isInfixOf` st)
     pure (and results)
+
+-- | UAT-05: what a requester sent before an answer is counted, never shown.
+testHeldNotShown :: IO Bool
+testHeldNotShown = do
+    me <- mkPeer "held-unseen"
+    them <- mkIdentity
+    sid <- addRequest me (fst them) "192.0.2.1"
+    let cfg = asConfig (pSt me)
+    held <- maybe (ioError (userError "no request")) (pure . prSession) . Map.lookup sid
+        =<< readIORef (cfgRequests cfg)
+    modifyIORef' (siHistory held) (peerEntry "12:00" "PAYLOAD-SENT-BEFORE-ACCEPT" :)
+    runRuntimeCommand (pSt me) CmdOpenRequests
+    listed <- bodyOf (pSt me)
+    v <- viewOf (pSt me) (snd them)
+    _ <- press (pSt me) v
+    detail <- bodyOf (pSt me)
+    sessions <- Map.size <$> readIORef (cfgSessions cfg)
+    assertEq "a held message is in no list, detail or session" (True, False, 0)
+        ("1 message(s) held, not shown." `isInfixOf` detail
+        , any ("PAYLOAD-SENT" `isInfixOf`) [listed, detail], sessions)
+
+-- | Offer a request of the identity to @cfg@, as a finished handshake
+-- does: 'True' when admitted.
+offerRequest :: AppConfig -> IdentityKey -> IO Bool
+offerRequest cfg ik = do
+    (near, _) <- newLoopbackPair "offer"
+    session <- maybe (ioError (userError "no session")) pure
+        =<< initChatSession (BS.replicate 32 1) (BS.replicate 32 2) (BS.replicate 32 9)
+    r <- try (addRequestSession cfg (AnyTransport near) session "peer" $ \si -> PendingRequest
+        { prX25519 = ikX25519Public ik, prEd25519 = ikEd25519Public ik, prAddress = "192.0.2.1"
+        , prSince = 0, prByCard = True, prByNearby = False, prSession = si })
+    pure (either (\(_ :: SomeException) -> False) (const True) r)
+
+-- | UAT-05: two handshakes of one identity that finish at the same moment
+-- give one request.  Control: two identities give two.
+testSimultaneousRequests :: IO Bool
+testSimultaneousRequests = do
+    me <- mkPeer "simultaneous"
+    let cfg = asConfig (pSt me)
+        race a b = do
+            writeIORef (cfgRequests cfg) Map.empty
+            go <- newEmptyMVar
+            results <- forM [a, b] $ \ik -> do
+                done <- newEmptyMVar
+                _ <- forkIO (readMVar go >> offerRequest cfg ik >>= putMVar done)
+                pure done
+            putMVar go ()
+            admitted <- length . filter id <$> mapM takeMVar results
+            waiting <- Map.size <$> readIORef (cfgRequests cfg)
+            pure (admitted, waiting)
+    one <- fst <$> mkIdentity
+    other <- fst <$> mkIdentity
+    same <- replicateM 50 (race one one)
+    different <- race one other
+    assertEq "one identity: one of the two, every time; two identities: both"
+        (replicate 50 (1, 1), (2, 2)) (same, different)
+
+-- | UAT-05: request spam is bounded in all.
+testRequestBound :: IO Bool
+testRequestBound = do
+    me <- mkPeer "request-bound"
+    let cfg = asConfig (pSt me)
+    taken <- replicateM maxPendingRequests (mkIdentity >>= offerRequest cfg . fst)
+    over <- replicateM 3 (mkIdentity >>= offerRequest cfg . fst)
+    waiting <- Map.size <$> readIORef (cfgRequests cfg)
+    assertEq "the bound is admitted, no more" (True, [False, False, False], maxPendingRequests)
+        (and taken, over, waiting)
 
 testLettersDoNothing :: IO Bool
 testLettersDoNothing = do

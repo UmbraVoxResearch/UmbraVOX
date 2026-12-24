@@ -55,6 +55,7 @@ runTests = withLoopback $ do
     a <- testParkAndJoin
     b <- testRelayForContacts
     c <- testRelayNode
+    i <- testRelayKeyRotation
     d <- testRelaySettings
     e <- testNudge
     f <- assertEq "reservations padded to 16 (F9), then steps of 16; none without a contact"
@@ -66,7 +67,7 @@ runTests = withLoopback $ do
         , map (`parkRetryDelayUs` 255) [0, 100] )
     g <- testCardSlot
     h <- testStaleRelayWork
-    pure (a && b && c && d && e && f && f2 && g && h)
+    pure (a && b && c && d && e && f && f2 && g && h && i)
 
 -- | A contact verified while the relay runtime runs is parked for at once,
 -- not at the loop's next 60 s round (the reconcile nudge).
@@ -254,6 +255,36 @@ testRelayForContacts = do
   where
     refusedNotAllowed (Left (RelayRefusedWith RefuseNotAllowed)) = True
     refusedNotAllowed _ = False
+
+-- | UAT-26: the relay's key is rotated by naming a new key file: the old
+-- file is left as it was, the old entry is refused by the new relay and the
+-- new entry works.
+testRelayKeyRotation :: IO Bool
+testRelayKeyRotation = do
+    tmp <- getProjectTmpDir
+    let dir = tmp </> "relay-runtime"
+        oldPath = dir </> "rotate-old.key"
+        newPath = dir </> "rotate-new.key"
+    createDirectoryIfMissing True dir
+    mapM_ (\p -> removeFile p `catch` (\(_ :: SomeException) -> pure ())) [oldPath, newPath]
+    old <- loadOrCreateRelayKey oldPath >>= either (ioError . userError) pure
+    oldBytes <- BS.readFile oldPath
+    started <- startRelayNode defaultRelayNodeConfig { rnPort = 19540, rnKeyFile = newPath }
+    case started of
+        Left e -> assertEq ("relay start: " ++ e) True False
+        Right (service, new) -> (`finally` stopRelayService service) $ do
+            threadDelay 100000
+            client <- genNodeIdentity
+            let keys = (niSecret client, niPublic client)
+                entry k = RelayEntry "127.0.0.1" 19540 (niPublic k)
+                rid = BS.replicate 32 0x52
+            stale <- relayReserve (entry old) keys rid
+            fresh <- relayReserve (entry new) keys rid
+            kept <- BS.readFile oldPath
+            assertEq "new key differs, old file kept; old entry refused, new entry taken"
+                (True, True, True, True)
+                ( niPublic old /= niPublic new, kept == oldBytes
+                , either (const True) (const False) stale, either (const False) (const True) fresh )
 
 -- | Public relay mode: arguments, the key file rules, and a relay node that
 -- parks and joins for strangers.

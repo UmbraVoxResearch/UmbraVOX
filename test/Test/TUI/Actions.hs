@@ -33,6 +33,7 @@ import UmbraVox.TUI.RuntimeNetwork (startListenerIfNeeded)
 import UmbraVox.Identity.Pin (Fingerprint(..), identityFingerprint)
 import UmbraVox.Network.TransportClass (AnyTransport(..), TransportHandle(..))
 import UmbraVox.TUI.Actions.Export (startExport, exportToPath, startImport)
+import UmbraVox.BuildProfile (BuildPluginId(..), pluginEnabled, pluginUnavailableStatus)
 import UmbraVox.TUI.Actions.Session
     ( addLoopbackSession, addRequestSession, addSecureNotes, addSession, addSessionFor, recvLoopTUI
     , sendCurrentMessage, sendToSession, SendResult(..) )
@@ -179,6 +180,16 @@ testReceivedFilePayload = do
         ls <- readIORef ref
         if length ls >= 2 || n <= 0 then pure ls else threadDelay 10000 >> waitLines ref (n - 1)
 
+-- | Whether this build has chat export and import.
+transfers :: Bool
+transfers = pluginEnabled PluginChatTransfer
+
+-- | The status expected here; a build without the transfer says so instead.
+inBuild :: String -> String
+inBuild offered
+    | transfers = offered
+    | otherwise = pluginUnavailableStatus PluginChatTransfer
+
 testStartExportRejectsNegativeSelection :: IO Bool
 testStartExportRejectsNegativeSelection = do
     st <- mkTestState
@@ -187,7 +198,7 @@ testStartExportRejectsNegativeSelection = do
     startExport st
     status <- readIORef (asStatusMsg st)
     dlg <- readIORef (asDialogMode st)
-    a <- assertEq "startExport negative selection status" "No contact selected" status
+    a <- assertEq "startExport negative selection status" (inBuild "No contact selected") status
     b <- assertEq "startExport negative selection leaves no prompt" True (isDlgNothing dlg)
     pure (a && b)
 
@@ -198,14 +209,18 @@ testExportToPathRejectsNegativeSelectionCallback = do
     writeIORef (asSelected st) (-1)
     exportToPath st "build/test-export-negative-selection.enc"
     dlg <- readIORef (asDialogMode st)
-    okPrompt <- assertEq "exportToPath opens password prompt" True (isDlgPrompt dlg)
+    okPrompt <- assertEq "exportToPath opens password prompt" transfers (isDlgPrompt dlg)
     case dlg of
         Just (DlgPrompt _ onSubmit) -> do
             onSubmit "pw"
             status <- readIORef (asStatusMsg st)
             okStatus <- assertEq "exportToPath negative selection status" "No contact selected" status
             pure (okPrompt && okStatus)
-        _ -> pure False
+        _ | transfers -> pure False
+        _ -> do
+            status <- readIORef (asStatusMsg st)
+            okStatus <- assertEq "exportToPath refused status" (inBuild "") status
+            pure (okPrompt && okStatus)
 
 testStartImportRejectsNegativeSelection :: IO Bool
 testStartImportRejectsNegativeSelection = do
@@ -215,7 +230,7 @@ testStartImportRejectsNegativeSelection = do
     startImport st
     status <- readIORef (asStatusMsg st)
     dlg <- readIORef (asDialogMode st)
-    a <- assertEq "startImport negative selection status" "No contact selected" status
+    a <- assertEq "startImport negative selection status" (inBuild "No contact selected") status
     b <- assertEq "startImport negative selection leaves no prompt" True (isDlgNothing dlg)
     pure (a && b)
 
@@ -260,10 +275,15 @@ testExportImportUtf8RoundTrip = do
     canon <- canonicalizePath path
     finalExists <- doesFileExist path
     if finalExists then removeFile path else pure ()
-    a <- assertEq "export/import utf8 prompt flow" True (exportOk && importOk)
-    b <- assertEq "export/import utf8 history restored" (map ("(imported) " ++) msgs) hist
-    c <- assertEq "export/import utf8 status" ("Imported " ++ show (length msgs) ++ " msgs from " ++ canon) status
-    pure (a && b && c)
+    -- A build without chat transfer offers no prompt, writes no file and
+    -- leaves the emptied history empty.
+    a <- assertEq "export/import utf8 prompt flow" (transfers, transfers) (exportOk, importOk)
+    b <- assertEq "export/import utf8 history restored"
+        (if transfers then map ("(imported) " ++) msgs else []) hist
+    c <- assertEq "export/import utf8 status"
+        (inBuild ("Imported " ++ show (length msgs) ++ " msgs from " ++ canon)) status
+    d <- assertEq "export/import utf8 file written" transfers finalExists
+    pure (a && b && c && d)
 
 ------------------------------------------------------------------------
 -- Sessions and histories under several threads

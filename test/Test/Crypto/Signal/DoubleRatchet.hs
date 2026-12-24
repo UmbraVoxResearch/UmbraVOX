@@ -8,6 +8,7 @@ module Test.Crypto.Signal.DoubleRatchet (runTests) where
 import qualified Data.Bits
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
+import Data.Word (Word32)
 
 import Test.Util
 import UmbraVox.Crypto.Curve25519 (x25519, x25519Basepoint)
@@ -35,11 +36,18 @@ runTests = do
         , testForgedDHKeyLeavesSessionIntact
         , testForgeryBeforeFirstReply
         ]
+    putStrLn "[Double Ratchet] Running bound and old-session tests..."
+    boundResults <- sequence
+        [ testSkipBound
+        , testCounterEnd
+        , testOldSessionReplay
+        , testReflected
+        ]
     putStrLn "[Double Ratchet] Running property tests..."
     propResults <- sequence
         [ checkPropertyIO "random bidirectional (50 iterations)" 50 propBidirectional
         ]
-    let results = basicResults ++ bidiResults ++ oooResults ++ tamperResults ++ propResults
+    let results = basicResults ++ bidiResults ++ oooResults ++ tamperResults ++ boundResults ++ propResults
         passed  = length (filter id results)
         total   = length results
     putStrLn $ "[Double Ratchet] " ++ show passed ++ "/" ++ show total ++ " passed."
@@ -67,6 +75,75 @@ bobSPKPublic :: ByteString
 bobSPKPublic = case x25519 bobSPKSecret x25519Basepoint of
     Just pub -> pub
     Nothing  -> error "bobSPKPublic: impossible all-zero from known test secret"
+
+------------------------------------------------------------------------
+-- Bounds and old sessions (UAT-28)
+------------------------------------------------------------------------
+
+-- | Alice's state for a new session.
+newAlice :: ByteString -> IO RatchetState
+newAlice secret = ratchetInitAlice secret bobSPKPublic aliceDHSecret
+    >>= maybe (ioError (userError "ratchetInitAlice returned Nothing")) pure
+
+-- | Alice's message number @n@ against a new Bob.
+atNumber :: Word32 -> IO (Either RatchetError (Maybe ByteString))
+atNumber n = do
+    alice <- newAlice sharedSecret
+    bob <- ratchetInitBob sharedSecret bobSPKSecret
+    -- The chain is advanced message by message: a counter set by hand
+    -- would not match the chain key.
+    let advance st k = ratchetEncrypt st (strToBS "skipped to") >>= \r -> case r of
+            Right (st', _, _, _) | k > 0 -> advance st' (k - 1 :: Word32)
+            _ -> pure r
+    sent <- advance alice n
+    case sent of
+        Left err -> pure (Left err)
+        Right (_, h, ct, tag) -> fmap (fmap snd) <$> ratchetDecrypt bob h ct tag
+
+testSkipBound :: IO Bool
+testSkipBound = do
+    atBound <- atNumber (fromIntegral maxRatchetSkip)
+    over <- atNumber (fromIntegral maxRatchetSkip + 1)
+    assertEq "a gap of the skip bound is taken, one more is refused"
+        (Right (Just (strToBS "skipped to")), Left RatchetSkipExceeded) (atBound, over)
+
+testCounterEnd :: IO Bool
+testCounterEnd = do
+    alice <- newAlice sharedSecret
+    let tryAt n = either Just (const Nothing) <$> ratchetEncrypt alice { rsSendN = n } (strToBS "x")
+    lastOne <- tryAt 0xFFFFFFFD
+    end <- tryAt 0xFFFFFFFE
+    top <- tryAt maxBound
+    assertEq "the send counter stops before it wraps"
+        (Nothing, Just CounterExhausted, Just CounterExhausted) (lastOne, end, top)
+
+-- | A message of an earlier session is not accepted by a later one.
+testOldSessionReplay :: IO Bool
+testOldSessionReplay = do
+    alice <- newAlice sharedSecret
+    sent <- ratchetEncrypt alice (strToBS "old session")
+    case sent of
+        Left err -> assertEq ("encrypt: " ++ show err) True False
+        Right (_, h, ct, tag) -> do
+            first <- ratchetInitBob sharedSecret bobSPKSecret >>= \b -> ratchetDecrypt b h ct tag
+            later <- ratchetInitBob (BS.map (+ 1) sharedSecret) bobSPKSecret >>= \b -> ratchetDecrypt b h ct tag
+            assertEq "the own session takes it, the later session does not" (True, True)
+                ( either (const False) (maybe False ((== strToBS "old session") . snd)) first
+                , either (const True) (maybe True (const False)) later )
+
+-- | A message sent back to its sender is not accepted (UAT-08).
+testReflected :: IO Bool
+testReflected = do
+    alice <- newAlice sharedSecret
+    sent <- ratchetEncrypt alice (strToBS "reflected")
+    case sent of
+        Left err -> assertEq ("encrypt: " ++ show err) True False
+        Right (alice1, h, ct, tag) -> do
+            back <- ratchetDecrypt alice1 h ct tag
+            peer <- ratchetInitBob sharedSecret bobSPKSecret >>= \b -> ratchetDecrypt b h ct tag
+            assertEq "the peer takes it, the sender does not" (True, True)
+                ( either (const True) (maybe True (const False)) back
+                , either (const False) (maybe False (const True)) peer )
 
 ------------------------------------------------------------------------
 -- Test 1: Init Alice + Init Bob, single message A->B

@@ -847,6 +847,14 @@ secureMVPSuites =
     , Suite "share-views" TUIShareViews.runTests
     , Suite "hardening-tcp" HardeningTCP.runTests
     , Suite "random" Random.runTests
+    , Suite "double-ratchet" DoubleRatchet.runTests
+    , Suite "tui-screens" TUIScreens.runTests
+    , Suite "tui-actions" TUIActions.runTests
+    , Suite "tui-delivery" TUIDelivery.runTests
+    , Suite "tui-handshake-edge" TUIHandshakeEdge.runTests
+    , Suite "privacy-dialog" TUIPrivacy.runTests
+    , Suite "runtime-log" AppRuntimeLog.runTests
+    , Suite "unicode" Unicode.runTests
     ]
 
 coreChatSuites :: [Suite]

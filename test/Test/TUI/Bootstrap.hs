@@ -3,6 +3,9 @@
 -- clicks, at 80x24.
 module Test.TUI.Bootstrap (runTests) where
 
+import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..))
+import qualified Data.Map.Strict as Map
+import qualified Data.ByteString.Char8 as C8
 import Data.IORef (readIORef, writeIORef)
 import Data.List (isInfixOf, sort)
 import Data.Time.Clock.POSIX (getPOSIXTime)
@@ -16,7 +19,7 @@ import Test.Util (assertEq, getProjectTmpDir, withLoopback)
 import UmbraVox.App.Options (Options(..), currentOptions, setOptions)
 import UmbraVox.Identity.Bootstrap
 import UmbraVox.Identity.BootstrapStore
-import UmbraVox.Identity.Store (identityStoreBootstrap)
+import UmbraVox.Identity.Store (identityStoreBootstrap, identityStoreSettings)
 import UmbraVox.TUI.BootstrapScreen (offerBootstrapNode)
 import UmbraVox.TUI.Dialog (promptOverlayLines)
 import UmbraVox.TUI.Input (handleDialog)
@@ -27,7 +30,7 @@ runTests :: IO Bool
 runTests = withLoopback $ do
     putStrLn "[tui-bootstrap] Bootstrap Peers and Relays"
     and <$> sequence
-        [ testEmpty, testPreview, testRefusals, testStaleRow, testExpiry, testByHand, testLock
+        [ testEmpty, testPreview, testRefusals, testStaleRow, testExpiry, testByHand, testRemoveRelay, testLock
         , testOfflineImport, testOffer, testPrivacyRow ]
 
 clock :: IO Word64
@@ -186,6 +189,26 @@ testByHand = do
             (length (bsTyped added), confirm, length (bsTyped kept), length (bsTyped gone))
     b <- assertEq "removing a list asks and says it can come back" (True, 0) (warned, length (bsLists none))
     pure (fit && a && b)
+
+-- | UAT-26: a relay added by hand is removed on this device: it is no
+-- longer configured, nor stored.
+testRemoveRelay :: IO Bool
+testRemoveRelay = do
+    st <- open "screen-relay"
+    let key = replicate 64 'b'
+        hosts = map reHost <$> readIORef (cfgRelayEntries (asConfig st))
+        stored = any (C8.isInfixOf (C8.pack key) . snd) . Map.toList
+            <$> (storeOf (Peer st) >>= identityStoreSettings)
+    answer st "Add Relay" ("192.0.2.7:7855#" ++ key)
+    added <- (,) <$> hosts <*> stored
+    runRuntimeCommand st CmdOpenBootstrap
+    _ <- press st "Nodes and Relays"
+    _ <- press st "Remove 1"
+    confirm <- titleOf st
+    _ <- press st "Remove now"
+    gone <- (,) <$> hosts <*> stored
+    assertEq "added and stored; asked; then neither" ((["192.0.2.7"], True), "Remove Relay", ([], False))
+        (added, confirm, gone)
 
 testLock :: IO Bool
 testLock = do

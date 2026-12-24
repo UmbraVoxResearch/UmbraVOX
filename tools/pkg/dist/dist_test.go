@@ -62,8 +62,14 @@ func testComponents() []Component {
 // and the record the stage and the manifest carry.
 func provenanceFixture(t *testing.T, reg *Registry, root string) ([]entry, ProvenanceRef) {
 	t.Helper()
+	return provenanceFixtureFor(t, testBinding(reg), root)
+}
+
+// provenanceFixtureFor is provenanceFixture for the package of one binding.
+func provenanceFixtureFor(t *testing.T, bind Binding, root string) ([]entry, ProvenanceRef) {
+	t.Helper()
 	dir := t.TempDir()
-	_, ref, err := WriteProvenance(repositoryRoot(t), dir, testBinding(reg), testComponents(), testSource.CommitTime, testToolchain())
+	_, ref, err := WriteProvenance(repositoryRoot(t), dir, bind, testComponents(), testSource.CommitTime, testToolchain())
 	if err != nil {
 		t.Fatalf("provenance fixture: %v", err)
 	}
@@ -223,6 +229,12 @@ type entry struct {
 
 func goodEntries(t *testing.T, root string) []entry {
 	t.Helper()
+	return goodEntriesFor(t, testBinding(mustRegistry(t, testRegistry)), root)
+}
+
+// goodEntriesFor is goodEntries for the package of one binding.
+func goodEntriesFor(t *testing.T, bind Binding, root string) []entry {
+	t.Helper()
 	es := []entry{{name: root + "/", typ: tar.TypeDir, mode: 0o755}}
 	for _, m := range requiredMembers {
 		e := entry{name: root + "/" + m, typ: tar.TypeReg, mode: 0o644, body: []byte("x")}
@@ -240,7 +252,7 @@ func goodEntries(t *testing.T, root string) []entry {
 		}
 		es = append(es, e)
 	}
-	prov, _ := provenanceFixture(t, mustRegistry(t, testRegistry), root)
+	prov, _ := provenanceFixtureFor(t, bind, root)
 	return append(es, prov...)
 }
 

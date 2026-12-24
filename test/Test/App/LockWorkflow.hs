@@ -12,6 +12,10 @@
 -- log of a lock and an unlock holds no passphrase, key or message text.
 module Test.App.LockWorkflow (runTests) where
 
+import UmbraVox.Crypto.Generated.FFI.GCM (gcmEncrypt)
+import System.Posix.Signals (Handler(..), installHandler, sigXFSZ)
+import System.Posix.Resource
+    (Resource(..), ResourceLimit(..), ResourceLimits(..), getResourceLimit, setResourceLimit)
 import Control.Concurrent (forkIO, killThread, threadDelay)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (SomeException, catch, finally, try)
@@ -44,7 +48,8 @@ import UmbraVox.Identity.Store
     ( BlockedKey(..), IdentityStore, createIdentityStore, identityStoreBlock, identityStoreBlocked
     , identityStoreContacts, identityStoreIdentity, identityStorePath, identityStoreReplaceIdentity
     , identityStoreSetCardToken, identityStoreSetDHTSecret, identityStoreSetSetting, identityStoreUnblock
-    , identityStoreWithContacts, unlockIdentityStore )
+    , identityStoreWithContacts, unlockIdentityStore, ContactState(..), StoredContact(..)
+    , deriveStoreKey, encodeStorePayloadV7 )
 import UmbraVox.Network.DHT.Service (DHTService(..), bootstrapNodeSpec)
 import UmbraVox.Network.DHT.Transport (DHTNodeIdentity(..), dhtSendRPC, genNodeIdentity)
 import UmbraVox.Network.DHT.Types (DHTMessage(..), DHTNode(..), deriveNodeId)
@@ -81,6 +86,8 @@ runTests = do
         , testLockStopsDialing
         , testSaveAfterUnlockKeepsPassphrase
         , testSaveAfterTwoLockRounds
+        , testLockDuringSaves
+        , testInterruptedMigration
         , testReleasedHandleRefusesWrites
         , testResetAfterUnlock
         , testStartThenSave
@@ -153,6 +160,91 @@ testSaveAfterTwoLockRounds = withLockStore "rounds" $ \alice aliceIk pass -> do
         (True, False, False, Right (), Right (), Just (fp, 0, 2), Nothing)
         (wrong, still1, still2, saved1, saved2, real, zero)
         `finally` closeAll alice
+
+-- | Save blocks one after another while the app locks; every save that
+-- said it was made is in the file under the real passphrase, and the saves
+-- after the lock are refused.
+lockWhileSaving :: AppState -> String -> Int -> IO Bool
+lockWhileSaving alice pass had = do
+    store <- liveStore alice
+    first <- newEmptyMVar
+    done <- newEmptyMVar
+    let save n acc = do
+            r <- blockSomeone store
+            when (n == (1 :: Int)) (putMVar first ())
+            case r of
+                Right () | n < 8 -> save (n + 1) (acc + 1)
+                Right () -> pure (acc + 1, r)
+                Left _ -> pure (acc, r)
+    _ <- forkIO (save 1 (0 :: Int) >>= putMVar done)
+    takeMVar first
+    lockApp alice
+    (saved, end) <- takeMVar done
+    after <- blockSomeone store
+    real <- restarted pass
+    let blockedNow = fmap (\(_, _, k) -> k) real
+    assertEq "lock during saves: what was saved is kept, later saves refused"
+        (Just (had + saved), Left "StoreReleased", True)
+        (blockedNow, after, saved >= 1 && (saved == 8 || end == Left "StoreReleased"))
+
+-- | UAT-24: lock while a save runs.
+testLockDuringSaves :: IO Bool
+testLockDuringSaves = withLockStore "during-save" $ \alice _ pass ->
+    lockWhileSaving alice pass 0 `finally` closeAll alice
+
+-- | UAT-24: a version 7 store whose first save is cut off (a partial
+-- temporary file beside it, and a write that fails) keeps its bytes and
+-- opens again; the next save completes the migration, also with a lock
+-- during the saves.
+testInterruptedMigration :: IO Bool
+testInterruptedMigration = withLockStore "migration" $ \alice aliceIk pass -> do
+    path <- maybe (error "lock test: no store path") pure =<< identityStorePathFromOptions
+    peer <- genIdentity
+    fp <- fingerprintOf peer >>= maybe (ioError (userError "no fingerprint")) pure
+    let old = StoredContact
+            { scFingerprint = fp, scEd25519Public = ikEd25519Public peer
+            , scX25519Public = ikX25519Public peer, scName = Nothing, scVerified = True
+            , scEndpoints = [], scCapability = BS.empty, scRelays = []
+            , scState = ContactAccepted, scCardToken = BS.empty }
+    header <- BS.take 9 <$> BS.readFile path
+    salt <- BS.take 32 . BS.drop 9 <$> BS.readFile path
+    payload <- encodeStorePayloadV7 aliceIk [old] Nothing Map.empty [] BS.empty
+        >>= maybe (ioError (userError "no version 7 payload")) pure
+    key <- deriveStoreKey salt (strToBS pass)
+    nonce <- randomBytes 12
+    (ct, tag) <- gcmEncrypt key nonce header payload
+    lockApp alice
+    BS.writeFile path (BS.concat [header, salt, nonce, ct, tag])
+    BS.writeFile (path ++ ".partial-identity-store.tmp") (BS.take 40 ct)
+    v7 <- BS.readFile path
+    opened <- tryUnlock alice pass
+    seen <- map (\c -> (scState c, scVerified c)) <$> (identityStoreContacts =<< liveStore alice)
+    cut <- liveStore alice >>= \s -> withFileSizeLimit 64 (blockSomeone s)
+    unchanged <- (== v7) <$> BS.readFile path
+    lockApp alice
+    again <- tryUnlock alice pass
+    a <- assertEq "cut off: version 7 opens, the failed save changes no byte, opens again"
+        (False, [(ContactAccepted, True)], True, True, False)
+        (opened, seen, either (const True) (const False) cut, unchanged, again)
+    b <- lockWhileSaving alice pass 0
+    migrated <- (/= v7) <$> BS.readFile path
+    _ <- tryUnlock alice pass
+    kept <- map (\c -> (scState c, scVerified c)) <$> (identityStoreContacts =<< liveStore alice)
+    c <- assertEq "the save completes the migration and keeps the contact"
+        (True, [(ContactAccepted, True)]) (migrated, kept)
+    pure (a && b && c) `finally` closeAll alice
+
+-- | Run @act@ with files limited to @bytes@: a write past the limit fails,
+-- as on a full disk.
+withFileSizeLimit :: Integer -> IO a -> IO a
+withFileSizeLimit bytes act = do
+    old <- getResourceLimit ResourceFileSize
+    ignored <- installHandler sigXFSZ Ignore Nothing
+    setResourceLimit ResourceFileSize old { softLimit = ResourceLimit bytes }
+    act `finally` do
+        setResourceLimit ResourceFileSize old
+        _ <- installHandler sigXFSZ ignored Nothing
+        pure ()
 
 -- | A thread that kept the handle from before the lock cannot write: every
 -- save is refused and the file does not change, also after the unlock.
