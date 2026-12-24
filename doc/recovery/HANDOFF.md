@@ -10,7 +10,7 @@ documents it points to. It is a map, not evidence: evidence lives in
 `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`, `doc/TODO.txt`,
 `doc/assurance-matrix.md` and the commit messages.
 
-Last updated: 2026-12-24 20:20 (all work is in `main`; `nearby` passed; release candidate runs next).
+Last updated: 2026-12-24 20:20 (all work is in `main`; `nearby` passed; gaps against the UX contract are being closed, then a new candidate).
 
 ## 0. Read first, in this order
 
@@ -94,7 +94,20 @@ Last updated: 2026-12-24 20:20 (all work is in `main`; `nearby` passed; release 
   scenario `nearby` (Go test tool) and documents changed.
 - **`nearby` passed all 159 steps on the installed app, 59bd74e0** (package `7a10b110...ff07`; run 1 stopped at a
   fault of the test itself). The last 3 PARTLY claims are closed: COVERED 141, PARTLY 0, MISSING 0, HUMAN 7, NOT
-  APPLICABLE 1. **The commit of this entry is the release candidate**, not signed or published. On it, in this order:
+  APPLICABLE 1. 861a4c1c was to be the release candidate.
+- **861a4c1c is NOT the candidate: the app misses points of the binding UX contract** (REV-D1: sections 3 and 4 of
+  REVIEW-2026-12-18-v0.7.0.md). The 149 claims never listed the contract point by point, so "all covered" did not show
+  it. An audit by reading the code (2026-12-24) found about 20 gaps: Quit asks only for unconfirmed messages, not for a
+  draft or a live chat, and does not warn that messages are not saved (noted as open 2026-12-19, then lost); controls
+  with only the mouse or only the keyboard; Help without Getting Started and Troubleshooting; F3 without My Identity and
+  Edit Display Name; Ctrl+Q and Ctrl+L dead in some dialogs; at 80x24 the panel cuts the fingerprint's last group.
+  One coding agent closes them (folder `build/worktrees/fix`, base 861a4c1c, patches `contract-p1..p3.patch` in its
+  `build/test-tmp/agents/`). Expert agents review the open questions: a question about requests at the first start
+  (REV-04), an ASCII display, the accepting side's view of a lost acceptance notice. Then: the contract's points as
+  claims in UAT-REGISTER.md, and a new candidate.
+- Installed-app tool for the agent usability run (scenario `study`): written and unit-tested in
+  `build/worktrees/study` (`study.patch`), not yet run in VMs, not yet on `main`.
+- On the new candidate, in this order:
   package, all scenarios (`manual`, `lan`, `nearby`, `nat`, `dht`, `journeys`, `manifest`, `uat`, `uat-relay`,
   `uat-crash`, `uat-power`), full gates, `./uv dist reproducible`, `./uv release secure-mvp`, the agent usability run
   (D22-44). A fault makes a new candidate. Results are recorded in a commit after it, which changes documents only.
