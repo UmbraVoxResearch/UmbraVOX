@@ -64,11 +64,11 @@ Last updated: 2026-12-24 02:05 (12414a4d pushed after full gates; `uat`, `uat-re
 - Test network on the package of 12414a4d (sha256 `fde663fc...2dd7`, clean tree): `uat` 154 of 154 steps, `manual` 64 of
   64. A105 is confirmed fixed on the installed app. `uat-relay` passed all
   95 steps on its first run. Steps for identity reset, pasting and a capture of the relay's
-  link were added since: `uat-relay` passed 110 of 110 on 01561f9c; `uat` passed 256 and stopped at a wrong step, fixed
-  in 992687ac and running again (lane D).
+  link were added since: `uat-relay` passed 110 of 110 on 01561f9c; `uat` passed 270 of 270 on 992687ac.
 - Before the candidate: five register claims have no test at all (UAT-01 7-, UAT-08 2+, UAT-18 3-, UAT-21 2+, UAT-26
-  3-), and the delivery words and the direct path's traffic are not checked on the installed app. Lane E: UAT-01 7-.
-  The others follow on lane D, one package after the running `uat`.
+  3-), and the delivery words and the direct path's traffic are not checked on the installed app. Lane E: UAT-01 7-;
+  it found that a reseed that failed could be forgotten (after a fork with the same PID, or by age): fix in checks. The
+  others: lane D.
 - Lane E: slow typing in a very long message is a cost that grows as the square of the text (`nub` over the cursor
   stops, and each unmatched `[` read to the end of the line). Combined
   here. Per key at the end of 4095 characters, in the default rich text mode: 519 to 34 ms, and 2186 to 29 ms when they

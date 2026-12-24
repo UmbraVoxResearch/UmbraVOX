@@ -15,11 +15,11 @@ gates. Suite names are the `Suite` identifiers of `test/Main.hs`; quoted text is
 change the right passphrase was refused (A105). On 12414a4d, with the fix, `uat` passed all 154 steps and `manual` all 64
 (2026-12-24, package sha256 `fde663fcb15ac04e740b3b4793aafec53187ddaf0ae63f548ad3c6cef4d22dd7`). `uat` has no step for an
 identity reset or a paste. `uat-relay` ran for the first time on the same package and passed all 95 steps. With the
-new relay capture it passed all 110 on 01561f9c (package `cda5cb8c...b2bb`); `uat` with its paste and reset steps passed
-256 there and stopped at a wrong step (corrected in 992687ac, to be run again). `lan`, `nat`, `dht` and `journeys` last passed on 684d0884, before the later
+new relay capture it passed all 110 on 01561f9c (package `cda5cb8c...b2bb`); `uat` with its paste and reset steps passed all
+270 on 992687ac (package `8e03a7b0...f3b4`; same product source). `lan`, `nat`, `dht` and `journeys` last passed on 684d0884, before the later
 fixes. These are not candidate results: all of them run again on the candidate.
 
-**Counts (148 claims):** COVERED 82, PARTLY 53, MISSING 5, NOT APPLICABLE 1, HUMAN 7.
+**Counts (149 claims):** COVERED 83, PARTLY 53, MISSING 5, NOT APPLICABLE 1, HUMAN 7.
 
 `composer`, `identity-warning`, `contacts`, `contacts-manage`, `nearby`, `share-views` and `hardening-tcp` now also run
 in the strict build (`./uv test secure-mvp-strict`): where a row below gives them as D, read D,S.
@@ -31,7 +31,7 @@ in the strict build (`./uv test secure-mvp-strict`): where a row below gives the
 | 1+ | Fresh local identity on first run, no registration or provider account | MVP-S01, D22-41 | `uat`: `a1 launch (identity store passphrase)`, `a1 shows its full fingerprint`; `journeys` J1 (nothing sent) | I | COVERED |
 | 2+ | Duplicate display names are allowed; identities stay distinct | D22-41 | `display-name`; `tui-actions`/`contacts` key by fingerprint. No check creates two identities with one name | D,S | PARTLY |
 | 3+ | Own fingerprint can be copied | - | Shown in full (`uat` fingerprint steps). The client has no copy action for it (terminal selection only) | I | PARTLY |
-| 4+ | Restart gives the same identity | - | `uat`: `a1 keeps the same identity after a restart`; `identity-startup` "restarted identity" cases | I,S | COVERED |
+| 4+ | Restart gives the same identity | - | `uat`: `a1 keeps the same identity after a restart`, `a1 keeps the same identity of the reset, after a restart`; `identity-startup` "restarted identity" cases | I,S | COVERED |
 | 5- | No discovery, bootstrap or relay traffic before consent | MVP-S02, D22-17 | `journeys` J1 `a1's first launch sends nothing` (control: J2 mDNS counted); `lan` `a2 sends no mDNS before the LAN switch` | I | COVERED |
 | 6- | Wrong passphrase is refused, no reset | D22-42 | `uat`: three wrong entries, `ended with a failure and its identity store is unchanged`; `identity-startup` | I,S | COVERED |
 | 7- | RNG fault fails closed | - | No test injects a failing random source. Seam needed: a way to make the OS entropy call behind `Crypto.Generated.FFI.Entropy.entropyRead` fail (a reader parameter in `Crypto.Random`, or a fault in the guest); `src/` not changed here | - | MISSING |
@@ -162,6 +162,7 @@ Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict _____
 | 5- | No automatic verification from DHT or QR | - | `contacts` "Save only stores a pending, unverified contact"; `identity-store` | D,S | COVERED |
 | 6- | Blocked after cached knock or route; old card replay after block | - | `identity-warning` testBlockedNeverDialled; `contacts-manage` "blocked: no preview, no dial" | D | PARTLY |
 | 7- | In-flight send at block time | - | `contacts-manage` testBlockInFlight: a send held across Block never reaches the peer; control: the same held send arrives | S | COVERED |
+| 8+ | Reset identity: says what goes, keeps contacts, removes conversations, ends sessions | - | `uat` reset steps: the dialog's three sentences, another fingerprint, the old conversation gone, `a2 is told the session ended`, `a2's text does not reach a1`, `a1 still lists a2 after the restart`; `tui-actions` "reset:". No Private Note existed in the installed run: their removal is shown there by the dialog's text only | I,S | COVERED |
 
 Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict ______ ; reviewer ______
 
