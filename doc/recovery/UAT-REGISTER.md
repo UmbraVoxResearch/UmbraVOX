@@ -23,7 +23,7 @@ fixes; `nat` passed all 90 steps with its server search, and the new `manifest` 
 
 The plan for the partly covered claims is in [UAT-CLOSEOUT.md](UAT-CLOSEOUT.md).
 
-**Counts (149 claims):** COVERED 88, PARTLY 51, MISSING 2, NOT APPLICABLE 1, HUMAN 7.
+**Counts (149 claims):** COVERED 89, PARTLY 50, MISSING 2, NOT APPLICABLE 1, HUMAN 7.
 
 `composer`, `identity-warning`, `contacts`, `contacts-manage`, `nearby`, `share-views` and `hardening-tcp` now also run
 in the strict build (`./uv test secure-mvp-strict`): where a row below gives them as D, read D,S.
@@ -318,7 +318,7 @@ Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict _____
 
 | # | Claim | Decisions | Evidence | On | Status |
 |---|---|---|---|---|---|
-| 1+ | Share own card; forward a third-party card; project contact optional | D22-36, D22-47, D22-35 | Share own: `manual`/`uat`. Forwarding: no forward action (a card is a link the user can pass on) | I | PARTLY |
+| 1+ | Share own card; forward a third-party card; project contact optional | D22-36, D22-47, D22-35, L22-15 | Share own: `manual`/`uat`. Forwarding and a project contact: recorded limit (L22-15), no action in the app and none added by itself | I | COVERED |
 | 2- | No secret or capability leakage, tampered referral or name refused | - | `contacts-manage` "no private key is in the link"; `contact-card` signature | D,S | COVERED |
 | 3- | Verification not inherited; no global index | MVP-S11 | `contacts` stores unverified; no index exists | D | PARTLY |
 

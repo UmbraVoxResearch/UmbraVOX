@@ -10,4 +10,8 @@ If a new check shows a product fault, the fault is fixed.
 | 2. A case in a suite is missing | UAT-01 2+; UAT-05 4-, 6-; UAT-07 2-; UAT-08 3-, 6-; UAT-09 2-; UAT-14 5-; UAT-15 1+; UAT-16 4-; UAT-20 2-; UAT-22 2+; UAT-24 3-; UAT-26 1+, 4- | Write the case, on the strict list |
 | 3. A step on the installed app is missing | UAT-02 3+, 7-; UAT-03 1+; UAT-04 6-; UAT-08 2+ (`uat-power`); UAT-12 1+; UAT-13 3-; UAT-14 1+; UAT-17 1+; UAT-18 1+; UAT-19 2-; UAT-20 1+; UAT-23 4-; UAT-32 2+ | Extend the existing scenarios, few runs |
 | 4. Build tooling | UAT-33 1+, 2- | Go tests |
-| 5. Wording against the approved design, decided after review by several agents | UAT-01 3+ (no copy action; the full fingerprint is shown and can be selected); UAT-25 1+ (no forward action; a card is a link that can be passed on); UAT-27 4- (decided by gates, not by an installed test) | Decide, record as L22-xx, report to the owner. None is dropped without a record |
+| 5. Wording against the approved design, reviewed by three agents | UAT-01 3+; UAT-25 1+; UAT-27 4- | Decided: L22-14 (a small change), L22-15 (a recorded limit), L22-16 (a check on the packaged executables) |
+
+Corrections by the acceptance reviewer (2026-12-24): UAT-07 3- and UAT-15 3- are treated as group 2 (a case is probably
+missing); UAT-16 4- and UAT-22 3- also need an installed step (group 3); the "no screen" remarks at UAT-02 7- and
+UAT-22 2+ are out of date, since the import screen exists and `manifest` uses it.
