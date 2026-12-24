@@ -10,7 +10,7 @@ documents it points to. It is a map, not evidence: evidence lives in
 `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`, `doc/TODO.txt`,
 `doc/assurance-matrix.md` and the commit messages.
 
-Last updated: 2026-12-23 23:00 (batch over 217944f0: pastes, identity reset, store passphrase after unlock; its full gates run again).
+Last updated: 2026-12-24 00:15 (12414a4d pushed after full gates; `uat` and `manual` pass on it; `uat-relay` queued).
 
 ## 0. Read first, in this order
 
@@ -57,6 +57,19 @@ Last updated: 2026-12-23 23:00 (batch over 217944f0: pastes, identity reset, sto
 ## 2. State (existing baseline, with 2026-12-18 amendment)
 
 **Latest owner direction:** MVP-S01–S12 and MVP-BUILD-01 approved (2026-12-18). New work UVS-00–11, UVS-BUILD-01 and UAT-01–33 OPEN except as stated below. Static WF-01..10 documented in FINISH-PRODUCTION-MVP.md. Preserve all previous results as historical candidate evidence; current required gates must re-run on exact candidate.
+
+**Update 2026-12-24 00:15 (goes before the entries below where they differ):**
+
+- `origin/main` = 12414a4d, full gates passed 2026-12-23 23:33. It holds the whole batch of the next entry.
+- Test network on the package of 12414a4d (sha256 `fde663fc...2dd7`, clean tree): `uat` 154 of 154 steps, `manual` 64 of
+  64. A105 is confirmed fixed on the installed app. `uat` has no step for an identity reset or a paste. `uat-relay` is
+  queued (lane D, both slots) and has never run; lane A starts no VM job until it has ended.
+- Lane E: slow typing in a very long message is a cost that grows as the square of the text (`nub` over the cursor
+  stops, and each unmatched `[` read to the end of the line). Fix written and reviewed; measurement and suites run.
+- Lane A: three of the four known-answer statements of the X25519 proof files were false: RFC 7748 values copied to the
+  wrong places (L22-12). The third entry of `test/vectors/rfc/x25519-rfc7748.json` had the same fault. The product's
+  X25519 is not affected: its own tests use other copies of the vectors. Gate runs of X25519, MLKEM768, Ed25519 and VRF
+  are in progress.
 
 **Update 2026-12-23 21:45 (goes before the entries below where they differ):**
 
