@@ -28,11 +28,18 @@ func init() {
 			LANs:    []testnet.LAN{{Name: "a", Index: 1}},
 			Clients: []testnet.Client{{Name: "a1", LAN: "a", Host: 10}, {Name: "a2", LAN: "a", Host: 11}},
 		},
-		clients:  tnAppClient,
+		clients:  tnPowerClient,
 		run:      tnUATPower,
 		deadline: 40 * time.Minute,
 		reboots:  true,
 	}
+}
+
+// tnPowerClient is tnAppClient with its data on the disk.
+func tnPowerClient(c testnet.Client) testnet.ClientOptions {
+	o := tnAppClient(c)
+	o.DiskData = true
+	return o
 }
 
 func tnUATPower(r *tnRun) {
@@ -58,7 +65,8 @@ const (
 
 // uatPrepareScript leaves a synced file and a synced replacement for it.
 // It runs before the product's write: a sync after that write would keep it.
-const uatPrepareScript = "echo old > " + uatRenamed + " && echo new > " + uatRenamed + ".new && sync"
+const uatPrepareScript = `[ "$(findmnt -no FSTYPE -T /work/data)" = ext4 ] || ` +
+	`{ echo "the data directory is not on the disk"; exit 1; }; ` + "echo old > " + uatRenamed + " && echo new > " + uatRenamed + ".new && sync"
 
 // uatCutLines write one file and rename another, both without any sync.
 func uatCutLines(mark string) string {

@@ -44,3 +44,13 @@ func TestNoRebootUnlessAsked(t *testing.T) {
 		t.Error("a VM with no reboot was cut")
 	}
 }
+
+// Only a client with DiskData gets the data directory on the disk.
+func TestDataDisk(t *testing.T) {
+	if dataDisk(false) != "" || !strings.Contains(dataDisk(true), "mount --bind /var/lib/uat-data /work/data") {
+		t.Error("dataDisk")
+	}
+	if out, err := exec.Command("bash", "-n", "-c", dataDisk(true)).CombinedOutput(); err != nil {
+		t.Errorf("bash -n: %v %s", err, out)
+	}
+}

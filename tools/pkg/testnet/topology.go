@@ -316,6 +316,7 @@ type ClientOptions struct {
 	Args       []string          // client arguments
 	StartApp   bool              // start the client at boot (otherwise only by ctl)
 	Package    Package           // the dist/ package the VM installs and runs (required)
+	DiskData   bool              // keep /work/data on the VM's disk (/work is a tmpfs: a reboot empties it)
 }
 
 // checkClient returns the LAN of the client when the topology and the package
@@ -451,7 +452,7 @@ export -f app_start app_stop conf_set say
 ip -br addr > /output/net-addr.txt 2>&1
 `, t.Address(c), l.Gateway(), DNSAddr, InstallDir, InstallDir, InstallDir, InstallDir, InstallDir, InstallDir,
 		ShellQuote(o.Package.Target), ShellQuote(o.Package.File), ShellQuote(o.Package.SHA256), ShellQuote(o.Package.Root),
-		conf.String(), o.Rows, o.Cols, ShellQuote(o.Package.Installed()+"/bin/umbravox"), strings.Join(args, " "),
+		dataDisk(o.DiskData)+conf.String(), o.Rows, o.Cols, ShellQuote(o.Package.Installed()+"/bin/umbravox"), strings.Join(args, " "),
 		ShellQuote(o.Package.Installed()+"/bin/umbravox"),
 		ShellQuote(o.Package.Installed()+"/bin/umbravox"), ShellQuote(o.Package.Installed()+"/bin/umbravox"))
 	if o.StartApp {
@@ -464,6 +465,16 @@ app_stop
 cp -f /work/data/umbravox.log /output/umbravox.log 2>/dev/null || true
 `)
 	return b.String(), nil
+}
+
+// dataDisk mounts a directory of the root file system over the client's
+// data directory, so that it is there after a reboot.
+func dataDisk(on bool) string {
+	if !on {
+		return ""
+	}
+	return "mkdir -p /var/lib/uat-data && chmod 700 /var/lib/uat-data && sync && " +
+		"mount --bind /var/lib/uat-data /work/data || exit 11\n"
 }
 
 func configKey(s string) bool {

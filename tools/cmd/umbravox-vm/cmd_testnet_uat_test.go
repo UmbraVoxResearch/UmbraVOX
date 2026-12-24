@@ -138,6 +138,16 @@ func TestUATPower(t *testing.T) {
 	}
 }
 
+// Every client that is power cut keeps its data on the disk.
+func TestUATPowerDataOnDisk(t *testing.T) {
+	sc := tnScenarios["uat-power"]
+	for _, c := range sc.topo.Clients {
+		if !sc.clients(c).DiskData {
+			t.Errorf("%s keeps its data in a tmpfs", c.Name)
+		}
+	}
+}
+
 func TestUATNonce(t *testing.T) {
 	if n := tnNonce(); !regexp.MustCompile(`^[0-9a-z]{6}$`).MatchString(n) {
 		t.Errorf("nonce %q", n)
