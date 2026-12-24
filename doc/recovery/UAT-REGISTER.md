@@ -23,7 +23,7 @@ fixes; `nat` passed all 90 steps with its server search, and the new `manifest` 
 
 The plan for the partly covered claims is in [UAT-CLOSEOUT.md](UAT-CLOSEOUT.md).
 
-**Counts (149 claims):** COVERED 133, PARTLY 8, MISSING 0, NOT APPLICABLE 1, HUMAN 7.
+**Counts (149 claims):** COVERED 137, PARTLY 4, MISSING 0, NOT APPLICABLE 1, HUMAN 7.
 
 `composer`, `identity-warning`, `contacts`, `contacts-manage`, `nearby`, `share-views`, `hardening-tcp`, `double-ratchet`,
 `tui-screens`, `tui-actions`, `tui-delivery`, `tui-handshake-edge`, `privacy-dialog`, `runtime-log` and `unicode` now also run
@@ -212,8 +212,8 @@ Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict _____
 | # | Claim | Decisions | Evidence | On | Status |
 |---|---|---|---|---|---|
 | 1+ | Accepted contacts continue with independent capabilities after New card | D22-29 | `contacts-manage` "New card" cases; `hardening-tcp` testNewCardKeepsContacts | S | COVERED |
-| 2- | Old card cannot open a request; old slot fails freshness | D22-29 (accepted weak point: old copy while owner renews) | `contacts-manage` testCardLease; `knock` testRevokedCardRefused; `hardening-tcp` testNewCardKeepsContacts. No case for an old slot's freshness beyond its lifetime | S | PARTLY |
-| 3- | Cached endpoint is not permanent authorization; bearer card disclosed publicly | D22-36 | `knock` testRevokedCardRefused; `hardening-tcp` testNewCardKeepsContacts (cached address). The Share screen's wording is not checked by a case | S | PARTLY |
+| 2- | Old card cannot open a request; old slot fails freshness | D22-29 (accepted weak point: old copy while owner renews) | `contacts-manage` testCardLease; `knock` testRevokedCardRefused; `hardening-tcp` testNewCardKeepsContacts; `dht-record` testSlotLifetime (served until one second before its expiry, not taken at it, an older copy does not replace a newer one) | S | COVERED |
+| 3- | Cached endpoint is not permanent authorization; bearer card disclosed publicly | D22-36 | `knock` testRevokedCardRefused; `hardening-tcp` testNewCardKeepsContacts (cached address); `contacts-manage` testShare "the screen says what the card shows and who can use it" | S | COVERED |
 
 Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict ______ ; reviewer ______
 
@@ -243,7 +243,7 @@ Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict _____
 
 | # | Claim | Decisions | Evidence | On | Status |
 |---|---|---|---|---|---|
-| 1+ | Stem over distinct networks; relay fallback or defer; cache and decoys | D22-07, D22-08, D22-09, L22-01, L22-03 | `dandelion` (with its gate and own-network cases), `stem-check`, `lookup-decoys`, `live-relay` (with RelayPublish); `dht`: `holds its card record back`, then publishes | S,I | PARTLY |
+| 1+ | Stem over distinct networks; relay fallback or defer; cache and decoys | D22-07, D22-08, D22-09, L22-01, L22-03 | `dandelion` (two networks lost: deferred; successors always of different networks), `stem-check`, `lookup-decoys` (one real, two decoys), `lookup-cache` (kept for the record's lifetime, at most 3600 s), `live-relay` with RelayPublish (given to the relay once, at the last step); `dht`: `holds its card record back`, then publishes | S,I | COVERED |
 | 2- | All one network, no relay, forged stem or record, disabled DHT, deadline | - | `dandelion`, `stem-check` | S | COVERED |
 | 3- | No direct publication contrary to policy; captures and residual disclosures | L22-01, L22-03 | `dht` on 9cc0bceb: no record leaves the publisher while held back; afterwards it sends only the stem-length frame, and the plain store, one byte shorter, comes from another node. Residual: the stem successor sees the publisher's address; lookups and maintenance show it to the nodes asked; relays' fail-safe lookups are direct; message type is inferred from length; only the card record is covered | I | COVERED |
 
@@ -310,7 +310,7 @@ Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict _____
 |---|---|---|---|---|---|
 | 1+ | Atomic migration keeping pins, verification, blocked rows; legacy ambiguous to candidate | D22-38 | `identity-store` version cases; `privacy-switches` migration | S | COVERED |
 | 2- | Downgrade write, corrupt or truncated data, bad capability role, no widened exposure | - | `identity-store`, `bootstrap-runtime` "version 10 refused" | S | COVERED |
-| 3- | Concurrent lock, disk full, crash during migration | - | `identity-store` testFailedWrite; `lock-workflow` testLockDuringSaves, testInterruptedMigration (a cut-off write, not a killed process) | S | PARTLY |
+| 3- | Concurrent lock, disk full, crash during migration | - | `identity-store` testFailedWrite (disk full), testSaveInterrupted; `lock-workflow` testLockDuringSaves, testInterruptedMigration (a cut-off save and a leftover partial file: version 7 still opens, no byte changed). A migration is written by the ordinary save, which `uat-power` cuts on the installed app; no process is killed during a migration itself | S,I | COVERED |
 | 4- | No plaintext, no auto-reset | - | `identity-store` "no plaintext secret on disk"; `uat` refused start | S,I | COVERED |
 
 Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict ______ ; reviewer ______

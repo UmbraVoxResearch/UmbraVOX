@@ -422,7 +422,121 @@ they may **Remove** the old one.
   it.
 - There is no export of the identity, no escrow and no second device support.
 
-## 14. Troubleshooting
+## 14. Update to a newer package
+
+Your identity, contacts and settings are in the data folder, not in the
+program folder.
+
+1. Quit UmbraVOX.
+2. Back up (section 13), and keep that copy apart.
+3. Get the new package, check it and unpack it (section 2). If it would
+   unpack over the old program folder, unpack it somewhere else.
+4. Start the new program as before, with the same `--data FOLDER` if you use
+   one.
+
+A newer version may change the store's format when it first saves. An older
+version then refuses it.
+
+To go back: quit, put the copy from step 2 back into the data folder, and
+start the old program. Contacts, blocks and settings changed since the copy
+are lost, and a new card or a reset made since is undone. Opening a newer
+store with an older version is not supported. There is no automatic update.
+
+## 15. Run a starting node or a relay
+
+This is for people who help others connect. Give either one a data folder of
+its own, not your everyday identity. There is no public list: give your entry
+to your users yourself, over a channel they trust. An entry is
+`host:port#key`; the key in it is public.
+
+Both can write a configuration file with everything off (mode 0600, never
+over an existing one):
+
+    bin/umbravox config init --role bootstrap --data FOLDER
+    bin/umbravox config init --role relay --data FOLDER
+
+The configuration file must be yours and others must not be able to write it.
+
+### 15.1 Starting node
+
+A starting node is the normal program, left running and unlocked in a
+terminal (a terminal multiplexer keeps it open). `umbravox-headless` does not
+run one. In `FOLDER/config`:
+
+    dht = on
+    dht_bootstrap_node = on
+    advertised_endpoint = node.example.org:7853
+
+Then start `bin/umbravox --data FOLDER`. To start without typing, the key
+`passphrase_file` names a file of mode 0600 holding the passphrase; whoever
+reads that file and the data folder has this identity.
+
+- **Entry:** printed at start as `Network: DHT bootstrap entry: host:port#key`
+  and shown in the status line. The host is the first `advertised_endpoint`.
+- **Port:** TCP **7854** must be reachable from outside (firewall, and a port
+  forward behind NAT). With `advertised_endpoint` set, the chat port (7853, or
+  `port`) is opened too.
+- **Key:** its own random key, kept in the encrypted identity store, so the
+  entry stays the same across restarts.
+- **New key:** start a new data folder and give users the new entry. Resetting
+  the identity does not change it.
+- **Stop:** Ctrl+Q. Locking (Ctrl+L) also stops it.
+- **To see that it works:** from another computer, add the entry there and
+  turn on Internet discovery. Network Diagnostics there should not stay at
+  "Joining: no other node reached yet".
+
+### 15.2 Relay
+
+    bin/umbravox relay --data FOLDER --key-file FOLDER/relay.key --port 7855 --host relay.example.org
+
+It opens no identity store, contacts or chat, and needs no passphrase. The
+same settings can be `relay_key_file`, `relay_port` and `relay_host` in the
+file.
+
+- **What it prints:** `Relay entry: host:port#key`, then
+  `Public relay running (no identity store, no contacts, no chat).` Without
+  `--host` the entry says `<host>`: put your host name there.
+- **Key:** `relay.key`, created with mode 0600 if missing and never
+  overwritten. The relay refuses to start if others can read it. Back it up
+  somewhere safe: a lost key means a new entry.
+- **Port:** TCP 7855 (or yours) must be reachable from outside.
+- **Limits** (fixed): about 1500 open connections, about 250 from one address,
+  fewer if the system allows fewer open files; 64 waiting connections per
+  client key; a connection waits about an hour; one relayed connection carries
+  at most 64 MiB, lasts at most 24 hours and closes after 2 hours of silence.
+- **To see that it works:** two users enter the entry (section 5.3), one in
+  relay-only, and chat. Network Diagnostics then counts the conversation as
+  "through a relay". The relay prints nothing about connections.
+- **Stop:** Ctrl+C.
+- **Listed or publishing (both off):** `relay_announce = on` publishes the
+  entry in the discovery network, where anyone can list it; it needs
+  `relay_host` and `dht_bootstrap`. `relay_publish = on` publishes users'
+  records without listing the relay; it needs `dht_bootstrap`. With either,
+  TCP 7854 (`relay_dht_port`) must be reachable too, and other nodes see the
+  relay's address.
+
+### 15.3 A new or a stolen key
+
+- **New relay key:** stop the relay, move `relay.key` away, start it again. It
+  prints a new entry. Every user must remove the old entry and add the new one
+  by hand; nothing tells them.
+- **Stolen key:** someone holding it can pretend to be your relay or node to
+  whoever still has the old entry, and then sees addresses and timing, not
+  message text. Nothing can revoke it from here. Make a new key and tell your
+  users to remove the old entry.
+- **If you sign lists** (`bin/umbravox bootstrap keygen --key-file PATH`, then
+  `bin/umbravox bootstrap sign --key-file PATH --list PATH`): keep the signer
+  key offline. If it is stolen, users have to remove that list themselves.
+
+### 15.4 What is logged
+
+A relay writes no log. It sees each client's address, which connections it
+joins and when, and how much they carry, but not the message text. A starting
+node sees the addresses of the nodes that talk to it. Its runtime log is off
+unless `debug_log = on`; do not share it without reading it. Your system,
+firewall or provider may keep records of their own.
+
+## 16. Troubleshooting
 
 | What you see | What it means and what to do |
 |---|---|
@@ -456,7 +570,7 @@ The runtime log is **off**. It is turned on in Settings, Advanced, **a**, and
 records event names and some connection details. Do not share it without
 reading it.
 
-## 15. What UmbraVOX does not do
+## 17. What UmbraVOX does not do
 
 - It has not been independently verified.
 - No delivery while the other side is away, and no message history.

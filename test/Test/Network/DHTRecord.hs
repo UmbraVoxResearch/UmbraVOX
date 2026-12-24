@@ -87,6 +87,7 @@ runTests = do
                 , testDHTRejectsRaw
                 , testDHTRejectsExpired
                 , testDHTRejectsReplay
+                , testSlotLifetime
                 , testDHTRejectsForeignRecords rec
                 , testSlotKeys
                 , testPresence rec
@@ -276,6 +277,38 @@ testDHTRejectsReplay = do
                     putStrLn ("  FAIL: replay lost record: " ++ show other)
                     pure False
 
+-- | UAT-15: a slot's record is served up to its expiry and not at it, is not
+-- taken at or after it, and an older copy does not replace a newer one.
+testSlotLifetime :: IO Bool
+testSlotLifetime = do
+    let node = newDHTState defaultDHTConfig { dhtBootstrapNodes = [] }
+            (BS.replicate 32 0x11) Nothing
+        sender = NodeId (BS.replicate 32 0x22)
+        rec ts = slotRecord ts (now + 3600) >>= either (ioError . userError . show) pure
+        put st (key, r) at = () <$ handleMessage st (Store sender key (encodeRecord r)) at
+        got st key at = do
+            r <- handleMessage st (FindValue sender key) at
+            pure $ case r of
+                Just (FindValueReply _ (Right bytes)) -> either (const Nothing) Just (decodeRecord bytes)
+                _ -> Nothing
+    first@(key, old) <- rec (now - 10)
+    newer@(_, new) <- rec now
+    st <- node
+    put st first now
+    a <- assertEq "served one second before its expiry, not at it"
+        (Just old, Nothing) =<< ((,) <$> got st key (now + 3599) <*> got st key (now + 3600))
+    late <- node
+    put late newer (now + 3600)
+    b <- assertEq "a record handed over at its expiry is not taken" Nothing =<< got late key now
+    st2 <- node
+    put st2 newer now
+    put st2 first now
+    c <- assertEq "an older copy does not replace a newer one" (Just new) =<< got st2 key now
+    later@(_, latest) <- rec (now + 1)
+    put st2 later now
+    d <- assertEq "control: a later copy does replace it" (Just latest) =<< got st2 key now
+    pure (a && b && c && d)
+
 -- | Presence v2 storage rule: a valid record in another namespace, and a
 -- presence record under a key other than its owner's slot key (an attempt
 -- to write someone else's slot), are not stored.
@@ -388,6 +421,8 @@ testPresence other = do
                         (Left (RecordMalformed "not a presence record")) otherNs
                     expired <- openPresence identityPub keys (now + 3600) bytes
                     k5 <- assertEq "expired record rejected" (Left RecordExpired) expired
+                    lastSecond <- openPresence identityPub keys (now + 3599) bytes
+                    k9 <- assertEq "opens one second before its expiry" (Right endpoints) lastSecond
                     -- Ciphertext changed and re-signed with the slot key (a
                     -- holder of the capability, e.g. the reader itself):
                     -- the record signature holds, decryption does not.
@@ -419,7 +454,7 @@ testPresence other = do
                     pol <- routingPolicy st msg
                     k8 <- assertEq "presence store classified stem-route" DHTStemRoute pol
                     pure (p0 && a && b && c && d && g && k1 && k2 && k3 && k4 && k5
-                          && k6 && k7 && k8)
+                          && k6 && k7 && k8 && k9)
                 got -> do
                     putStrLn ("  FAIL: presence FindValue returned " ++ show got)
                     pure False

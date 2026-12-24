@@ -421,7 +421,14 @@ testShare = do
     secrets <- mapM toByteString [ikEd25519Secret ik, ikX25519Secret ik]
     b <- assertEq "no private key is in the link" [False, False]
         [ concatMap (printf "%02x") (BS.unpack s) `isInfixOf` link | s <- secrets ]
-    pure (a && b)
+    -- UAT-15, D22-36: the screen says who can use the card and what it shows.
+    body <- bodyOf st
+    c <- assertEq "the screen says what the card shows and who can use it" [True, True, True]
+        (map (`isInfixOf` body)
+            [ "Public: your keys, "
+            , ", " ++ show (length longEndpoints) ++ " address(es)."
+            , "No private key. Whoever gets it can send\nyou a request. Valid until " ])
+    pure (a && b && c)
 
 testNewCard :: IO Bool
 testNewCard = do
