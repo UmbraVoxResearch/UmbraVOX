@@ -22,5 +22,5 @@ against a deliberate product fault. Still PARTLY from these groups: UAT-05 3-, 1
 steps on the installed app closed 11 claims of group 3; after a product fault was fixed, `manifest`
 closed UAT-17 1+ and 22 3- too. Suite cases then closed
 15 2-, 15 3-, 18 1+ and 24 3-. 05 3-, 26 1+ and 32 2+ were closed on
-the installed app (`journeys` 128, `nat` 190, `manual` 98 on da4af668). 3 claims are PARTLY, all by one fault: 14 5-, 02 1+
-and 23 2+ (consent per network, D02-B, found in the review: L22-17, being fixed).
+the installed app (`journeys` 128, `nat` 190, `manual` 98 on da4af668). No claim is PARTLY any more: the last
+3 (14 5-, 02 1+, 23 2+: consent per network, D02-B, L22-17) closed with the scenario `nearby`, 159 of 159 steps on 59bd74e0.

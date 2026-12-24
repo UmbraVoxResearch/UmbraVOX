@@ -23,7 +23,7 @@ fixes; `nat` passed all 90 steps with its server search, and the new `manifest` 
 
 The plan for the partly covered claims is in [UAT-CLOSEOUT.md](UAT-CLOSEOUT.md).
 
-**Counts (149 claims):** COVERED 138, PARTLY 3, MISSING 0, NOT APPLICABLE 1, HUMAN 7.
+**Counts (149 claims):** COVERED 141, PARTLY 0, MISSING 0, NOT APPLICABLE 1, HUMAN 7.
 
 `composer`, `identity-warning`, `contacts`, `contacts-manage`, `nearby`, `share-views`, `hardening-tcp`, `double-ratchet`,
 `tui-screens`, `tui-actions`, `tui-delivery`, `tui-handshake-edge`, `privacy-dialog`, `runtime-log` and `unicode` now also run
@@ -48,7 +48,7 @@ Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict _____
 
 | # | Claim | Decisions | Evidence | On | Status |
 |---|---|---|---|---|---|
-| 1+ | LAN and Internet are toggled separately and each consent is remembered | D02-B, MVP-S02, L22-07 | `journeys` J2, J3 (`opt-in is remembered`, `opt-out is remembered`); `privacy-switches`. D02-B also asks for consent per network, which the app did not have: product fault found 2026-12-24, being fixed (L22-17) | I,S | PARTLY |
+| 1+ | LAN and Internet are toggled separately and each consent is remembered | D02-B, MVP-S02, L22-07 | `journeys` J2, J3 (`opt-in is remembered`, `opt-out is remembered`); `privacy-switches`. Consent per network (D02-B, L22-17; a fault found and fixed 2026-12-24): scenario `nearby` a to f: on and remembered at A, silent at B until turned on there, off at A forgets A only; Internet discovery stays as it was | I,S | COVERED |
 | 2+ | Changing one does not disable unrelated consent | L22-07 (request setting no longer switches discovery off) | `privacy-switches`, `reach-mode` "a request change leaves LAN and DHT as they are" | S | COVERED |
 | 3+ | Advanced controls | D22-40, D22-06, L22-08 | `lan`: Find Nearby, nearby requests and findable are separate settings, each with its effect; `uat-relay`: relay-only refuses findable; `nearby`, `privacy-dialog`, `self-announce` | I,S | COVERED |
 | 4- | First-run packet capture shows nothing | - | `journeys` J1 with per-port counters; control J2 | I | COVERED |
@@ -203,7 +203,7 @@ Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict _____
 | 2- | Spoofed or malformed DNS-SD, flood, TTL | - | `mdns` | S | COVERED |
 | 3- | No stable identity advertised | D22-39 | `nearby` "no identity key in the announcement"; `mdns` "instance label is not the display name" | D,S | COVERED |
 | 4- | LAN off sends no packets | - | `lan` opt-out, `journeys` J2 (controls) | I | COVERED |
-| 5- | No auto-trust; wrong interface | - | `nearby` testSources, testRefusedWhenOff, testForeignSource. `nearby` testRequestAndAccept: a request is no contact. Filtering is by source address and the sending interface is the one the route picks, a VPN too (L22-17, being fixed) | S | PARTLY |
+| 5- | No auto-trust; wrong interface | - | `nearby` testSources, testRefusedWhenOff, testForeignSource. `nearby` testRequestAndAccept: a request is no contact. Scenario `nearby` (L22-17): announced on the consented network's link only, nothing on the other one or into a tunnel that takes the default route, where turning it on is refused (g); a request and an announcement from outside the subnet arrive and are ignored, the same from inside work (h) | S,I | COVERED |
 
 Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict ______ ; reviewer ______
 
@@ -296,7 +296,7 @@ Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict _____
 | # | Claim | Decisions | Evidence | On | Status |
 |---|---|---|---|---|---|
 | 1+ | Lock and exit stop networking and release sessions | - | `uat` lock steps; `lock-workflow` quit cases | I,S | COVERED |
-| 2+ | Unlock resumes remembered preferences under consent | - | `uat`: `a1 announces again after the unlock`, on the same network; on another one it did so too (L22-17, being fixed) | I | PARTLY |
+| 2+ | Unlock resumes remembered preferences under consent | - | `uat`: `a1 announces again after the unlock`, on the same network; scenario `nearby` d: locked and unlocked on a network without consent it stays silent and says why (L22-17) | I | COVERED |
 | 3- | Late callback; outgoing and pending requests closed | - | `lock-workflow` | S | COVERED |
 | 4- | No secrets in logs or files; unlocked store does not auto-publish | - | `uat` disk search before the lock and while locked (control found), silence while locked; `runtime-log`, `lock-workflow` log lines | I,S | COVERED |
 | 5- | Wrong passphrase keeps it locked | - | `uat`: `a1 stays locked` | I | COVERED |
