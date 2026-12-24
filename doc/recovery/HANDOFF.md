@@ -87,6 +87,11 @@ Last updated: 2026-12-24 05:20 (merging all lanes into one; `dht` passes; no cla
   (`nearby-network.md`). UAT-02 1+ and 23 2+ went back to PARTLY; the last installed-app
   steps passed on da4af668 (`manual` 98, `nat` 190, `journeys` 128), so only the 3 claims of this fault are left. **The complete `./uv verify` passed 2026-12-24 on
   45542030: 56 of 56 modules, one run, one tree** (no proof or csrc file changed since); the reviewer documents say so.
+- Pushed on the owner's request, 2026-12-24 evening, WITHOUT the full gates (`main` stays at the gated 62203d82):
+  `wip/2026-12-24-lead` (everything combined after 62203d82) and `wip/2026-12-24-nearby-consent` (snapshot of the
+  uncommitted L22-17 fix in lane-c: 21 suites pass, one format fault, strict run, installed-app scenario and full gates
+  still open; do not merge the snapshot, take the finished patch from lane-c). Then: scenario `nearby` in lane-b
+  (work order `build/test-tmp/agents/nearby-scenario.md` there), full gates, push to `main`, release candidate runs.
 - Pushed on the owner's request, 2026-12-24 05:00, WITHOUT the full gates: branch `wip/2026-12-24-lead` (the combined
   commits after 12414a4d) and snapshots of unfinished work, `wip/2026-12-24-lane-a` (proofs), `-lane-c` (durable
   saves), `-lane-d` (`uat-power` disk), `-lane-e` (acceptance claims), `-lane-f` (fingerprint copy, package check).
