@@ -10,7 +10,7 @@ documents it points to. It is a map, not evidence: evidence lives in
 `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`, `doc/TODO.txt`,
 `doc/assurance-matrix.md` and the commit messages.
 
-Last updated: 2026-12-24 03:25 (12414a4d pushed after full gates; `uat`, `uat-relay` and `manual` pass on it).
+Last updated: 2026-12-24 05:20 (merging all lanes into one; `dht` passes; no claim is without a test).
 
 ## 0. Read first, in this order
 
@@ -66,10 +66,13 @@ Last updated: 2026-12-24 03:25 (12414a4d pushed after full gates; `uat`, `uat-re
   95 steps on its first run. Steps for identity reset, pasting and a capture of the relay's
   link were added since: `uat-relay` passed 110 of 110 on 01561f9c; on 84d67edd `uat` passed 327 of 327 and
   the new `uat-crash` 89 of 89.
-- Before the candidate, claims with no test: UAT-18 3-, UAT-21 2+, UAT-26 3- (lane B: steps written, `nat`, `manifest`
-  and `dht` queued on 9cc0bceb). UAT-01 7- is done: a reseed that failed could be forgotten (A106), fixed.
-- `manifest` passed all 77 steps and `nat` all 90 on 9cc0bceb; `dht` is queued. The 51 partly covered claims are sorted in
-  [UAT-CLOSEOUT.md](UAT-CLOSEOUT.md): lane E takes groups 1, 2 and 4; group 3 (installed app) follows on lanes B and D.
+- **Owner, 2026-12-24: no new features, so merge, test and push, then ONE lane.** Lanes A, C, D, E and F finish the job
+  they have, deliver and stop; B has stopped. Everything is combined on `lead`, gated once and pushed. After that one lane
+  does, in this order: `uat-power` (red without the save fix, then green), the installed-app steps of group 3 in
+  UAT-CLOSEOUT.md, the full `./uv verify`, the reviewer documents, then the candidate runs.
+- No claim is without a test any more (UAT-18 3-, UAT-21 2+, UAT-26 3- closed). UAT-01 7- is done: a reseed that failed could be forgotten (A106), fixed.
+- `manifest` passed all 77 steps, `nat` all 90 and `dht` all 122 on 9cc0bceb. The 50 partly covered claims are sorted in
+  [UAT-CLOSEOUT.md](UAT-CLOSEOUT.md): lane E takes groups 1, 2 and 4; group 3 (installed app) follows in the single lane.
 - The next push does not wait for the proofs: full gates once lane C's save fix is combined.
 - Pushed on the owner's request, 2026-12-24 05:00, WITHOUT the full gates: branch `wip/2026-12-24-lead` (the combined
   commits after 12414a4d) and snapshots of unfinished work, `wip/2026-12-24-lane-a` (proofs), `-lane-c` (durable

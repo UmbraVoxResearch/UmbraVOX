@@ -23,7 +23,7 @@ fixes; `nat` passed all 90 steps with its server search, and the new `manifest` 
 
 The plan for the partly covered claims is in [UAT-CLOSEOUT.md](UAT-CLOSEOUT.md).
 
-**Counts (149 claims):** COVERED 89, PARTLY 50, MISSING 2, NOT APPLICABLE 1, HUMAN 7.
+**Counts (149 claims):** COVERED 91, PARTLY 50, MISSING 0, NOT APPLICABLE 1, HUMAN 7.
 
 `composer`, `identity-warning`, `contacts`, `contacts-manage`, `nearby`, `share-views` and `hardening-tcp` now also run
 in the strict build (`./uv test secure-mvp-strict`): where a row below gives them as D, read D,S.
@@ -244,7 +244,7 @@ Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict _____
 |---|---|---|---|---|---|
 | 1+ | Stem over distinct networks; relay fallback or defer; cache and decoys | D22-07, D22-08, D22-09, L22-01, L22-03 | `dandelion` (with its gate and own-network cases), `stem-check`, `lookup-decoys`, `live-relay` (with RelayPublish); `dht`: `holds its card record back`, then publishes | S,I | PARTLY |
 | 2- | All one network, no relay, forged stem or record, disabled DHT, deadline | - | `dandelion`, `stem-check` | S | COVERED |
-| 3- | No direct publication contrary to policy; captures and residual disclosures | - | No packet capture distinguishes stem from direct Store on the installed network | - | MISSING |
+| 3- | No direct publication contrary to policy; captures and residual disclosures | L22-01, L22-03 | `dht` on 9cc0bceb: no record leaves the publisher while held back; afterwards it sends only the stem-length frame, and the plain store, one byte shorter, comes from another node. Residual: the stem successor sees the publisher's address; lookups and maintenance show it to the nodes asked; relays' fail-safe lookups are direct; message type is inferred from length; only the card record is covered | I | COVERED |
 
 Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict ______ ; reviewer ______
 
@@ -330,7 +330,7 @@ Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict _____
 |---|---|---|---|---|---|
 | 1+ | Independent deployment with separate keys, rotation, health, limits | MVP-S10 | `dht`/`nat` run both roles; `relay-runtime` key file. Rotation and health: no check | I,S | PARTLY |
 | 2- | Wrong permissions or role refused; no shared secrets | - | `relay-runtime` key file mode, `options` role file | S | COVERED |
-| 3- | Server capture or logs hold no contact registry or payload | L22-04 | No inspection of a server's disk or log after traffic | - | MISSING |
+| 3- | Server capture or logs hold no contact registry or payload | L22-04 | `nat` (relay) and `dht` (two nodes) on 9cc0bceb: disk, journal and console hold no message text, fingerprint or display name (with controls). The relay keeps its key file and configuration; nodes keep identity store, configuration and an event log with redacted values. Residual: a running relay sees client addresses and timing; the search covers the written forms, not other encodings | I | COVERED |
 | 4- | Compromised service key revoked locally | D22-21 | Removing a signer: `bootstrap-runtime`; no relay removal step | S | PARTLY |
 | 5+ | Operator runbooks | - | Reviewer | - | HUMAN |
 
