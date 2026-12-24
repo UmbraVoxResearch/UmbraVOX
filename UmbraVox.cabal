@@ -337,6 +337,7 @@ library
       UmbraVox.TUI.Diagnostics
       UmbraVox.TUI.Privacy
       UmbraVox.TUI.Contacts.ShareViews
+      UmbraVox.App.DurableFile
       UmbraVox.App.SharedFile
       UmbraVox.Runtime.BootstrapSign
       UmbraVox.Runtime.RelayNode

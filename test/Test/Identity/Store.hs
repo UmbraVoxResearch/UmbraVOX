@@ -2,16 +2,19 @@
 -- | Tests for UmbraVox.Identity.Store (MVP-ID-02).
 module Test.Identity.Store (runTests) where
 
-import Control.Concurrent (threadDelay)
-import Control.Exception (IOException, bracket, try)
+import Control.Concurrent (forkIO, killThread, newEmptyMVar, putMVar, takeMVar, threadDelay)
+import Control.Exception
+    ( AsyncException(..), ErrorCall(..), IOException, SomeException, bracket, finally, throwIO, try )
 import Control.Monad (forM, void)
 import Data.Bits (xor, (.&.))
+import Data.IORef (modifyIORef, newIORef, readIORef, writeIORef)
+import Foreign.C.Error (eINVAL, eIO, eNOTSUP, errnoToIOError)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as C8
 import qualified Data.Map.Strict as Map
 import System.Directory
-    ( createDirectoryIfMissing, listDirectory, removeDirectoryRecursive )
-import System.FilePath ((</>))
+    ( createDirectoryIfMissing, doesFileExist, listDirectory, removeDirectoryRecursive, renameFile )
+import System.FilePath (takeDirectory, (</>))
 import System.IO (hFlush, stdout)
 import System.Posix.Files (fileMode, getFileStatus)
 import System.Posix.Resource
@@ -19,6 +22,7 @@ import System.Posix.Resource
 import System.Posix.Signals (Handler(..), installHandler, sigXFSZ)
 
 import Test.Util (assertEq, getProjectTmpDir, strToBS, together)
+import UmbraVox.App.DurableFile (Steps(..), createFile, realSteps, replaceFile, syncDirectoryWith)
 import UmbraVox.Crypto.SecureBytes (fromByteString, toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..), generateIdentityKey)
 import UmbraVox.Identity.Pin (InvEndpoint(..), InvRelay(..), identityFingerprint)
@@ -53,6 +57,11 @@ runTests = do
         , testRelationshipMigration identity
         , testRelationshipStore (dir </> "relationship.store") identity
         , testFailedWrite (dir </> "full.store") identity
+        , testDirSyncFailed (dir </> "sync.store") identity
+        , testResetSyncFailed (dir </> "reset-sync.store") identity
+        , testSaveThrows (dir </> "throws.store") identity
+        , testSaveInterrupted (dir </> "killed.store") identity
+        , testDurableSteps (dir </> "steps")
         , testBlockAddRace (dir </> "race.store") identity
         , testNoTempLeft (dir </> "full") identity
         ]
@@ -745,6 +754,190 @@ testFailedWrite path identity = do
   where
     isWriteFailure (Left (StoreWriteFailed _)) = True
     isWriteFailure _ = False
+
+-- | Steps whose directory sync fails, as on a failing disk.
+noDirSync :: Steps
+noDirSync = realSteps { stepSyncDir = \_ -> ioError (userError "directory sync failed") }
+
+openStore :: FilePath -> String -> IO (Either StoreError IdentityStore)
+openStore path phrase = fromByteString (strToBS phrase) >>= unlockIdentityStore path
+
+pendingRow :: IO (StoredContact, BlockedKey)
+pendingRow = do
+    peer <- generateIdentityKey (BS.pack [65 .. 96]) (BS.pack [97 .. 128])
+    mfp <- identityFingerprint (ikEd25519Public peer) (ikX25519Public peer)
+    fp <- maybe (ioError (userError "no fingerprint")) pure mfp
+    pure ( StoredContact
+             { scFingerprint = fp, scEd25519Public = ikEd25519Public peer
+             , scX25519Public = ikX25519Public peer, scName = Nothing, scVerified = False
+             , scEndpoints = [], scCapability = BS.empty, scRelays = []
+             , scState = ContactPending, scCardToken = BS.empty }
+         , BlockedKey (ikEd25519Public peer) (ikX25519Public peer) )
+
+-- | A save whose directory sync fails is a failed save (L22-13): memory
+-- keeps what it had although the new file is in place, and the next
+-- successful save makes the file agree with memory again.
+testDirSyncFailed :: FilePath -> IdentityKey -> IO Bool
+testDirSyncFailed path identity = do
+    let phrase = "sync failure passphrase"
+    pw <- fromByteString (strToBS phrase)
+    eStore <- createIdentityStore path pw identity
+    case eStore of
+        Left e -> putStrLn ("  FAIL: sync store create: " ++ show e) >> pure False
+        Right store -> do
+            (row, key) <- pendingRow
+            added <- identityStoreAddPending store row
+            let failing = identityStoreWithSteps noDirSync store
+            accepted <- identityStoreAcceptContact failing row
+            blockedR <- identityStoreBlock failing key
+            states <- map scState <$> identityStoreContacts store
+            keys <- identityStoreBlocked store
+            a <- assertEq "a failed directory sync is a failed save"
+                (Right (), True, True) (added, isWriteFailure accepted, isWriteFailure blockedR)
+            b <- assertEq "memory keeps the pending row and blocks nothing" ([ContactPending], []) (states, keys)
+            next <- identityStoreSetSetting store "name" (Just (strToBS "n"))
+            again <- openStore path phrase
+            onDisk <- either (const (pure ([], [])))
+                (\s -> (,) <$> (map scState <$> identityStoreContacts s) <*> identityStoreBlocked s) again
+            c <- assertEq "after the next save the file agrees with memory"
+                (Right (), ([ContactPending], [])) (next, onDisk)
+            pure (and [a, b, c])
+  where
+    isWriteFailure (Left (StoreWriteFailed _)) = True
+    isWriteFailure _ = False
+
+-- | The names of the contacts' states in memory and in the file.
+memoryAndFile :: IdentityStore -> FilePath -> String -> IO ([ContactState], [ContactState])
+memoryAndFile store path phrase = do
+    here <- map scState <$> identityStoreContacts store
+    again <- openStore path phrase
+    there <- either (const (pure [])) (fmap (map scState) . identityStoreContacts) again
+    pure (here, there)
+
+-- | Any synchronous exception during a save is a failed save; an
+-- asynchronous one passes.  Both leave memory equal to the file.
+testSaveThrows :: FilePath -> IdentityKey -> IO Bool
+testSaveThrows path identity = do
+    let phrase = "throwing save passphrase"
+    pw <- fromByteString (strToBS phrase)
+    eStore <- createIdentityStore path pw identity
+    case eStore of
+        Left e -> putStrLn ("  FAIL: throwing store create: " ++ show e) >> pure False
+        Right store -> do
+            (row, _) <- pendingRow
+            _ <- identityStoreAddPending store row
+            let throwing ex = identityStoreWithSteps realSteps { stepSyncFile = \_ _ -> throwIO ex } store
+            sync <- try (identityStoreAcceptContact (throwing (ErrorCall "no random bytes")) row)
+            a <- assertEq "a thrown error is a failed save" True (isFailed sync)
+            b <- memoryAndFile store path phrase >>= assertEq "nothing changed" ([ContactPending], [ContactPending])
+            killed <- try (identityStoreAcceptContact (throwing ThreadKilled) row)
+            c <- assertEq "an asynchronous exception passes" (Left ThreadKilled) (either Left (const (Right ())) killed)
+            d <- memoryAndFile store path phrase >>= assertEq "nothing changed" ([ContactPending], [ContactPending])
+            good <- identityStoreAcceptContact store row
+            e <- memoryAndFile store path phrase >>= assertEq "the next save works"
+                ([ContactAccepted], [ContactAccepted])
+            f <- assertEq "and says so" (Right ()) good
+            pure (and [a, b, c, d, e, f])
+  where
+    isFailed :: Either SomeException (Either StoreError ()) -> Bool
+    isFailed (Right (Left (StoreWriteFailed _))) = True
+    isFailed _ = False
+
+-- | A thread killed while it saves is stopped only after memory and file
+-- agree.
+testSaveInterrupted :: FilePath -> IdentityKey -> IO Bool
+testSaveInterrupted path identity = do
+    let phrase = "killed save passphrase"
+    pw <- fromByteString (strToBS phrase)
+    eStore <- createIdentityStore path pw identity
+    case eStore of
+        Left e -> putStrLn ("  FAIL: killed store create: " ++ show e) >> pure False
+        Right store -> do
+            (row, _) <- pendingRow
+            _ <- identityStoreAddPending store row
+            inside <- newEmptyMVar
+            release <- newEmptyMVar
+            done <- newEmptyMVar
+            let slow = identityStoreWithSteps realSteps
+                    { stepRename = \from to -> putMVar inside () >> takeMVar release >> renameFile from to } store
+            saver <- forkIO (void (identityStoreAcceptContact slow row) `finally` putMVar done ())
+            takeMVar inside
+            _ <- forkIO (killThread saver)
+            threadDelay 100000
+            putMVar release ()
+            takeMVar done
+            memoryAndFile store path phrase
+                >>= assertEq "the save completed and memory has it" ([ContactAccepted], [ContactAccepted])
+
+-- | A reset whose directory sync fails keeps the old identity in the file
+-- as well as in memory, although the new one had been renamed into place.
+testResetSyncFailed :: FilePath -> IdentityKey -> IO Bool
+testResetSyncFailed path identity = do
+    let phrase = "reset sync passphrase"
+    pw <- fromByteString (strToBS phrase)
+    eStore <- createIdentityStore path pw identity
+    other <- generateIdentityKey (BS.pack [3 .. 34]) (BS.pack [35 .. 66])
+    case eStore of
+        Left e -> putStrLn ("  FAIL: reset store create: " ++ show e) >> pure False
+        Right store -> do
+            r <- identityStoreReplaceIdentity (identityStoreWithSteps noDirSync store) other
+            again <- openStore path phrase
+            let onDisk = either (const Nothing) (Just . ikX25519Public . identityStoreIdentity) again
+            a <- assertEq "the reset is refused" True (either (const True) (const False) r)
+            b <- assertEq "the file holds the old identity" (Just (ikX25519Public identity)) onDisk
+            later <- identityStoreSetSetting store "name" (Just (strToBS "n"))
+            c <- assertEq "the old handle still saves" (Right ()) later
+            pure (and [a, b, c])
+
+-- | The durable write: the order of its steps, the directories it creates,
+-- a file system that cannot sync a directory, and what a failure leaves.
+testDurableSteps :: FilePath -> IO Bool
+testDurableSteps root = do
+    createDirectoryIfMissing True root
+    seen <- newIORef []
+    let note x = modifyIORef seen (++ [x])
+        target = root </> "new" </> "deeper" </> "file"
+        content = strToBS "content"
+        recording = Steps
+            { stepSyncFile = \tmp _ -> do
+                written <- BS.readFile tmp
+                there <- doesFileExist target
+                note ("sync file " ++ show (written == content, there))
+            , stepRename = \from to -> note "rename" >> renameFile from to
+            , stepSyncDir = \d -> doesFileExist target >>= \there -> note ("sync dir " ++ d ++ " " ++ show there) }
+        fails = ioError (userError "step failed")
+        attempt act = either (const False) (const True) <$> (try act :: IO (Either IOException ()))
+    replaceFile recording "t.tmp" target content
+    order <- readIORef seen
+    a <- assertEq "write, sync, rename, then the directory and the parents of those created"
+        ( [ "sync file (True,False)", "rename" ]
+          ++ [ "sync dir " ++ d ++ " True" | d <- [root </> "new" </> "deeper", root </> "new", root] ] )
+        order
+    writeIORef seen []
+    replaceFile recording "t.tmp" target content
+    order2 <- readIORef seen
+    b <- assertEq "an existing directory is synced alone"
+        [ "sync file (True,True)", "rename", "sync dir " ++ (root </> "new" </> "deeper") ++ " True" ] order2
+    let refuses errno = attempt (syncDirectoryWith (\_ -> ioError (errnoToIOError "sync" errno Nothing Nothing)) root)
+    codes <- mapM refuses [eINVAL, eNOTSUP, eIO]
+    c <- assertEq "EINVAL and ENOTSUP are no failure, EIO is" [True, True, False] codes
+    let dir = takeDirectory target
+    failed <- mapM (\steps -> attempt (replaceFile steps "t.tmp" target (strToBS "other")))
+        [ realSteps { stepSyncFile = \_ _ -> fails }, realSteps { stepRename = \_ _ -> fails } ]
+    old <- BS.readFile target
+    left <- listDirectory dir
+    d <- assertEq "a failed sync or rename keeps the old file and leaves nothing"
+        ([False, False], content, ["file"]) (failed, old, left)
+    made <- attempt (createFile noDirSync "t.tmp" (dir </> "key") content)
+    left2 <- listDirectory dir
+    e <- assertEq "a new file whose directory sync fails is not there" (False, ["file"]) (made, left2)
+    first <- attempt (createFile realSteps "t.tmp" (dir </> "key") content)
+    second <- attempt (createFile realSteps "t.tmp" (dir </> "key") (strToBS "other"))
+    kept <- BS.readFile (dir </> "key")
+    mode <- fileMode <$> getFileStatus (dir </> "key")
+    f <- assertEq "a new file is owner-only and never overwritten"
+        (True, False, content, 0o600) (first, second, kept, mode .&. 0o777)
+    pure (and [a, b, c, d, e, f])
 
 -- | A block made while the same identity is being added wins: never both.
 testBlockAddRace :: FilePath -> IdentityKey -> IO Bool

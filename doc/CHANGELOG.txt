@@ -1,3 +1,8 @@
+Saved changes survive a power cut (2026-12-24; UNRELEASED)
+- Fixed: a power cut a few seconds after "accepted", "blocked", "removed" or
+  "Identity reset" could bring the old state back.
+- Fixed: a save that failed in an unexpected way could look done until restart.
+
 A failing random source (2026-12-24; UNRELEASED)
 - Security: if the system's random source failed at the wrong moment, the app
   could in rare cases go on with old random state. It now gives out nothing

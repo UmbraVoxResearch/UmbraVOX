@@ -105,6 +105,7 @@ module UmbraVox.Identity.Store
     , identityStoreContacts
     , identityStoreAcceptedContacts
     , identityStorePath
+    , identityStoreWithSteps
       -- * Contact management
     , identityStoreAddContact
     , identityStoreWithContacts
@@ -159,8 +160,10 @@ module UmbraVox.Identity.Store
     , deriveStoreKey
     ) where
 
-import Control.Exception (IOException, bracketOnError, finally, try)
-import Control.Monad (unless, void)
+import Control.Exception
+    ( IOException, SomeAsyncException, SomeException, catch, fromException, onException, throwIO, try
+    , uninterruptibleMask_ )
+import Control.Monad (unless)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as C8
@@ -173,16 +176,9 @@ import UmbraVox.Identity.Relationship (ContactState(..))
 import qualified Data.Map.Strict as Map
 import Data.Word (Word8, Word16)
 import System.Directory
-    ( createDirectoryIfMissing, doesDirectoryExist, doesFileExist
-    , removeFile, renameFile )
-import System.FilePath (takeDirectory)
-import System.IO (hClose, hFlush, openBinaryTempFile)
-import System.Posix.Files
-    ( ownerReadMode, ownerWriteMode, ownerModes, setFileMode
-    , unionFileModes )
-import System.Posix.IO (closeFd, handleToFd)
-import System.Posix.Unistd (fileSynchronise)
+    ( doesFileExist )
 
+import UmbraVox.App.DurableFile (Steps, realSteps, replaceFile)
 import qualified UmbraVox.Crypto.Generated.FFI.GCM as GCMFFI
 import qualified UmbraVox.Crypto.Generated.FFI.HKDF as HKDFFFI
 import UmbraVox.Crypto.Random (randomBytes)
@@ -210,7 +206,8 @@ data StoreError
     | StoreTooLarge
       -- ^ Input or decoded payload exceeds a bound.
     | StoreWriteFailed !String
-      -- ^ Atomic write failed; the previous file is preserved.
+      -- ^ The write failed.  The previous file is preserved unless only the
+      -- directory sync failed: then the new one may be in place.
     | StoreIdentityMismatch
       -- ^ Stored identity does not match the pinned identity.
     | StoreInvalidContact !String
@@ -292,6 +289,8 @@ data IdentityStore = IdentityStore
       -- ^ The epoch that may write, shared by the handles derived from one
       -- unlock; 'releasedEpoch' after a release.  Read and set under 'isLock'.
     , isEpoch      :: !Int
+    , isSteps      :: !Steps
+      -- ^ How a save reaches the disk; 'realSteps' except in tests.
     }
 
 -- | No handle has this epoch: a released store takes no write.
@@ -974,6 +973,7 @@ createIdentityStore path passphrase identity = do
                     , isLock = lock
                     , isCurrent = current
                     , isEpoch = 0
+                    , isSteps = realSteps
                     }
             res <- writeStore store
             case res of
@@ -1032,6 +1032,7 @@ unlockIdentityStore path passphrase = do
                                                 , isLock = lock
                                                 , isCurrent = current
                                                 , isEpoch = 0
+                                                , isSteps = realSteps
                                                 })
 
 -- | Parse the outer envelope.  Strict on magic, version, size and lengths.
@@ -1054,6 +1055,11 @@ parseEnvelope raw
                 if BS.length ct <= 0 || BS.length tag /= tagLen
                     then pure (Left (StoreCorrupted "invalid envelope lengths"))
                     else pure (Right (salt, nonce, ct, tag))
+
+-- | The same handle saving through other steps (a test that fails or
+-- records one).
+identityStoreWithSteps :: Steps -> IdentityStore -> IdentityStore
+identityStoreWithSteps steps store = store { isSteps = steps }
 
 -- | The stored identity.
 identityStoreIdentity :: IdentityStore -> IdentityKey
@@ -1081,7 +1087,11 @@ identityStoreRelease store = withMVar (isLock store) $ \_ -> do
 -- old identity no longer reaches us, and they need a new card and verify
 -- again.  The caller uses the returned
 -- handle; the old one keeps the old identity in memory and can write no
--- more.  A failed write changes nothing, and the old handle stays usable.
+-- more.  After a failed write the old handle stays usable and the old
+-- identity is written back: the failure can be the directory sync after the
+-- rename, and then the file already holds the new identity, whose secret the
+-- caller drops.  If writing back fails before its rename too, the file keeps
+-- the new identity until the next successful save.
 identityStoreReplaceIdentity
     :: IdentityStore -> IdentityKey -> IO (Either StoreError IdentityStore)
 identityStoreReplaceIdentity store ik = do
@@ -1089,10 +1099,14 @@ identityStoreReplaceIdentity store ik = do
     bootRef <- newIORef emptyBootstrap
     let store' = store { isIdentity = ik, isBootstrap = bootRef }
         next = isEpoch store + 1
-    withMVar (isLock store) $ \() -> do
-        r <- writeStore store'
+    withMVar (isLock store) $ \() -> uninterruptibleMask_ $ do
+        -- The old identity is written back whatever ends the write.
+        let restore = () <$ writeStore store
+        r <- writeStore store' `onException` restore
         case r of
-            Left e -> pure (Left e)
+            Left e -> do
+                restore
+                pure (Left e)
             Right () -> do
                 writeIORef (isCurrent store) next
                 pure (Right store' { isEpoch = next })
@@ -1193,13 +1207,10 @@ identityStoreBlock store b = withMVar (isLock store) $ \() -> do
     let new = if any ((== bkX25519Public b) . bkX25519Public) blocked then blocked else blocked ++ [b]
     if not (extrasValid (new, token))
         then pure (Left (StoreInvalidContact "cannot block this key"))
-        else do
-            writeIORef (isExtras store) (new, token)
-            writeIORef (isContacts store) (filter ((/= bkX25519Public b) . scX25519Public) oldContacts)
-            r <- writeStore store
-            case r of
-                Left _ -> writeIORef (isExtras store) oldExtras >> writeIORef (isContacts store) oldContacts >> pure r
-                Right () -> pure r
+        else commit store
+            (do writeIORef (isExtras store) (new, token)
+                writeIORef (isContacts store) (filter ((/= bkX25519Public b) . scX25519Public) oldContacts))
+            (writeIORef (isExtras store) oldExtras >> writeIORef (isContacts store) oldContacts)
 
 -- | Remove an X25519 key from the blocked list and save.
 identityStoreUnblock :: IdentityStore -> ByteString -> IO (Either StoreError ())
@@ -1226,12 +1237,7 @@ changeAndWrite store ref f = withMVar (isLock store) $ \() -> do
     old <- readIORef ref
     case f old of
         Left e -> pure (Left e)
-        Right new -> do
-            writeIORef ref new
-            r <- writeStore store
-            case r of
-                Left _ -> writeIORef ref old >> pure r
-                Right () -> pure r
+        Right new -> commit store (writeIORef ref new) (writeIORef ref old)
 
 ------------------------------------------------------------------------
 -- Contact management
@@ -1309,12 +1315,8 @@ acceptInto blocked c contacts
 -- | Under the store lock: write a new contact list, putting the old one
 -- back if the write fails.
 replaceContacts :: IdentityStore -> [StoredContact] -> [StoredContact] -> IO (Either StoreError ())
-replaceContacts store old new = do
-    writeIORef (isContacts store) new
-    r <- writeStore store
-    case r of
-        Left _ -> writeIORef (isContacts store) old >> pure r
-        Right () -> pure r
+replaceContacts store old new =
+    commit store (writeIORef (isContacts store) new) (writeIORef (isContacts store) old)
 
 -- | Remove a contact by fingerprint.
 identityStoreRemoveContact :: IdentityStore -> Fingerprint -> IO (Either StoreError ())
@@ -1461,16 +1463,37 @@ validateContact c
 
 -- | Encrypt and atomically write the store.
 --
--- The previous file is preserved on any failure.  A fresh random nonce is
+-- The previous file is preserved on any failure before the rename.  A
+-- failure of the directory sync after it is a failed write although the new
+-- file may be in place ('UmbraVox.App.DurableFile').  A fresh random nonce is
 -- used for every save, so a nonce is never reused with the same key.  Every
 -- write goes through here, under 'isLock' (a new store is not shared yet): a
 -- released or replaced handle writes nothing.
+--
+-- Every synchronous failure, from the random source to the file, is
+-- 'StoreWriteFailed', so that a mutator rolls memory back.  An asynchronous
+-- exception passes; the mutators hold it off until memory and file agree.
 writeStore :: IdentityStore -> IO (Either StoreError ())
 writeStore store = do
     current <- readIORef (isCurrent store)
     if current /= isEpoch store
         then pure (Left StoreReleased)
-        else writeStoreFile store
+        else writeStoreFile store `catch` saveFailed
+
+saveFailed :: SomeException -> IO (Either StoreError a)
+saveFailed e = case fromException e :: Maybe SomeAsyncException of
+    Just _ -> throwIO e
+    Nothing -> pure (Left (StoreWriteFailed (show e)))
+
+-- | Under 'isLock': change memory with @apply@, write, and take the change
+-- back with @undo@ if nothing was saved.  No other thread can interrupt
+-- between the change and the outcome of the write.
+commit :: IdentityStore -> IO () -> IO () -> IO (Either StoreError ())
+commit store apply undo = uninterruptibleMask_ $ do
+    apply
+    r <- writeStore store `onException` undo
+    either (const undo) pure r
+    pure r
 
 writeStoreFile :: IdentityStore -> IO (Either StoreError ())
 writeStoreFile store = do
@@ -1488,43 +1511,12 @@ writeStoreFile store = do
                 pw <- toByteString (isPassphrase store)
                 key <- deriveStoreKey (isSalt store) pw
                 nonce <- randomBytes nonceLen
-                res <- try (GCMFFI.gcmEncrypt key nonce (storeMagic <> BS.singleton storeVersion) payload)
-                    :: IO (Either IOException (ByteString, ByteString))
-                case res of
-                    Left e -> pure (Left (StoreWriteFailed (show e)))
-                    Right (ct, tag) -> do
-                        let blob = storeMagic
-                                <> BS.singleton storeVersion
-                                <> isSalt store
-                                <> nonce
-                                <> ct
-                                <> tag
-                        er <- try (atomicWrite (isPath store) blob) :: IO (Either IOException ())
-                        pure (either (Left . StoreWriteFailed . show) (const (Right ())) er)
-
--- | Write @bytes@ to @path@ atomically with @0600@ permissions.
---
--- The parent directory is created @0700@ only when it did not exist, so an
--- existing user directory is never re-permissioned.
-atomicWrite :: FilePath -> ByteString -> IO ()
-atomicWrite path bytes = do
-    let dir = takeDirectory path
-    existed <- doesDirectoryExist dir
-    if existed
-        then pure ()
-        else do
-            createDirectoryIfMissing True dir
-            setFileMode dir ownerModes
-    -- A write that fails (a full disk) leaves no temporary file behind; the
-    -- target is touched only by the rename, and the first error is the one
-    -- reported.
-    bracketOnError (openBinaryTempFile dir "identity-store.tmp") discard $ \(tmpPath, h) -> do
-        BS.hPut h bytes
-        hFlush h
-        fd <- handleToFd h
-        fileSynchronise fd `finally` closeFd fd
-        setFileMode tmpPath (ownerReadMode `unionFileModes` ownerWriteMode)
-        renameFile tmpPath path
-  where
-    discard (tmpPath, h) = quietly (hClose h) >> quietly (removeFile tmpPath)
-    quietly act = void (try act :: IO (Either IOException ()))
+                (ct, tag) <- GCMFFI.gcmEncrypt key nonce (storeMagic <> BS.singleton storeVersion) payload
+                let blob = storeMagic
+                        <> BS.singleton storeVersion
+                        <> isSalt store
+                        <> nonce
+                        <> ct
+                        <> tag
+                replaceFile (isSteps store) "identity-store.tmp" (isPath store) blob
+                pure (Right ())

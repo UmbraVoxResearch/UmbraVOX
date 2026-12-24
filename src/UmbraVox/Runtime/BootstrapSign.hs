@@ -22,11 +22,11 @@ import Data.Char (isDigit, isSpace)
 import Data.List (dropWhileEnd)
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word64)
-import System.IO (hClose, hPutStr, hPutStrLn, stderr)
+import System.IO (hPutStr, hPutStrLn, stderr)
 #ifndef mingw32_HOST_OS
 import Data.Bits ((.&.))
 import System.Posix.Files (fileMode, getFileStatus)
-import System.Posix.IO (OpenFileFlags(..), OpenMode(..), defaultFileFlags, fdToHandle, openFd)
+import UmbraVox.App.DurableFile (createFile, realSteps)
 #else
 import System.Directory (doesFileExist)
 #endif
@@ -66,11 +66,7 @@ createSignerKey path = do
         Right () -> Right <$> Ed25519FFI.ed25519PublicKey secret
   where
 #ifndef mingw32_HOST_OS
-    writeSecret s = do
-        fd <- openFd path WriteOnly defaultFileFlags { creat = Just 0o600, exclusive = True }
-        h <- fdToHandle fd
-        hPutStr h s
-        hClose h
+    writeSecret s = createFile realSteps "signer-key.tmp" path (C8.pack s)
 #else
     writeSecret s = do
         exists <- doesFileExist path

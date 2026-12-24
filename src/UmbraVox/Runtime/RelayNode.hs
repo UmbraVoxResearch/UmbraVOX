@@ -47,11 +47,10 @@ import Data.List (dropWhileEnd)
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word64)
 import System.Directory (doesFileExist)
-import System.IO (hClose, hPutStr)
 #ifndef mingw32_HOST_OS
 import Data.Bits ((.&.))
 import System.Posix.Files (fileMode, getFileStatus)
-import System.Posix.IO (OpenFileFlags(..), OpenMode(..), defaultFileFlags, fdToHandle, openFd)
+import UmbraVox.App.DurableFile (createFile, realSteps)
 #else
 import System.Directory (emptyPermissions, setOwnerReadable, setOwnerWritable, setPermissions)
 #endif
@@ -161,11 +160,7 @@ loadOrCreateRelayKey path = do
     ownerOnly = do
         st <- getFileStatus path
         pure (fileMode st .&. 0o077 == 0)
-    writeSecret s = do
-        fd <- openFd path WriteOnly defaultFileFlags { creat = Just 0o600, exclusive = True }
-        h <- fdToHandle fd
-        hPutStr h s
-        hClose h
+    writeSecret s = createFile realSteps "relay-key.tmp" path (C8.pack s)
 #else
     ownerOnly = pure True
     writeSecret s = do

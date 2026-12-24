@@ -79,8 +79,10 @@ Last updated: 2026-12-24 05:20 (merging all lanes into one; `dht` passes; no cla
   saves), `-lane-d` (`uat-power` disk), `-lane-e` (acceptance claims), `-lane-f` (fingerprint copy, package check).
   The snapshots are not reviewed: do not merge them. `origin/main` stays at 12414a4d until the full gates pass.
 - Found by reading: the identity store syncs its file but not the directory after the rename, so a change reported as
-  saved can be gone after a power cut within seconds. Lane C fixes it (L22-13: a failed directory sync is a failed
-  save); lane D writes a power-loss scenario, to run before and after the fix.
+  saved can be gone after a power cut within seconds. Fixed (L22-13, A107):
+  the directory sync is part of the save. `uat-power` has its disk fix and is not run yet: red on the merged commit
+  with the save fix reverted on a throwaway branch, then green on the merged commit. If one of its controls fails the
+  run says nothing about the fix. Open, no key involved: `App/SharedFile.hs` exports and `config init` are not synced.
 - Lane E: slow typing in a very long message is a cost that grows as the square of the text (`nub` over the cursor
   stops, and each unmatched `[` read to the end of the line). Combined
   here. Per key at the end of 4095 characters, in the default rich text mode: 519 to 34 ms, and 2186 to 29 ms when they
