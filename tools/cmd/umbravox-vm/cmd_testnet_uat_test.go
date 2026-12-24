@@ -2,6 +2,7 @@
 package main
 
 import (
+	"encoding/base64"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -167,6 +168,52 @@ func TestUATBoxTitles(t *testing.T) {
 	for _, title := range []string{uatPrivacyBox, uatResetBox, uatAddContact} {
 		if !strings.Contains(string(src), `"`+title+`"`) {
 			t.Errorf("no box titled %q in the product", title)
+		}
+	}
+}
+
+// A changed card differs from the card in its bytes only; anything else is
+// refused.
+func TestTamperCard(t *testing.T) {
+	link := cardHead + base64.RawURLEncoding.EncodeToString(make([]byte, 80))
+	bad, err := tamperCard(link)
+	if err != nil || bad == link || !strings.HasPrefix(bad, cardHead) || len(bad) != len(link) {
+		t.Errorf("tampered: %q %v", bad, err)
+	}
+	for _, s := range []string{"", cardHead + "AAAA", "umbravox://bootstrap#" + link[len(cardHead):]} {
+		if _, err := tamperCard(s); err == nil {
+			t.Errorf("%q accepted", s)
+		}
+	}
+}
+
+// tuiSource is the text of the product's terminal screens.
+func tuiSource(t *testing.T) string {
+	var src []byte
+	for _, pattern := range []string{"*.hs", "Contacts/*.hs"} {
+		files, err := filepath.Glob("../../../src/UmbraVox/TUI/" + pattern)
+		if err != nil || len(files) == 0 {
+			t.Fatal("no product sources", pattern, err)
+		}
+		for _, f := range files {
+			b, err := os.ReadFile(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			src = append(src, b...)
+		}
+	}
+	return string(src)
+}
+
+// The installed steps wait for words the product says.
+func TestUATStepTexts(t *testing.T) {
+	src := tuiSource(t)
+	for _, s := range []string{"Not verified.", "[UNVERIFIED]", nearbyPeer, "Send Request", "Request failed: ",
+		"Not a valid contact card", "findable stays off", "you have not configured", "did not connect",
+		" [n] Nearby requests: ON, "} {
+		if !strings.Contains(src, s) {
+			t.Errorf("%q is not in the product", s)
 		}
 	}
 }

@@ -183,8 +183,13 @@ func (r *tnRun) uatDials() bool {
 // pending; a declined one leaves nothing; then it is accepted and verified.
 func (r *tnRun) uatFirstContact(fps map[string]string) bool {
 	card, ok := r.shareCard("a1")
-	return ok && r.uatRequests("NONE", "1") && r.uatDials() && r.uatPreview(card, fps) &&
+	return ok && r.uatRequests("NONE", "1") && r.uatCardAdded(card, fps) &&
 		r.uatSavedOnly() && r.uatNothingWhileNone() && r.uatDecline(fps) && r.uatAccept(fps)
+}
+
+// uatCardAdded: a changed card is refused, then the unchanged one previewed.
+func (r *tnRun) uatCardAdded(card string, fps map[string]string) bool {
+	return r.uatDials() && r.uatTampered(card) && r.uatPreview(card, fps)
 }
 
 // uatPreview: a2 pastes a1's card and only saves it.
@@ -257,7 +262,7 @@ func (r *tnRun) uatDeclineIt(fps map[string]string) bool {
 // verified contact is kept, Unicode text arrives, and no message or
 // passphrase is on disk.
 func (r *tnRun) uatChat(fps map[string]string) bool {
-	return r.restartApp("a1", "") && r.restartApp("a2", "") && r.uatKept(fps) && r.uatUnicode() &&
+	return r.restartApp("a1", "") && r.restartApp("a2", "") && r.uatKept(fps) && r.uatText() &&
 		r.uatPaste() && r.uatDirectWire() && r.uatDelivery(fps) && r.uatNoTrace()
 }
 
@@ -268,6 +273,8 @@ func (r *tnRun) uatKept(fps map[string]string) bool {
 		r.step("a2 is connected to a1", t2.WaitText("Connected #", 90*time.Second)) &&
 		r.exchange("", uatMarker+" ", "a2", "a1", t1)
 }
+
+func (r *tnRun) uatText() bool { return r.uatUnicode() && r.uatWide() }
 
 func (r *tnRun) uatUnicode() bool {
 	text := uatMarker + " h\u00e9llo \u043c\u0438\u0440"
@@ -325,7 +332,7 @@ func (r *tnRun) uatLockCounters(when string) bool {
 // nothing; a wrong passphrase keeps it locked; unlock resumes the
 // remembered Find Nearby switch and the identity, without the messages.
 func (r *tnRun) uatLock(fps map[string]string) bool {
-	return r.uatBeforeLock() && r.uatPressLock() && r.uatSilent() && r.uatUnlock(fps)
+	return r.uatBeforeLock() && r.uatPressLock() && r.uatSilent() && r.uatLockedDisk() && r.uatUnlock(fps)
 }
 
 // uatBeforeLock: the controls of what must stop at the lock.
@@ -437,11 +444,11 @@ func (r *tnRun) uatBlockedDial(fps map[string]string) bool {
 
 // The relay-only counters of a1: connection attempts to a2, mDNS, DNS, and
 // the TCP packets to the relay (the positive control of relay-only).
-var uatRelayChains = []string{"uat-direct", "uat-mcast", "uat-dns", "uat-relay"}
+var uatRelayChains = []string{"uat-direct", "uat-mcast", "uat-dns", "uat-relay", "uat-dht"}
 
 func (r *tnRun) uatRelayCounters(when string) bool {
 	rules := []string{testnet.RuleDial(tnClientAddr["a2"]), testnet.RuleMDNS, testnet.RuleDNS,
-		testnet.RuleTCPTo(tnClientAddr["r1"])}
+		testnet.RuleTCPTo(tnClientAddr["r1"]), testnet.RuleDial(tnClientAddr["r1"]) + " tcp dport 7854"}
 	all := ""
 	for i, chain := range uatRelayChains {
 		s, err := testnet.CounterScript(chain, "a1", rules[i])
@@ -489,9 +496,15 @@ func (r *tnRun) uatDirect(fps map[string]string) bool {
 	time.Sleep(25 * time.Second)
 	ok := r.countStep("uat-direct", "a1 dials a2 directly (control)", true)
 	ok = r.countStep("uat-mcast", "a1 sends mDNS (control)", true) && ok
-	ok = r.countStep("uat-dns", "a1 asks the DNS server (control)", true) && ok
+	ok = r.uatAsks() && ok
 	return r.expectCtl(r.clients["a2"], "a2 can connect to a1's listener (control)",
 		testnet.UATPortScript(tnClientAddr["a1"], 7853), 0, 30*time.Second) && ok
+}
+
+// uatAsks: the controls of the two discovery counters.
+func (r *tnRun) uatAsks() bool {
+	ok := r.countStep("uat-dns", "a1 asks the DNS server (control)", true)
+	return r.countStep("uat-dht", "a1 dials the DHT node of the DNS record (control)", true) && ok
 }
 
 func (r *tnRun) uatRelayOnly(fps map[string]string) bool {
@@ -500,7 +513,7 @@ func (r *tnRun) uatRelayOnly(fps map[string]string) bool {
 	}
 	before, ok := r.capturedSoFar()
 	mark := "ro" + r.nonce + " "
-	if !ok || !r.uatViaRelay(fps, mark) {
+	if !ok || !r.uatNoExposureAsked() || !r.uatViaRelay(fps, mark) {
 		return false
 	}
 	// The window ends after the exchange; the counters are read in any case.
@@ -535,6 +548,7 @@ func (r *tnRun) uatRelaySilent() bool {
 	ok = r.countStep("uat-direct", "relay-only a1 dials no contact directly", false) && ok
 	ok = r.countStep("uat-mcast", "relay-only a1 sends no mDNS", false) && ok
 	ok = r.countStep("uat-dns", "relay-only a1 asks no name", false) && ok
+	ok = r.countStep("uat-dht", "relay-only a1 dials no DHT node, also when asked for Internet discovery", false) && ok
 	return r.expectCtlFails(r.clients["a2"], "relay-only a1 has no listener",
 		testnet.UATPortScript(tnClientAddr["a1"], 7853), testnet.UATPortRefused, 30*time.Second) && ok
 }

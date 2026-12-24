@@ -176,7 +176,8 @@ var tnScenarios = map[string]tnScenario{
 			LANs: []testnet.LAN{{Name: "a", Index: 1}, {Name: "b", Index: 2, NAT: true}, {Name: "c", Index: 3, NAT: true}},
 			Clients: []testnet.Client{
 				{Name: "r1", LAN: "a", Host: 10}, {Name: "b1", LAN: "b", Host: 10},
-				{Name: "c1", LAN: "c", Host: 10},
+				{Name: "c1", LAN: "c", Host: 10}, {Name: "r2", LAN: "a", Host: 11},
+				{Name: "b2", LAN: "b", Host: 11},
 			},
 		},
 		clients:  tnNATClient,
@@ -256,13 +257,13 @@ func tnBootstrapNode(c testnet.Client) testnet.ClientOptions {
 	return o
 }
 
-// tnNATClient: r1 runs the public relay at boot; b1 and c1 are started by
-// the scenario once r1's entry is known. They allow card requests (requests
+// tnNATClient: r1 and r2 run public relays at boot; b1, b2 and c1 are
+// started by the scenario once their entries are known. They allow card requests (requests
 // = card, a run-only option), so the pairing needs no panel change.
 func tnNATClient(c testnet.Client) testnet.ClientOptions {
 	o := tnAppClient(c)
-	if c.Name == "r1" {
-		o.Args = []string{"relay", "--data", "/work/data", "--key-file", "/work/data/relay.key", "--host", tnClientAddr["r1"]}
+	if c.Name == "r1" || c.Name == "r2" {
+		o.Args = []string{"relay", "--data", "/work/data", "--key-file", "/work/data/relay.key", "--host", tnClientAddr[c.Name]}
 		delete(o.Config, "identity_store") // the relay's key is its key file
 		return o
 	}
@@ -850,10 +851,10 @@ func tnManual(r *tnRun) {
 	if !ok {
 		return
 	}
-	if !r.pairUp("a2", "a1", fps) {
+	if !r.pairUnverified("a2", "a1", fps) || !r.verifyBoth("a2", "a1", fps) {
 		return
 	}
-	if !r.connectAndChat("a2", "a1", fps["a1"]) {
+	if !r.connectAndChat("a2", "a1", fps["a1"]) || !r.reinstall("a2", fps["a2"]) {
 		return
 	}
 	tnOtherIdentityRefused(r, fps["a1"])
@@ -993,7 +994,7 @@ func tnDHT(r *tnRun) {
 
 // churnThenSearch: after the churn's session, what the nodes keep (UAT-26).
 func (r *tnRun) churnThenSearch(fps map[string]string) bool {
-	return tnChurn(r, fps["u1"]) && r.dhtServersHoldNothing(fps)
+	return tnChurn(r, fps["u1"]) && r.dhtServersHoldNothing(fps) && r.dhtWireClean(fps)
 }
 
 // bootstrapEntry launches s1 and reads the DHT bootstrap entry it shows.
@@ -1363,7 +1364,7 @@ func tnLAN(r *tnRun) {
 	if !r.lanOnAll("a1", "a2") {
 		return
 	}
-	if !r.findEachOther("", a1addr, a2addr) {
+	if !r.findThenPair(a1addr, a2addr) {
 		return
 	}
 	tnLANOptOut(r, a2addr)
@@ -1397,6 +1398,11 @@ func (r *tnRun) findEachOther(when, a1addr, a2addr string) bool {
 	return r.step("a2 finds a1 by mDNS"+when, r.nearbyShows("a2", a1addr, true, 60*time.Second))
 }
 
+// findThenPair: the two list each other, then pair from Find Nearby.
+func (r *tnRun) findThenPair(a1addr, a2addr string) bool {
+	return r.findEachOther("", a1addr, a2addr) && r.nearbyPairAndChat()
+}
+
 // tnLANOptOut: a2 announces while on (the control), then turns the switch
 // off, sends nothing and is dropped by a1.
 func tnLANOptOut(r *tnRun, a2addr string) {
@@ -1417,15 +1423,8 @@ func tnLANOptOut(r *tnRun, a2addr string) {
 // tnNAT is the AT-07 journey (see the scenario table).
 func tnNAT(r *tnRun) {
 	defer r.dumpScreens()
-	entry, ok := r.relayEntry()
+	entry, second, ok := r.natStart()
 	if !ok {
-		return
-	}
-	r.serverNames("b1", "c1")
-	if !r.natsSeparate() {
-		return
-	}
-	if !r.startWithRelay(entry, "b1", "c1") {
 		return
 	}
 	fps, ok := r.fingerprints("b1", "c1")
@@ -1443,7 +1442,26 @@ func tnNAT(r *tnRun) {
 	if !r.restartApp("b1", "conf_set relay_only on") {
 		return
 	}
-	r.penumbraThenSearch(fps)
+	r.relayOnlyThenLoad(entry, second, fps)
+}
+
+// relayOnlyThenLoad: the relay-only chat and search, the relay failures, the
+// second relay and the second client behind NAT b; each needs the one before.
+func (r *tnRun) relayOnlyThenLoad(entry, second string, fps map[string]string) {
+	_ = r.penumbraThenSearch(fps) && r.relayFailures(entry, fps) && r.relayFailover(entry, second, fps) &&
+		r.secondBehindNAT(entry+","+second, fps)
+}
+
+// natStart reads both relay entries, starts the count of r1's own
+// connections and starts b1 and c1 with both relays configured.
+func (r *tnRun) natStart() (string, string, bool) {
+	entry, ok := r.relayEntry()
+	second, ok2 := r.relayEntryOf("r2")
+	if !ok || !ok2 || !r.relayDialsNobody() {
+		return "", "", false
+	}
+	r.serverNames("b1", "c1")
+	return entry, second, r.natsSeparate() && r.startWithRelay(entry+","+second, "b1", "c1")
 }
 
 // penumbraThenSearch: after the relay-only chat, what the relay keeps
@@ -1453,9 +1471,12 @@ func (r *tnRun) penumbraThenSearch(fps map[string]string) bool {
 }
 
 // relayEntry reads the relay entry r1 shows.
-func (r *tnRun) relayEntry() (string, bool) {
-	t, err := r.term("r1")
-	if !r.step("r1 terminal", err) {
+func (r *tnRun) relayEntry() (string, bool) { return r.relayEntryOf("r1") }
+
+// relayEntryOf reads the relay entry client n shows.
+func (r *tnRun) relayEntryOf(n string) (string, bool) {
+	t, err := r.term(n)
+	if !r.step(n+" terminal", err) {
 		return "", false
 	}
 	var entry string
@@ -1464,10 +1485,10 @@ func (r *tnRun) relayEntry() (string, bool) {
 		entry = e
 		return e2 == nil
 	})
-	if !r.step("r1 shows its relay entry", err) {
+	if !r.step(n+" shows its relay entry", err) {
 		return "", false
 	}
-	return entry, r.step("the entry names r1's address and the relay port", tnExpectPrefix(entry, tnClientAddr["r1"]+":7855#"))
+	return entry, r.step("the entry names "+n+"'s address and the relay port", tnExpectPrefix(entry, tnClientAddr[n]+":7855#"))
 }
 
 // natsSeparate: the NATs leave no direct route between b1 and c1, and both

@@ -52,13 +52,18 @@ func tnManifest(r *tnRun) {
 	if !ok || !r.manifestStart() {
 		return
 	}
-	if !r.previewNeedsConsent(lists.a) || !r.importTrusted(lists.a) || !r.badListsRefused(lists) {
+	if !r.listImported(lists.a) || !r.badListsRefused(lists) {
 		return
 	}
 	if !r.listSurvivesRestart() {
 		return
 	}
-	r.manualNode(entry3)
+	_ = r.manualNode(entry3) && r.routesDown()
+}
+
+// listImported: the preview, an import that starts nothing, then the join.
+func (r *tnRun) listImported(link string) bool {
+	return r.previewNeedsConsent(link) && r.importStartsNothing(link) && r.joinedThroughList()
 }
 
 // manifestNodes brings up s1, the findable s2 that knows it, and s3, and
@@ -277,12 +282,6 @@ func (r *tnRun) previewNeedsConsent(link string) bool {
 		r.step("u1 leaves the preview", leaveDialog(t, bootPreview)) &&
 		r.step("u1 has no list after leaving the preview", holds(t, "Lists: 0   Typed nodes: 0")) &&
 		r.dials("u1 has dialled neither node after the preview", false, false)
-}
-
-// importTrusted: tick, Trust and Import; u1 joins through s1 and learns s2,
-// which only s1 knows.
-func (r *tnRun) importTrusted(link string) bool {
-	return r.trust(link) && r.joinedThroughList()
 }
 
 // trust: the preview, the tick and Trust and Import.
