@@ -975,12 +975,12 @@ M36E.MVP — before the production MVP (blocks R3)
            body proved them, the plain seq type lost them, and Seq.length does not
            reduce in the normaliser; values unchanged).  Spec.VRF is post-MVP by the
            owner decision "F* gate scope" (run and reported, not counted)
-       [ ] F* gate scope (owner decision 2026-12-15, OWNER-DECISIONS.md): written
+       [x] F* gate scope (owner decision 2026-12-15, OWNER-DECISIONS.md): written
            2026-12-16: postMVPModules = [Spec.VRF] in UmbraVox.Tools.FStarVerify; the
            fstar-verify summary prints "MVP modules" and "Post-MVP modules" counts with the
            names of failed ones (a post-MVP failure still fails the gate); AT-02 row names
            the list; tools-fstar-verify gains two checks (green in the sharded ./uv test).
-           Open: seen in a real gate run (next F* run prints the two lines)
+           Seen in the complete gate run of 2026-12-24 (45542030): 55 MVP, 1 post-MVP passed
        [x] HACL* Hacl_Ed25519 rejects it too (RFC behaviour): the M36E.1 compatibility
            check includes these two encodings (oracle-ed25519, 2026-12-15: refused as public
            key by the runtime, which passes them to HACL*'s decoder, and by the reference)
@@ -1261,7 +1261,8 @@ M36E.MVP — before the production MVP (blocks R3)
        transport (dht-transport, dht-adversarial), not repeated here.  Not done: TCP
        fallback for a truncated answer (an error today).  The stub
        Network.Discovery.discoverDNS (chat peers, returns nothing) is a separate item
-  [ ] F* gate findings 2026-12-15 (SHA group run, then HMAC):
+  [x] F* gate findings 2026-12-15 (SHA group run, then HMAC): closed by the complete ./uv verify of
+      2026-12-24 on 45542030 (56/56, Spec.SHA256KAT, HMAC, HKDF included). History:
        [x] Spec.SHA256 PASSES in the gate (fstar-verify, wt2 dev VM, 2026-12-15, 179 s, alone)
            after proof repairs with every statement unchanged: the round constants and zero
            lemmas proved per index; the schedule lemmas (schedule_low_words_spec, the
@@ -2060,7 +2061,8 @@ See: doc/IMPLEMENTATION-PLAN.md, doc/PROJECT-CHARTER.md
   [~] M36B.1 SHA-256 Low*: Impl.SHA256.Low.fst + equivalence proof + KaRaMeL → csrc/extracted/sha256.c
        - [x] Impl.SHA256.{Core,SpecAux,Low,Api}: Api.sha256 proved equal to Spec.SHA256.sha256
              (gate flags, draft run 9, 2026-12-15; listed in verifiedImplModules)
-       - [ ] the gate's own run (fstar-verify) with Spec.SHA256 / Spec.SHA256KAT / HMAC / HKDF
+       - [x] the gate's own run (fstar-verify) with Spec.SHA256 / Spec.SHA256KAT / HMAC / HKDF
+             (all PASS in the complete run of 2026-12-24, 45542030)
              [x] Spec.SHA256 and Impl.SHA256.{Core,SpecAux,Low,Api} PASS (2026-12-15, after the
                  proof repairs; "F* gate findings" above); Spec.SHA256KAT, HMAC, HKDF open
              Earlier run 2026-12-15: Impl.SHA256.{Core,SpecAux,Low,Api} PASS; Spec.SHA256 FAIL (error not
@@ -2191,7 +2193,8 @@ See: doc/IMPLEMENTATION-PLAN.md, doc/PROJECT-CHARTER.md
              differential, differential-primitives and differential-fiat-vs-cryptogen have
              passed in the VM
        - [ ] VRF (RFC 9381 vectors only) and PQWrapper (composition): independent oracle
-  [ ] M-DOC.FP proof-evidence documents predate MK-001..MK-009 and the Low* modules (found 2026-12-15)
+  [ ] M-DOC.FP (documents re-derived 2026-12-24: 30 assume val, 56 modules; only the ledger
+       item below stays open) proof-evidence documents predate MK-001..MK-009 and the Low* modules (found 2026-12-15)
        test/evidence/formal-proofs/ASSUMPTION-GRAPH.md (30 assume val, 32 specs),
        REVIEWER-GUIDE.md ("the 25 assume val" and their categories) and ASSURANCE-MATRIX.md
        (generated 2026-06-07, v0.7.0): re-derive the graph, the categories and the summary from
@@ -2242,9 +2245,9 @@ See: doc/IMPLEMENTATION-PLAN.md, doc/PROJECT-CHARTER.md
   [ ] M3.1.4.b Add an actual repo-owned native Windows CLI runner lane and smoke evidence.
 
 [~] M13 Formal verification (remaining)
-  Note: All 30 assume val declarations have ASSUME JUSTIFICATION documentation.
-  18 of 30 are provable in Coq (algebraic/number theory).
-  12 of 30 are genuine cryptographic assumptions (unprovable in any proof assistant).
+  Note (older state): 18 of 30 assume val were counted provable in Coq and 12 as cryptographic
+  assumptions.  Since 2026-12-23 (L22-11) the 30 active assume val are those of ASSUMPTIONS.md and none
+  is a computational hardness claim; the 12 below were removed except sha256_refinement_axiom.
 
   [x] M13.11.4.h Coq primality: Ed25519Prime.v — Pocklington criterion (225d49e)
   [~] M13.7 F* infrastructure (partial — timeout now 120 min, needs F* cache in VM)
@@ -2281,7 +2284,8 @@ See: doc/IMPLEMENTATION-PLAN.md, doc/PROJECT-CHARTER.md
   [x] M13.14.17 bs_seq_roundtrip — StructuralProofs.v
   [x] M13.14.18 seq_of_bs_length_bound — StructuralProofs.v
 
-  Unprovable cryptographic assumptions (12, documented in F* specs):
+  Unprovable cryptographic assumptions (12; since 2026-12-23 only sha256_refinement_axiom is still
+  an F* declaration, the others are neither assumed nor proved):
   [N/A] hmac_non_fixpoint — HMAC-SHA256 PRF security (RFC 2104)
   [N/A] hmac_collision_resistance — HMAC-SHA256 collision resistance
   [N/A] tag_forgery_ct_axiom — Poly1305 UF-CMA (RFC 8439)

@@ -1,34 +1,36 @@
 # Formal Assurance Matrix (F\* modules)
 
-Regenerated 2026-12-15 from the F\* sources and `ASSUMPTIONS.md`; it
-replaces the table of 2026-06-07 (v0.7.0), which listed 32 specifications,
-25 active `assume val` and, for `Spec.MLKEM768`, 2 `assume val` and 2
-`admit()` (the sources hold 9 and 0).  Counts exclude comments.
+Regenerated 2026-12-24 from the F\* sources and `ASSUMPTIONS.md`; it
+replaces the table of 2026-12-15 (50 modules, 46 `assume val`, 34 active).
+Counts exclude comments.
 
 What this table does not hold: test evidence and per-primitive runtime
 status are in `doc/assurance-matrix.md` and `doc/VERIFIED-C.md` (maintained
 with the code); the trust roots are in `ASSUMPTION-GRAPH.md`; the result of a
 gate run is in its log and in `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`
-(2026-12-15: `Impl.SHA256.*` passed the gate's own run, `Spec.SHA256`
-failed, cause under investigation).  A module's presence here is not a
-claim that it verifies.
+(2026-12-24: the complete `./uv verify` passed on commit 45542030, 56 of 56
+modules).  A passing module shows only what its statements say.  Not
+independently verified.
 
 ## Summary
 
-- 50 modules in the F\* gate (`./uv verify`): every `Spec.*.fst` and
-  the 13 Low\* modules of `verifiedImplModules`.
-- `assume val`: 46 in the sources, 34 active in the ledger, 12 kept in the
-  source with a Coq proof behind them (correspondence by reading).
+- 56 modules in the F\* gate (`./uv verify`): 43 `Spec.*.fst` and the 13
+  Low\* modules of `verifiedImplModules`; 55 count for the MVP, `Spec.VRF`
+  is post-MVP.
+- `assume val`: 30 in the sources, all 30 active in the ledger (11 of them
+  `PARTIALLY_PROVED`: a Coq theorem backs only part of the F\* statement).
 - `admit()`: 0.
 - Low\* modules prove functional correctness against the specification and
   memory safety, not constant time (TODO M36D.CT).
-- Coq (separate build): 25 files, 670 `Qed`, 0 `Admitted`, 9
+- `Spec.VRF` is a structural model, not RFC 9381 and not the product's VRF;
+  the VRF is not in the MVP.
+- Coq (separate build): 25 files, 671 `Qed`, 0 `Admitted`, 9
   `Axiom`/`Parameter`; the unbuilt draft `coq/draft/Ed25519GroupLaw.v` has 8
   `Admitted`.
 
 ## Modules
 
-| Module | Role | assume val (source) | active (ledger) | Coq-backed | admit() | assert_norm |
+| Module | Role | assume val (source) | active (ledger) | partly proved in Coq | admit() | assert_norm |
 |---|---|---|---|---|---|---|
 | Impl.AES256GCM.AES | Low* AES-256-GCM (refines Spec.AES256/Spec.GCM); C extracted, runtime | 0 | 0 | 0 | 0 | 32 |
 | Impl.AES256GCM.Api | Low* AES-256-GCM (refines Spec.AES256/Spec.GCM); C extracted, runtime | 0 | 0 | 0 | 0 | 0 |
@@ -45,39 +47,45 @@ claim that it verifies.
 | Impl.SHA256.SpecAux | Low* SHA-256 (refines Spec.SHA256); C extracted, runtime | 0 | 0 | 0 | 0 | 22 |
 | Spec.AES256 | specification | 0 | 0 | 0 | 0 | 15 |
 | Spec.AES256KAT | known-answer tests (assert_norm), split from the specification | 0 | 0 | 0 | 0 | 32 |
-| Spec.ChaCha20 | specification | 0 | 0 | 0 | 0 | 5 |
-| Spec.ChaChaPoly | specification | 1 | 1 | 0 | 0 | 4 |
+| Spec.ChaCha20 | specification | 0 | 0 | 0 | 0 | 3 |
+| Spec.ChaCha20KAT | known-answer tests (assert_norm), split from the specification | 0 | 0 | 0 | 0 | 4 |
+| Spec.ChaChaPoly | specification | 0 | 0 | 0 | 0 | 4 |
 | Spec.Dandelion | specification | 0 | 0 | 0 | 0 | 0 |
-| Spec.DoubleRatchet | specification | 2 | 2 | 0 | 0 | 0 |
-| Spec.Ed25519 | specification | 13 | 5 | 8 | 0 | 44 |
-| Spec.Ed25519Extended | specification | 4 | 3 | 1 | 0 | 0 |
-| Spec.GCM | specification | 0 | 0 | 0 | 0 | 4 |
+| Spec.DoubleRatchet | specification | 0 | 0 | 0 | 0 | 0 |
+| Spec.Ed25519 | specification | 12 | 12 | 9 | 0 | 43 |
+| Spec.Ed25519Extended | specification | 0 | 0 | 0 | 0 | 2 |
+| Spec.Ed25519KAT | known-answer tests (assert_norm), split from the specification | 0 | 0 | 0 | 0 | 12 |
+| Spec.GCM | specification | 0 | 0 | 0 | 0 | 3 |
 | Spec.GCMKAT | known-answer tests (assert_norm), split from the specification | 0 | 0 | 0 | 0 | 12 |
 | Spec.GaloisField | specification | 0 | 0 | 0 | 0 | 2 |
-| Spec.HKDF | specification | 0 | 0 | 0 | 0 | 5 |
-| Spec.HMAC | specification | 0 | 0 | 0 | 0 | 4 |
+| Spec.HKDF | specification | 0 | 0 | 0 | 0 | 2 |
+| Spec.HKDFKAT | known-answer tests (assert_norm), split from the specification | 0 | 0 | 0 | 0 | 3 |
+| Spec.HMAC | specification | 0 | 0 | 0 | 0 | 1 |
+| Spec.HMACKAT | known-answer tests (assert_norm), split from the specification | 0 | 0 | 0 | 0 | 3 |
 | Spec.IntBridge | specification | 0 | 0 | 0 | 0 | 0 |
+| Spec.Keccak | specification | 0 | 0 | 0 | 0 | 0 |
 | Spec.Keccak.Permutation | specification | 0 | 0 | 0 | 0 | 45 |
 | Spec.Keccak.SHA3 | specification | 0 | 0 | 0 | 0 | 7 |
 | Spec.Keccak.Sponge | specification | 0 | 0 | 0 | 0 | 0 |
-| Spec.Keccak | specification | 0 | 0 | 0 | 0 | 0 |
 | Spec.MLKEM768 | specification | 9 | 9 | 0 | 0 | 11 |
 | Spec.MessageFormat | specification | 0 | 0 | 0 | 0 | 0 |
 | Spec.NetworkProtocol | specification | 0 | 0 | 0 | 0 | 0 |
 | Spec.NoiseIK | specification | 0 | 0 | 0 | 0 | 0 |
-| Spec.PQWrapper | specification | 2 | 2 | 0 | 0 | 0 |
+| Spec.PQWrapper | specification | 0 | 0 | 0 | 0 | 0 |
 | Spec.PQXDH | specification | 0 | 0 | 0 | 0 | 0 |
-| Spec.Poly1305 | specification | 0 | 0 | 0 | 0 | 4 |
-| Spec.SHA256.Refinement | specification | 6 | 6 | 0 | 0 | 4 |
-| Spec.SHA256 | specification | 0 | 0 | 0 | 0 | 100 |
-| Spec.SHA256KAT | known-answer tests (assert_norm), split from the specification | 0 | 0 | 0 | 0 | 9 |
-| Spec.SHA512 | specification | 0 | 0 | 0 | 0 | 118 |
+| Spec.Poly1305 | specification | 0 | 0 | 0 | 0 | 1 |
+| Spec.Poly1305KAT | known-answer tests (assert_norm), split from the specification | 0 | 0 | 0 | 0 | 3 |
+| Spec.SHA256 | specification | 0 | 0 | 0 | 0 | 122 |
+| Spec.SHA256.Refinement | specification | 6 | 6 | 0 | 0 | 5 |
+| Spec.SHA256KAT | known-answer tests (assert_norm), split from the specification | 0 | 0 | 0 | 0 | 12 |
+| Spec.SHA512 | specification | 0 | 0 | 0 | 0 | 137 |
+| Spec.SHA512KAT | known-answer tests (assert_norm), split from the specification | 0 | 0 | 0 | 0 | 6 |
 | Spec.SenderKeys | specification | 0 | 0 | 0 | 0 | 0 |
-| Spec.SessionState | specification | 1 | 1 | 0 | 0 | 0 |
-| Spec.StealthAddress | specification | 1 | 1 | 0 | 0 | 5 |
+| Spec.SessionState | specification | 0 | 0 | 0 | 0 | 0 |
+| Spec.StealthAddress | specification | 0 | 0 | 0 | 0 | 3 |
 | Spec.UIntFacts | specification | 0 | 0 | 0 | 0 | 1 |
-| Spec.VRF | specification | 3 | 2 | 1 | 0 | 0 |
-| Spec.WireFormat | specification | 1 | 1 | 0 | 0 | 0 |
-| Spec.X25519 | specification | 3 | 1 | 2 | 0 | 24 |
+| Spec.VRF | structural model (not RFC 9381, not the product VRF); post-MVP | 0 | 0 | 0 | 0 | 0 |
+| Spec.WireFormat | specification | 0 | 0 | 0 | 0 | 0 |
+| Spec.X25519 | specification | 3 | 3 | 2 | 0 | 29 |
 | Spec.X3DH | specification | 0 | 0 | 0 | 0 | 0 |
-| **Total** | | **46** | **34** | **12** | **0** | **543** |
+| **Total** | | **30** | **30** | **11** | **0** | **611** |

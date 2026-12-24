@@ -1,5 +1,9 @@
 # Cryptographic Assurance Scorecard
 
+> Historical report of 2026-05-17.  Its `assume val` counts and grades are not
+> current: see `../ASSUMPTIONS.md` (30 active, 2026-12-24).  Several assumptions
+> it calls standard were later found false and removed (decision L22-11).
+
 Date: 2026-05-17
 Source: 4 audit reports (crypto_constants_audit, crypto_curve_kdf_audit, crypto_protocol_coq_audit, crypto_symmetric_audit)
 

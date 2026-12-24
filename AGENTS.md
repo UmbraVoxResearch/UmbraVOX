@@ -559,7 +559,7 @@ src/UmbraVox/Network/          Transport (TCP, UDP, SOCKS5, IPC, Providers)
 src/UmbraVox/Bridge/Signal/    Signal bridge plugin (IPC subprocess)
 src/UmbraVox/TUI/              Terminal UI (Render, Input, Menu, Dialog)
 src/UmbraVox/App/              Core app (Config, Types, State, Defaults)
-test/evidence/formal-proofs/coq/   25 Coq files, 670 Qed, 0 Admitted, 9 Axiom/Parameter (comments excluded, 2026-12-15)
+test/evidence/formal-proofs/coq/   25 Coq files, 671 Qed, 0 Admitted, 9 Axiom/Parameter (comments excluded, 2026-12-24)
 test/evidence/formal-proofs/fstar/ 56 F* modules, 0 admit(); 30 active assume val (ledger ASSUMPTIONS.md)
 nix/                           VM images + build configs
 plugins/                       Bridge plugin manifests + templates

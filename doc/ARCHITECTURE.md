@@ -77,12 +77,12 @@ details.
 - `Identity/` -- the encrypted identity store and contact pins:
   - `Identity.Store` -- identity keys, contacts, DHT node secret, settings, blocked keys and the contact-card token (payload version 7).
   - `Identity.Pin` -- fingerprints and invitations.
-  - `Identity.Card` -- contact cards: signed, strict, `umbravox://card#<hex>` (doc/recovery/CONTACT-CARD.md).
+  - `Identity.Card` -- contact cards: signed, strict, `umbravox://card#<base64url>` (doc/recovery/CONTACT-CARD.md).
 - `Crypto/` and `Crypto/Signal/` implement the messaging cryptography:
   - `Crypto.SecureBytes` -- pinned, zeroed, mlock'd key buffers with C FFI.
   - `Crypto.StealthAddress` -- stealth addressing for unlinkable recipient IDs.
   - `Crypto.KeyStore` -- encrypted identity key persistence.
-  - `Crypto.VRF` -- ECVRF-ED25519-SHA512 (RFC 9381).
+  - `Crypto.VRF` -- ECVRF-ED25519-SHA512 after RFC 9381; not in the MVP, and `Spec.VRF` is no proof of it.
   - `Crypto.PQWrapper` -- ML-KEM-768 + AES-256-GCM outer encryption layer.
   - `Crypto.Signal.Session` -- persistent session state serialization.
 - `Network/` implements transport and discovery:

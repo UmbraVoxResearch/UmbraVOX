@@ -3,6 +3,17 @@
 Assurance delta between UmbraVOX releases.
 Tracks what changed, what did NOT change, and how to verify.
 
+**Current state, 2026-12-24** (the entries below are history and keep their
+dates): 30 active `assume val` (`ASSUMPTIONS.md`); 0 `admit()`; Coq 25 files,
+671 `Qed`, 0 `Admitted`, 9 `Axiom`/`Parameter`; the complete `./uv verify`
+passed on commit 45542030 (56 of 56 modules).  The "permanently irreducible"
+assumptions listed under v0.1.8 and v0.1.9 are no longer in the F\* sources
+(decision L22-11): none of those properties, the two VRF ones included, is
+assumed or proved there.  `Spec.VRF` is a structural model, not RFC 9381 and
+not the product's VRF; the VRF is not in the MVP.  "SecureBytes: all 15 secret
+key fields" (v0.6.3) does not mean every secret: see the Key management row of
+`doc/assurance-matrix.md`.  Not independently verified.
+
 ---
 
 ## v0.6.3 Assurance Delta

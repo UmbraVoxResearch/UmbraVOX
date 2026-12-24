@@ -1,26 +1,29 @@
 # Formal Verification Reviewer Guide
 
 This document helps an independent reviewer understand and reproduce the
-formal verification evidence in UmbraVOX.  Rewritten 2026-12-15 against the
+formal verification evidence in UmbraVOX.  Rewritten 2026-12-15, counts
+brought up to date 2026-12-24.  Not independently verified.  The rewrite of
+2026-12-15 was against the
 tree (it described 24 specifications, 25 `assume val` and 444 `Qed`, and
 commands that do not exist).  `ASSUMPTIONS.md` and
 `check-assumption-ledger.sh` (in this directory) are authoritative where this guide
 summarises them.
 
-**Baseline (2026-12-15, counted from the sources):**
+**Baseline (2026-12-24, counted from the sources):**
 
 - F\*: the gate (`./uv verify`, `src/UmbraVox/Tools/FStarVerify.hs`) checks
-  every `Spec.*.fst` in `test/evidence/formal-proofs/fstar/` (37) and the 13
+  every `Spec.*.fst` in `test/evidence/formal-proofs/fstar/` (43) and the 13
   Low\* implementation modules listed in `verifiedImplModules` (9 of
-  AES-256-GCM, 4 of SHA-256): 50 modules.  0 `admit()`.  34 active
-  `assume val` (the sources hold 46; 12 are discharged by Coq proofs and
-  struck through in the ledger).
-- Coq: 25 files built by `test/evidence/formal-proofs/coq/Makefile`, 670
+  AES-256-GCM, 4 of SHA-256): 56 modules.  0 `admit()`.  30 active
+  `assume val` (the sources hold the same 30).
+- Coq: 25 files built by `test/evidence/formal-proofs/coq/Makefile`, 671
   `Qed`, 0 `Admitted`, 9 `Axiom`/`Parameter` (comments excluded).  The
-  draft `coq/draft/Ed25519GroupLaw.v` is not built and holds 8 `Admitted`.
-- Results of a run are evidence only for the run: read its log, never these
-  figures, before relying on a module (the F\* gate's state is recorded in
-  `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`).
+  draft `coq/draft/Ed25519GroupLaw.v` is not built and holds 8
+  `Admitted`.
+- Gate result: the complete `./uv verify` passed 2026-12-24 on commit
+  45542030: 56 of 56 modules (55 MVP, 1 post-MVP), 0 failed.  A result is
+  evidence only for that run and tree: read its log before relying on a
+  module.
 
 ---
 
@@ -30,7 +33,7 @@ Everything runs inside the dev VM through `./uv` (AGENTS.md); nothing is
 built on the host and no `nix-shell` is used.
 
 ```bash
-./uv verify                                   # F* gate: all 50 modules, per-module bounds
+./uv verify                                   # F* gate: all 56 modules, per-module bounds
 ./uv exec make -C test/evidence/formal-proofs/coq   # Coq proofs (a rejected file fails)
 ./uv evidence --fast                          # assumption ledger and hygiene gates
 ./uv check assurance                          # assurance-matrix consistency
@@ -66,27 +69,26 @@ entries).
 
 ---
 
-## The 34 active assume val
+## The 30 active assume val
 
-Counted from `ASSUMPTIONS.md` (category column) on 2026-12-15:
+Counted from `ASSUMPTIONS.md` (category column) on 2026-12-24:
 
 | Category | Count | Meaning |
 |---|---|---|
-| CRYPTO_HARDNESS | 11 | conjectured hardness or PRF/collision properties; unprovable without an adversary model |
-| ALGEBRAIC_EXTERNAL | 5 | curve and group facts with external (Coq, CAS) evidence |
+| ALGEBRAIC_EXTERNAL | 7 | curve and group facts with external (Coq, CAS) evidence, some only partial |
+| DERIVED_FROM_ALGEBRA | 7 | consequences of the group law and commutativity; Coq backs only part of each |
 | CROSS_TOOLCHAIN_BOUNDARY | 5 | the gap between the F\* specification and the Haskell code (`Spec.SHA256.Refinement`) |
-| UNSPECIFIED | 5 | `Spec.MLKEM768` functions declared but not yet specified |
+| UNSPECIFIED | 5 | `Spec.MLKEM768` functions declared but not specified |
 | SPEC_DEPENDENCY | 4 | `Spec.MLKEM768` uses of SHAKE/SHA-3 not connected to `Spec.Keccak.SHA3` |
-| FIELD_ARITHMETIC | 2 | narrow field facts (for example `sqrt_ratio_correct`) |
-| DERIVED_FROM_ALGEBRA | 1 | `scalar_mult_congruence`, partially proved in Coq |
+| FIELD_ARITHMETIC | 1 | `sqrt_ratio_correct` |
 | REFINEMENT_BOUNDARY | 1 | `Spec.SHA256.Refinement` |
 
-By module: `Spec.MLKEM768` 9 (MK-001..MK-009), `Spec.SHA256.Refinement` 6,
-`Spec.Ed25519` 5, `Spec.Ed25519Extended` 3, `Spec.DoubleRatchet` 2,
-`Spec.VRF` 2, `Spec.PQWrapper` 2, and one each in `Spec.ChaChaPoly`,
-`Spec.X25519`, `Spec.StealthAddress`, `Spec.SessionState`,
-`Spec.WireFormat`.  `ASSUMPTION-GRAPH.md` (stale, TODO M-DOC.FP) groups
-them into dependency clusters.
+By module: `Spec.Ed25519` 12, `Spec.MLKEM768` 9 (MK-001..MK-009),
+`Spec.SHA256.Refinement` 6, `Spec.X25519` 3.  No computational hardness claim
+(unforgeability, collision resistance, uniqueness, unlinkability, IND-CCA2)
+is an F\* assumption or a proved statement: decision L22-11 removed those that
+were false or empty, and each place keeps a "NOT PROVED" comment.
+`ASSUMPTION-GRAPH.md` groups the entries into clusters.
 
 ---
 
@@ -115,8 +117,10 @@ Low\* implementation yet (`doc/recovery/CRYPTO-EXTRACTION.md`).
   reviewed individually for semantic alignment.
 - **No complete Ed25519 group law.** `Ed25519GroupUniversal.v` proves
   universal group-law properties over the field structure; the draft
-  `Ed25519GroupLaw.v` is not built; `scalar_mult_congruence` (ED-008a) is
-  partially proved.
+  `Ed25519GroupLaw.v` is not built; `scalar_mult_congruence` (ED-008a) and
+  the other `PARTIALLY_PROVED` entries are not proved in F\*.
+- **No VRF proof.** `Spec.VRF` is a structural model, not RFC 9381 and not
+  the product's VRF (which is not in the MVP).
 - **No ML-KEM-768 functional correctness.** `Spec.MLKEM768` declares 9
   functions as `assume val` (MK-001..MK-009); the functional specification
   (M37.6/7) is open.

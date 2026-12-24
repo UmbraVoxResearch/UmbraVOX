@@ -119,7 +119,7 @@ Target (post-M36B):
 Coq proofs (test/evidence/formal-proofs/coq/)
     |
     | algebraic correctness: field laws, group law, scalar mult,
-    |   primality of 2^255-19, DLEQ for VRF
+    |   primality of 2^255-19, the DLEQ scalar identity (not the VRF)
     v
 fiat-crypto  ──────────────────────────────────────────────────►  verified field arithmetic C
     (GF(2^255-19): mul, square, add, sub, serialize)                Ed25519 base field, X25519
@@ -290,23 +290,22 @@ the CryptoGen-generated FFI module imports (`<prim>_hash`, `<prim>_link_probe`,
 
 ## 8. Formal Proof Coverage
 
-The Coq proofs in `test/evidence/formal-proofs/coq/` (25 files: 670 `Qed`,
+The Coq proofs in `test/evidence/formal-proofs/coq/` (25 files: 671 `Qed`,
 0 `Admitted`, 9 `Axiom`/`Parameter` declarations recorded in the assumption
-ledger; counted with comments excluded, 2026-12-15) verify algebraic
-properties of the curve operations, the primality of 2^255 - 19 and the VRF
-DLEQ.  fiat-crypto's Coq proofs apply to `csrc/fiat/curve25519_64.c` (genuine
+ledger; counted with comments excluded, 2026-12-24) verify algebraic
+properties of the curve operations, the primality of 2^255 - 19 and the DLEQ
+scalar identity (`VRFDLEQ.v`: arithmetic mod L only, no curve points, not a
+proof of the VRF).  fiat-crypto's Coq proofs apply to `csrc/fiat/curve25519_64.c` (genuine
 v0.1.6 since M36E.2a), which only the X25519 test oracle uses; they apply to
 no runtime code (see `csrc/fiat/` in section 1).
 
 The F* gate (`./uv verify`) covers 56 modules in
 `test/evidence/formal-proofs/fstar/`: the specifications, and the verified
 Low* implementations of AES-256-GCM (nine modules) and SHA-256 (four), which
-are the sources of `csrc/extracted/`.  The full gate run is not green
-(in the last full run `Spec.ChaCha20`, `Spec.ChaChaPoly`, `Spec.Ed25519` and
-`Spec.Ed25519Extended` failed; `Spec.Ed25519` and `Spec.StealthAddress` pass
-run alone since 2026-12-16; the repairs of that day to the other modules
-pass the F* survey, a diagnostic, not the gate, and the known-answer tests
-split into `*KAT` modules that day have not yet been run through the gate).
+are the sources of `csrc/extracted/`.  The complete `./uv verify` passed
+2026-12-24 on commit 45542030: 56 of 56 modules (55 MVP, 1 post-MVP), 0
+failed.  `Spec.VRF` is a structural model, not RFC 9381 and not the product's
+VRF (which is not in the MVP).
 
 ---
 

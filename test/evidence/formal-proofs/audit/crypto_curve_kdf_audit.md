@@ -1,5 +1,9 @@
 # Crypto Curve & KDF F* Specification Audit
 
+> Historical report of 2026-05-17.  Its `assume val` counts and grades are not
+> current: see `../ASSUMPTIONS.md` (30 active, 2026-12-24).  Several assumptions
+> it calls standard were later found false and removed (decision L22-11).
+
 Audit date: 2026-05-17
 Auditor: Claude (crypto-assurance mode)
 Files under audit:

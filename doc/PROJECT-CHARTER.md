@@ -202,21 +202,18 @@ Twelve entries below. Historical M36B numbering differs from current TODO; use t
   behind a C link probe: not constant-time (VRF unreachable from the MVP
   executables, T14).  Ed25519 ran it too until M36E.1.  Runtime map:
   `doc/VERIFIED-C.md` section 1.
-- **F*: 56 modules** in the gate (specifications plus the 13 Low*
-  implementation modules); a full `./uv verify` run is not green
-  (in the last full run `Spec.ChaCha20`, `Spec.ChaChaPoly`, `Spec.Ed25519`
-  and `Spec.Ed25519Extended` failed, `Spec.SHA256KAT` and `Spec.HMAC` timed
-  out).  Since then `Spec.Ed25519` and `Spec.StealthAddress` pass the gate
-  run alone; the repairs of 2026-12-16 to the SHA-2, ChaCha20, Poly1305,
-  ChaCha20-Poly1305, HMAC, HKDF and extended-Ed25519 specifications pass the
-  F* survey (a diagnostic, not the gate), and the known-answer tests moved
-  to `*KAT` modules have not yet been run through the gate.
-- **ML-KEM-768 F* spec is stubs-only.** The NTT is `let ntt f = f`.  This is
-  not a proof of anything except parameter structure.
-- **Coq proofs: 25 files, 670 Qed, 0 Admitted, 9 Axiom/Parameter
-  declarations** (counted with comments excluded, 2026-12-15; the nine are in
+- **F*: 56 modules** in the gate (43 specifications plus the 13 Low*
+  implementation modules); the complete `./uv verify` passed 2026-12-24 on
+  commit 45542030 (56 of 56; 55 MVP, 1 post-MVP).  30 active `assume val`.
+- **ML-KEM-768 F* spec is partial.** K-PKE and the NTT are written out, but
+  9 functions (hashes, byte coding, the ML-KEM layer) are `assume val`; there
+  is no functional-correctness proof, and the NTT round trip is computed, not
+  proved.
+- **Coq proofs: 25 files, 671 Qed, 0 Admitted, 9 Axiom/Parameter
+  declarations** (counted with comments excluded, 2026-12-24; the nine are in
   the assumption ledger).  They cover Ed25519/X25519 algebraic properties,
-  primality, DLEQ for VRF, and structural lemmas.
+  primality, the DLEQ scalar identity, and structural lemmas.  `Spec.VRF` is a
+  structural model, not the product's VRF; the VRF is not in the MVP.
 - **Constant time is not proved for our extracted C**: its Low* code uses plain
   machine integers, not secret integer types (TODO M36D.CT).
 - **The three-way differential is not in place for any primitive.**  SHA-256
@@ -249,11 +246,11 @@ Twelve entries below. Historical M36B numbering differs from current TODO; use t
 
 | Layer | What it proves | Status |
 |-------|---------------|--------|
-| F* pure specs | Algorithm correctness (math level) | 37 specification modules in the 50-module gate; ML-KEM-768 stubs-only; 0 admit; 34 active assume val; four specifications red |
+| F* pure specs | Algorithm correctness (math level) | 43 specification modules in the 56-module gate, all passing 2026-12-24 (45542030); ML-KEM-768 partial; 0 admit; 30 active assume val |
 | F* Low* impls | Same algorithm, extractable to C, with equivalence proof | AES-256-GCM (9 modules), SHA-256 (4 modules); the other ten primitives: M36B |
 | KaRaMeL extraction | C derived from Low* by KaRaMeL (not itself verified) | `scripts/fstar-extract.sh`, `csrc/extracted/`, drift gate; AES-256-GCM and SHA-256 |
-| Coq proofs | External computational facts (primality, field laws, DLEQ) | 25 files, 670 Qed, 0 Admitted, 9 Axiom/Parameter |
-| Assumption ledger | Trust boundary documentation, mechanically checked | 34 active entries (12 more discharged in Coq), `check-assumption-ledger.sh` |
+| Coq proofs | External computational facts (primality, field laws, DLEQ scalar identity) | 25 files, 671 Qed, 0 Admitted, 9 Axiom/Parameter |
+| Assumption ledger | Trust boundary documentation, mechanically checked | 30 active entries, `check-assumption-ledger.sh` |
 | Proof hygiene | No hidden trust, no misleading names | check-proof-hygiene.sh, 4 checks, 0 issues |
 | HACL* oracle C | Independent F*/Low*-derived reference | `csrc/hacl/` vendored (hacl-star 504c298); interim runtime for six primitives, test oracle for SHA-256; target: test-only in `contrib/hacl-oracle/` (M36D) |
 | fiat-crypto oracle C | Coq-extracted field arithmetic reference | `csrc/fiat/curve25519_64.c`, genuine v0.1.6 (M36E.2a), the field code of the X25519 ladder oracle in `oracle-x25519` beside Monocypher; no runtime use |

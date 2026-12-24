@@ -679,7 +679,7 @@ built and is not part of this record's two values.
 |---|---|---|
 | settings keys `requests` (0 none, 1 card), `relay_only` (0 off, 1 on), `dht`, `lan` (0/1), `path` (0 direct first, 1 direct only), `relays` (text list); `reach` (codes 1–5) read once for the migration | `src/UmbraVox/App/Switches.hs` | MVP-S08; no protocol wire value changed; log event `settings.privacy`; chat API `GetStatus` fields `requests`, `relayOnly` |
 | card reach label `UmbraVOX-card-reach-v1`: `cap = HKDF-SHA256(salt = X_owner, IKM = card token, info = label, 32)`, used as a presence v2 capability | `src/UmbraVox/Network/CardReach.hs`, CONTACT-CARD.md section 3 | A5 part 1 (2026-12-19); a holder shares the slot's signing key; the reader refuses any record but the owner's at the pin |
-| contact card `UVCARD` version 1, the card knock `UmbraVOX-card-knock-v1` | `src/UmbraVox/Identity/Card.hs`, `src/UmbraVox/Protocol/Knock.hs` | CONTACT-CARD.md |
+| contact card `UVCARD` version 1 at `3bb7d77f`, version 2 in the code since (2026-12-24; version 1 is refused), the card knock `UmbraVOX-card-knock-v1` | `src/UmbraVox/Identity/Card.hs`, `src/UmbraVox/Protocol/Knock.hs` | CONTACT-CARD.md |
 | handshake version 3 (knock `UmbraVOX-knock-key-v1`, `UmbraVOX-knock-v1`, transcript v3, identity binding `UmbraVOX-identity-binding-v1`, P7 labels, bundle version 3) | `src/UmbraVox/Protocol/Handshake.hs`, `Knock.hs` | HANDSHAKE-V3.md |
 | session start `UVSS`, relay notice `UVRL` | `src/UmbraVox/Protocol/ControlPayload.hs` | SESSION-CONTROL.md |
 | presence v2 slots and records | `src/UmbraVox/Network/DHT/Presence.hs` | PRESENCE-V2.md |

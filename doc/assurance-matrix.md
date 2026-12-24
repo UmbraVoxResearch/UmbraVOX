@@ -13,8 +13,8 @@ count or in what is proved, this entry holds until that passage is corrected:
 - `Spec.X25519`, `Spec.MLKEM768`, `Spec.Ed25519`, `Spec.VRF` and
   `Spec.Keccak.Sponge` had not passed the F* gate before.  Each now passes in
   the gate's own runner, module by module, as do the `Impl.*` modules.  The
-  complete `./uv verify` on one tree is still to run, so no complete pass is
-  claimed.
+  complete `./uv verify` passed 2026-12-24 on commit 45542030: 56 of 56
+  modules (55 MVP, 1 post-MVP), 0 failed, one run on one tree.
 - Three X25519 known-answer statements and one entry of
   `test/vectors/rfc/x25519-rfc7748.json` were wrong copies of RFC 7748 values.
   The product's own X25519 tests use other, correct copies.
@@ -268,6 +268,8 @@ it is not High.
   tests of SHA-512, ChaCha20, Poly1305, HMAC and HKDF moved to `*KAT`
   modules) pass the F* survey, not yet the gate.
   Per-module evidence: `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`.
+  (State of 2026-12-13/16, kept as history.  Since 2026-12-24 the gate has 56
+  modules and the complete run on commit 45542030 passed all of them.)
 - Build reproducibility is not measured for any shipped binary.  The
   builder image is measured **not** byte-reproducible (M40.81: two
   builds of the same source differ in 6.41 percent of their blocks).
@@ -280,14 +282,14 @@ assurance levels:
 
 | Domain | Level | Evidence |
 |--------|-------|----------|
-| Crypto primitives | High | F* specs (56 modules in the gate: 43 specifications and 13 Low* implementation modules; the gate status of each is in `doc/TODO.txt` "F* gate findings" and M36E.0), Coq proofs (25 files, 670 Qed, 0 Admitted, 9 Axiom/Parameter; comments excluded, 2026-12-15), differential testing against HACL*, Monocypher (X25519), PQClean (ML-KEM-768) and the Haskell references (no fiat-crypto: the `csrc/fiat` code is of unverified origin; per-primitive coverage and gaps: `doc/VERIFIED-C.md` section 3; no libsodium is used) |
+| Crypto primitives | Medium (High until 2026-12-24: not above the AES-256-GCM and SHA-256 rows below, no constant-time proof, no independent review) | F* specs (56 modules in the gate: 43 specifications and 13 Low* implementation modules; all 56 passed the complete run of 2026-12-24 on commit 45542030; `Spec.VRF` is a structural model, not the product's VRF), Coq proofs (25 files, 671 Qed, 0 Admitted, 9 Axiom/Parameter; comments excluded, 2026-12-24), differential testing against HACL*, Monocypher (X25519), PQClean (ML-KEM-768) and the Haskell references (no fiat-crypto: the `csrc/fiat` code is of unverified origin; per-primitive coverage and gaps: `doc/VERIFIED-C.md` section 3; no libsodium is used) |
 | AES-256-GCM (runtime) | Medium | `csrc/extracted/Impl_AES256GCM_Api.c` (sha256 `9af40928…` in `csrc/extracted/MANIFEST.txt`) behind the adapter `aesgcm.c`. Own Low* implementation verified by the F* gate (nine modules; the complete GCM module cold: 510 queries, none failed). The extracted C is tested on the runtime path: NIST SP 800-38D, NIST CAVP (375 encryption and 375 decryption records), negative tests, a three-way differential with the Haskell implementation (M40.87). Not High: constant time of the C is by construction of the Low* code (a reviewed property, not a theorem) and no C-level constant-time gate exists; 25 "not Low*" declarations put krmllib's int32 runtime in the trusted computing base; the extraction, the C compiler and the adapter are not verified; throughput is about 0.10 MB/s in the build VM; no independent review (MVP-11) |
 | SHA-256 (runtime) | Medium | `csrc/extracted/Impl_SHA256_Api.c` (sha256 `77bc264a…` in `csrc/extracted/MANIFEST.txt`) behind the adapter `sha256.c`. Own Low* implementation, `Impl.SHA256.Api.sha256` proved equal to `Spec.SHA256.sha256` (four modules, `Impl.SHA256.Core`, `.SpecAux`, `.Low`, `.Api`); checked with the F* gate's flags by a per-module runner (2026-12-15: 15, 43, 194 and 141 queries, none failed), then by the gate itself (`fstar-verify`, 2026-12-15): `Spec.SHA256` PASS (179 s, after proof repairs with unchanged statements) and, against it, the four `Impl.SHA256.*` modules PASS (1207 s); the provisional mark that waited for `Spec.SHA256` is removed. `Spec.SHA256KAT` (F*-evaluated vectors, not part of the proof chain) has not yet passed in the gate. The extracted C is tested on the runtime path: FIPS 180-4 vectors (empty, "abc", 448 and 896 bits, one million "a"), every length 0 to 300 and 200 random lengths up to 70000 against both the Haskell implementation and HACL*, buffer and length-guard tests (`extracted-sha256`). Not High: as for AES-256-GCM, constant time is by construction (no secret-dependent branches or indices in the Low* code, not a theorem); the extraction, the C compiler and the adapter are not verified; no independent review (MVP-11) |
 | ML-KEM-768 (runtime) | Low (pending) | mlkem-native portable C (`csrc/mlkem-native/mlkem`, upstream d2cae2be, unmodified, vendor check in `./uv check provenance`) behind the adapter `csrc/mlkem-native/integration/umbravox/mlkem768.c`, FIPS 202 from HACL* SHA-3 (decision T13, 2026-12-15). Upstream CBMC proves memory and type safety; functional correctness is tested, not proved (ledger T13.1). Tests on the runtime path: `vectors-mlkem-kat` (Wycheproof), `vectors-mlkem-acvp` (NIST ACVP c719d09b, 80 ML-KEM-768 vectors) and `oracle-mlkem-pqclean` (runtime = PQClean = Haskell reference, boundary cases), both passing in the dev VM (2026-12-15), with `./uv check isa-baseline` (entry points resolve to mlkem-native) and `generated-drift`. The level stays Low until a clean full `./uv test` on the switch, the T13.1 ledger review and the owner's review (TODO M36E.8). Replaced by our own extraction after the MVP (M36E.BF.15) |
 | HACL* primitives (runtime, interim) | Pending (upstream assumption, review open) | Portable HACL* C (`csrc/hacl`, upstream 504c298 plus documented changes, vendor check in `./uv check provenance`) is the MVP runtime of SHA-512, ChaCha20, Poly1305, ChaCha20-Poly1305, Keccak/SHA-3, HMAC, HKDF, X25519 and Ed25519 (owner decision D06-C). HACL*'s F* proofs (functional correctness, memory safety, secret independence) are not re-run here: they are the upstream assumptions T10.1–T10.9 of `test/evidence/formal-proofs/ASSUMPTIONS.md`, recorded with their review open; `./uv check provenance` fails when one is missing. Tests on the runtime path: an independent non-HACL* oracle per primitive (`oracle-symmetric`, `oracle-x25519`, `oracle-ed25519`; Monocypher, PQClean), upstream Wycheproof 032b56ab (`wycheproof-upstream`) and the standard vectors. No level is set until the T10 entry reviews and the owner's review; each is replaced by our own extraction after the MVP (M36E.BF.1–9) |
 | Constant-time C | High | Generated by CryptoGen from .spec files, ct_helpers.h branchless ops, quality gate enforced; the extracted AES-256-GCM is kept free of crypto-extension instructions, cpuid probes and recursion by the ISA gate (its constant-time property: see the row above) |
-| Key management | High | SecureBytes (M15.3): mlock'd, pinned, zero-on-finalize for all 15 secret key fields |
-| Protocol (X3DH/DR) | Medium | F* specs with 30 active assume vals (ledger `test/evidence/formal-proofs/ASSUMPTIONS.md`; 12 more are discharged by Coq proofs and kept as `assume val` in F*), cross-referenced with RFCs. The prekey-signature labels (P7, 2026-12-18) are in the Haskell only: `Spec.X3DH` and `Spec.PQXDH` state the signature over the prekey alone (open) |
+| Key management | Medium (High until 2026-12-24) | SecureBytes (M15.3): pinned, zeroed on finalize, mlock best effort (a failure is ignored, M40.17) for the SecureBytes-typed key fields of X3DH, Double Ratchet, Sender Keys, the CSPRNG and the store passphrases; not every secret (other key material is `ByteString`, and copies on the GC heap are not zeroed) |
+| Protocol (X3DH/DR) | Medium | F* specs that are models with no mechanical link to the Haskell; none of the 30 active assume vals (ledger `test/evidence/formal-proofs/ASSUMPTIONS.md`) is in a protocol module, and the security properties removed by L22-11 are not proved; cross-referenced with RFCs. The prekey-signature labels (P7, 2026-12-18) are in the Haskell only: `Spec.X3DH` and `Spec.PQXDH` state the signature over the prekey alone (open) |
 | Network security | Medium | VM isolation, network policy filtering, rate limiting, peer validation |
 | Storage encryption | Medium | AES-256-GCM (the extracted implementation since M40.87) with HKDF-derived keys, per-install salt, parameterized SQL |
 | Build reproducibility | Unmeasured | Toolchain closure pinned (`flake.lock`, cabal freeze); builder image measured not byte-reproducible (M40.81); binary reproducibility not yet tested |
@@ -295,15 +297,16 @@ assurance levels:
 
 ## Assume Val Status
 
-The F* sources hold 46 `assume val` (2026-12-14): 34 active entries of
-the ledger `test/evidence/formal-proofs/ASSUMPTIONS.md` and 12 entries
-discharged by Coq proofs whose `assume val` stays in F*.  Nine of the 34
-are the abstract ML-KEM functions of `Spec.MLKEM768` (MK-001..MK-009),
-which were missing from the ledger until 2026-12-14; two in-body
-`assume` of the same module are ledger entries MK-B1 and MK-B2.  Coq
-holds 9 declared axioms and parameters (listed in the ledger) and no
-`Admitted`.  `check-assumption-ledger.sh` and `check-proof-hygiene.sh`,
-run by `./uv evidence --fast`, fail on any undeclared one.
+The F* sources hold 30 `assume val` (2026-12-24), all active entries of
+the ledger `test/evidence/formal-proofs/ASSUMPTIONS.md`: 12 in
+`Spec.Ed25519`, 9 in `Spec.MLKEM768` (MK-001..MK-009), 6 in
+`Spec.SHA256.Refinement`, 3 in `Spec.X25519`.  Entries formerly counted as
+discharged through Coq, where the Coq theorem backs only part of the
+statement, are active again.  There is no in-body `assume` (MK-B1 and MK-B2
+were removed under L22-11).  Coq holds 9 declared axioms and parameters
+(listed in the ledger) and no `Admitted`.  `check-assumption-ledger.sh` and
+`check-proof-hygiene.sh`, run by `./uv evidence --fast`, fail on any
+undeclared one.
 
 ## Quality Gates
 

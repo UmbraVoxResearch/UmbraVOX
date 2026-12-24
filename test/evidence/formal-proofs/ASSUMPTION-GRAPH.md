@@ -1,7 +1,9 @@
 # Assumption Dependency Graph
 
 Rewritten 2026-12-23 from `ASSUMPTIONS.md` (30 active `assume val`, decision L22-11).  The ledger is
-authoritative: this document only groups its entries.
+authoritative: this document only groups its entries.  The complete `./uv verify` passed 2026-12-24 on
+commit 45542030 (56 of 56 modules) with these assumptions.  `Spec.VRF` holds none and is a structural model,
+not the product's VRF.
 
 ## Clusters
 

@@ -82,7 +82,7 @@ A suite name is a test that exists; it is not a statement that it passed for the
   `test/evidence/formal-proofs/fstar/` (for example `Spec.WireFormat.fst`, `Spec.Dandelion.fst`, `Spec.NoiseIK.fst`)
   are separate models with no mechanical link to the implementation.
 - The v8 record was written at commit `3bb7d77f`; later values are only in HANDOFF.md and the documents above.
-  Its section 10 lists the contact card as version 1; the code has version 2.
+  Its section 10 row on the contact card says version 1 was the version at that commit; the code has version 2.
 - Its section 7.4 lists branches with no test, section 9 observations.
 - HANDOFF.md records open items on publication (successor choice, longer random window) as T01/T03 parameters.
 

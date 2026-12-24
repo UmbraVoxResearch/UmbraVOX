@@ -1,17 +1,19 @@
 # Cryptographic Assumptions
 
-12 properties in the UmbraVOX F* specification are **unprovable in any proof
-assistant**. They are computational hardness assumptions — the security of the
-entire field of modern cryptography rests on the belief that these problems are
-hard. If any were false, the affected cryptographic primitive would be broken
-globally, not just in UmbraVOX.
-
-Each assumption is documented in the corresponding F* spec file with an
-`(* ASSUME JUSTIFICATION: ... *)` block.
+**State 2026-12-24 (decision L22-11).** Sections 1-11 below describe F\*
+`assume val` declarations that **no longer exist**: they were false as written
+or stated nothing, and were removed with the lemmas resting on them.  The
+properties they name are computational assumptions that the design relies on;
+they are **neither proved nor assumed in F\***.  Only section 12 is still an
+F\* assumption.  The F\* sources hold 30 `assume val`, listed in
+`test/evidence/formal-proofs/ASSUMPTIONS.md`; the sections below are not that
+list.  `Spec.VRF` is a structural model, not RFC 9381 and not the product's
+VRF (which is not in the MVP).  Not independently verified.
 
 ## 1. HMAC-SHA-256 PRF Security
 
-**F* assume val:** `hmac_non_fixpoint` in `Spec.DoubleRatchet.fst`
+**Removed from the F\* sources (L22-11, 2026-12-23): not proved, not assumed there.**
+**F* assume val (former):** `hmac_non_fixpoint` in `Spec.DoubleRatchet.fst`
 
 **What it says:** HMAC-SHA-256(ck, 0x01) ≠ ck — the HMAC output is not a
 fixpoint of its key.
@@ -31,7 +33,8 @@ message keys from a single compromised chain key.
 
 ## 2. HMAC-SHA-256 Collision Resistance
 
-**F* assume val:** `hmac_collision_resistance` in `Spec.DoubleRatchet.fst`
+**Removed from the F\* sources (L22-11, 2026-12-23): not proved, not assumed there.**
+**F* assume val (former):** `hmac_collision_resistance` in `Spec.DoubleRatchet.fst`
 
 **What it says:** HMAC-SHA-256(ck, 0x01) ≠ HMAC-SHA-256(ck, 0x02) — distinct
 inputs produce distinct outputs.
@@ -51,7 +54,8 @@ Hash-Function Basics"
 
 ## 3. Poly1305 UF-CMA (Tag Forgery Resistance)
 
-**F* assume val:** `tag_forgery_ct_axiom` in `Spec.ChaChaPoly.fst`
+**Removed from the F\* sources (L22-11, 2026-12-23): not proved, not assumed there.**
+**F* assume val (former):** `tag_forgery_ct_axiom` in `Spec.ChaChaPoly.fst`
 
 **What it says:** Flipping any byte of a ChaChaPoly ciphertext causes
 decryption to fail (the authentication tag rejects).
@@ -72,7 +76,8 @@ message-authentication code"
 
 ## 4. ML-KEM IND-CCA2 Security
 
-**F* assume val:** `ind_cca2_security` in `Spec.PQWrapper.fst`
+**Removed from the F\* sources (L22-11, 2026-12-23): not proved, not assumed there.**
+**F* assume val (former):** `ind_cca2_security` in `Spec.PQWrapper.fst`
 
 **What it says:** ML-KEM-768 ciphertexts are indistinguishable from random
 under adaptive chosen-ciphertext attack.
@@ -93,7 +98,8 @@ Errors, Random Linear Codes, and Cryptography"
 
 ## 5. ML-KEM Implicit Rejection
 
-**F* assume val:** `mlkem_implicit_rejection` in `Spec.PQWrapper.fst`
+**Removed from the F\* sources (L22-11, 2026-12-23): not proved, not assumed there.**
+**F* assume val (former):** `mlkem_implicit_rejection` in `Spec.PQWrapper.fst`
 
 **What it says:** When ML-KEM decapsulation receives an invalid ciphertext,
 the output is pseudorandom (indistinguishable from a valid shared secret).
@@ -113,7 +119,8 @@ Bleichenbacher-style adaptive attack to recover the secret key.
 
 ## 6. HMAC-SHA-256 Integrity
 
-**F* assume val:** `hmac_integrity` in `Spec.SessionState.fst`
+**Removed from the F\* sources (L22-11, 2026-12-23): not proved, not assumed there.**
+**F* assume val (former):** `hmac_integrity` in `Spec.SessionState.fst`
 
 **What it says:** An attacker cannot forge a valid HMAC tag without knowing
 the key.
@@ -130,7 +137,8 @@ allowing session hijacking.
 
 ## 7. HMAC-SHA-256 Unforgeability (Wire Format)
 
-**F* assume val:** `hmac_unforgeability` in `Spec.WireFormat.fst`
+**Removed from the F\* sources (L22-11, 2026-12-23): not proved, not assumed there.**
+**F* assume val (former):** `hmac_unforgeability` in `Spec.WireFormat.fst`
 
 **What it says:** Same as #6 but applied to wire format message authentication.
 
@@ -143,7 +151,8 @@ allowing message injection and impersonation.
 
 ## 8. Stealth Address Unlinkability
 
-**F* assume val:** `unlinkability` in `Spec.StealthAddress.fst`
+**Removed from the F\* sources (L22-11, 2026-12-23): not proved, not assumed there.**
+**F* assume val (former):** `unlinkability` in `Spec.StealthAddress.fst`
 
 **What it says:** Two stealth addresses derived from different ephemeral keys
 for the same recipient are computationally unlinkable.
@@ -162,7 +171,8 @@ Cryptography" Chapter 10
 
 ## 9. VRF Strong Uniqueness
 
-**F* assume val:** `vrf_strong_uniqueness` in `Spec.VRF.fst`
+**Removed from the F\* sources (L22-11, 2026-12-23): not proved, not assumed there.**
+**F* assume val (former):** `vrf_strong_uniqueness` in `Spec.VRF.fst`
 
 **What it says:** For a given secret key and message, all valid VRF proofs
 produce the same output hash.
@@ -182,7 +192,8 @@ would be manipulable).
 
 ## 10. VRF Collision Resistance
 
-**F* assume val:** `vrf_collision_resistance` in `Spec.VRF.fst`
+**Removed from the F\* sources (L22-11, 2026-12-23): not proved, not assumed there.**
+**F* assume val (former):** `vrf_collision_resistance` in `Spec.VRF.fst`
 
 **What it says:** Distinct messages produce distinct VRF outputs.
 
@@ -199,7 +210,8 @@ VRF output, breaking the randomness guarantee.
 
 ## 11. Ed25519 Distinct-Message Distinct-Signature
 
-**F* assume val:** `distinct_messages_distinct_sigs` in `Spec.Ed25519.fst`
+**Removed from the F\* sources (L22-11, 2026-12-23): not proved, not assumed there.**
+**F* assume val (former):** `distinct_messages_distinct_sigs` in `Spec.Ed25519.fst`
 
 **What it says:** If msg1 ≠ msg2, then SHA-512(prefix || msg1) ≠
 SHA-512(prefix || msg2) implies the Ed25519 signatures are distinct.
@@ -264,7 +276,8 @@ not apply to the actual running code.
 | 11 | Distinct signatures | Ed25519 | SHA-512 collision resistance |
 | 12 | Refinement | SHA-256 | Cross-language equivalence |
 
-These 12 assumptions are the **trust boundary** of UmbraVOX's formal
-verification. Everything inside this boundary is proved (or provable in Coq).
-Everything outside is a standard cryptographic assumption shared by every
-implementation of these primitives worldwide.
+Rows 1-11 are computational assumptions of the design; since decision L22-11
+(2026-12-23) no F\* declaration states any of them.  They are **not** the trust
+boundary of the formal proofs: that is the 30 `assume val` of
+`test/evidence/formal-proofs/ASSUMPTIONS.md`, the Coq axioms listed there, and
+the unverified compilers, extraction and adapters.

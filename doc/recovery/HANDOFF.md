@@ -85,7 +85,8 @@ Last updated: 2026-12-24 05:20 (merging all lanes into one; `dht` passes; no cla
 - **Second product fault, from the review of UAT-14 5-:** the Find Nearby consent was one switch for every network, against
   D02-B: after a start or unlock the app announced itself on any network, a VPN too. Decided as L22-17; lane-c makes it
   (`nearby-network.md`). UAT-02 1+ and 23 2+ went back to PARTLY; the last installed-app
-  steps passed on da4af668 (`manual` 98, `nat` 190, `journeys` 128), so only the 3 claims of this fault are left. The full `./uv verify` runs in lane-d.
+  steps passed on da4af668 (`manual` 98, `nat` 190, `journeys` 128), so only the 3 claims of this fault are left. **The complete `./uv verify` passed 2026-12-24 on
+  45542030: 56 of 56 modules, one run, one tree** (no proof or csrc file changed since); the reviewer documents say so.
 - Pushed on the owner's request, 2026-12-24 05:00, WITHOUT the full gates: branch `wip/2026-12-24-lead` (the combined
   commits after 12414a4d) and snapshots of unfinished work, `wip/2026-12-24-lane-a` (proofs), `-lane-c` (durable
   saves), `-lane-d` (`uat-power` disk), `-lane-e` (acceptance claims), `-lane-f` (fingerprint copy, package check).
