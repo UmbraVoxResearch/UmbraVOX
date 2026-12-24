@@ -63,7 +63,15 @@ func tnStudyClient(c testnet.Client) testnet.ClientOptions {
 func tnStudy(r *tnRun) {
 	defer r.dumpScreens()
 	entry, ok := r.relayEntry()
-	if ok && r.startWithRelay(entry, "p1", "q1", "q2") && r.studyPartners() {
+	if !ok {
+		return
+	}
+	for _, n := range []string{"p1", "q1", "q2"} {
+		if !r.startUnlaunched(entry, n) {
+			return
+		}
+	}
+	if r.studyPartners() {
 		r.studyServe()
 	}
 }

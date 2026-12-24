@@ -1542,16 +1542,19 @@ func (r *tnRun) natsSeparate() bool {
 
 // startWithRelay starts and launches each client with the relay configured.
 func (r *tnRun) startWithRelay(entry string, names ...string) bool {
-	relays := "conf_set relays '" + entry + "'"
 	for _, n := range names {
-		if !r.expectCtl(r.clients[n], n+" starts the client with the relay", relays+"\napp_start", 0, 30*time.Second) {
-			return false
-		}
-		if !r.launch(n) {
+		if !r.startUnlaunched(entry, n) || !r.launch(n) {
 			return false
 		}
 	}
 	return true
+}
+
+// startUnlaunched starts the client with the relay configured and leaves it
+// at its first prompt.
+func (r *tnRun) startUnlaunched(entry, n string) bool {
+	return r.expectCtl(r.clients[n], n+" starts the client with the relay",
+		"conf_set relays '"+entry+"'\napp_start", 0, 30*time.Second)
 }
 
 // expectCtlFails runs a control script that must not succeed and must say

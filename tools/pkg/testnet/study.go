@@ -165,9 +165,11 @@ func render(st *StudyStation) string {
 		cursor += " (hidden)"
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "screen %dx%d (cols x rows)  cursor %s  app: %s\n", v.Cols, v.Rows, cursor, app)
+	fmt.Fprintf(&b, "screen %dx%d (cols x rows; empty rows left out)  cursor %s  app: %s\n", v.Cols, v.Rows, cursor, app)
 	for i, l := range strings.Split(v.Text, "\n") {
-		fmt.Fprintf(&b, "%3d|%s\n", i+1, l)
+		if strings.TrimSpace(l) != "" {
+			fmt.Fprintf(&b, "%3d|%s\n", i+1, l)
+		}
 	}
 	for _, h := range v.Highlights {
 		fmt.Fprintf(&b, "highlighted: row %d col %d %q\n", h.Row, h.Col, h.Text)
@@ -414,9 +416,10 @@ var personaName = regexp.MustCompile(`^[a-z][a-z0-9]{0,15}$`)
 
 // StudyPersonaScript stops the partner's client, puts the identity from
 // away and brings in to's: a new one starts with from's configuration only.
+// app_stop comes before set -e: its last pkill finds nothing to kill.
 func StudyPersonaScript(from, to string) string {
-	return fmt.Sprintf(`set -e
-app_stop
+	return fmt.Sprintf(`app_stop
+set -e
 mkdir -p /work/personas
 rm -rf /work/personas/%[1]s
 cp -a /work/data /work/personas/%[1]s

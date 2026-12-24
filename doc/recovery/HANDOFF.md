@@ -107,7 +107,11 @@ Last updated: 2026-12-24 20:20 (all work is in `main`; `nearby` passed; gaps aga
   REV-11 "qualified distro" has its first passed run (below). Then: the contract's points as
   claims in UAT-REGISTER.md, and a new candidate.
 - Installed-app tool for the agent usability run (`./uv vm testnet study`, `scripts/dev/study.sh`): on `main`,
-  unit-tested, **not run in a VM yet**.
+  tried in VMs 2026-12-24 (first start, card, request, chat, resize, link cut, restart, partner identities). Fixed: the
+  lab took the participant's first start itself; the partner identity switch stopped at its first line. To be adapted
+  to the new first start and menus. The trial found three small app faults, given to the coding agent: the status line
+  keeps "pending until accepted" after the acceptance; the request notice shows an ID that Contact Requests does not
+  show; it names the Privacy panel instead of Contact Requests.
 - **The package runs on an unmodified Debian 13** (`./uv vm distro`, REV-11), 2026-12-24, all 6 steps, 69 s: package of
   0a853317 (sha256 `678517f4...9955`), Debian 13.8, kernel 6.12.122, glibc 2.41, no network, CPU with SSE4.2 and without
   AES-NI and AVX. Only the package's own files were mapped and only `~/.umbravox` was written. Three faults of the check
@@ -118,7 +122,7 @@ Last updated: 2026-12-24 20:20 (all work is in `main`; `nearby` passed; gaps aga
   passed; `nearby` 110 of 111 (next entry). They found no product fault and do not count for the new candidate.
 - `nearby` failed once at step 111 on 861a4c1c (110 passed): a fault of the test. The app puts what it heard on the
   screen every 5 s; the test looked once, too early. So step h "does not list the outside announcement" proved little
-  in the run of 159 either; it now waits first. To be run again.
+  in the run of 159 either; it now waits first. **Run again on 9415d8bb: 159 of 159** (package `7d89a274...f626`).
 - On the new candidate, in this order:
   package, all scenarios (`manual`, `lan`, `nearby`, `nat`, `dht`, `journeys`, `manifest`, `uat`, `uat-relay`,
   `uat-crash`, `uat-power`), full gates, `./uv dist reproducible`, `./uv release secure-mvp`, the agent usability run
