@@ -846,6 +846,7 @@ secureMVPSuites =
     , Suite "nearby" TUINearby.runTests
     , Suite "share-views" TUIShareViews.runTests
     , Suite "hardening-tcp" HardeningTCP.runTests
+    , Suite "random" Random.runTests
     ]
 
 coreChatSuites :: [Suite]

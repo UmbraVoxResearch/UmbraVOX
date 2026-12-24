@@ -3,21 +3,35 @@
 --
 -- Pure Haskell reference implementation. NOT constant-time.
 -- See: doc/spec/crypto.md
+--
+-- The product draws with 'randomBytes' only.  The exports under "Test seam"
+-- run the same code on a generator of the caller's own with the caller's OS
+-- inputs, so that a test can make the entropy source fail.  They are for the
+-- @random@ suite alone, which fails if another module of src/ or app/ names
+-- them; nothing at run time selects the global generator's inputs.
 module UmbraVox.Crypto.Random
   ( chacha20Block
   , chacha20Encrypt
   , initCSPRNG
   , randomBytes
   , readEntropy
+    -- * Test seam
+  , OSInputs(..)
+  , Generator
+  , newGenerator
+  , seedGenerator
+  , drawFrom
+  , readEntropyFrom
   ) where
 
 import Data.Bits ((.&.), (.|.), rotateL, shiftL, shiftR, xor)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import Control.Concurrent.MVar
-    (MVar, newEmptyMVar, newMVar, modifyMVar, modifyMVar_, readMVar, tryPutMVar)
+    (MVar, newEmptyMVar, newMVar, modifyMVar_, putMVar, readMVar, takeMVar, tryPutMVar)
+import Control.Exception (mask, onException)
 import Control.Monad (unless)
-import Data.Time.Clock.POSIX (getPOSIXTime)
+import Data.Time.Clock.POSIX (POSIXTime, getPOSIXTime)
 import Data.Word (Word8, Word32, Word64)
 import System.IO.Unsafe (unsafePerformIO)
 import System.Posix.Process (getProcessID)
@@ -180,7 +194,13 @@ data CSPRNGState = CSPRNGState
     , csOutputs      :: !Int          -- ^ Outputs since last reseed
     , csPID          :: !Int          -- ^ PID at last seed (fork detection)
     , csLastReseedAt :: !Word64       -- ^ POSIX time (seconds) of last reseed
+    , csDue          :: !(Maybe Reseed) -- ^ reseed owed before any output
     }
+
+-- | A reseed that is owed: a new state from OS entropy (after a fork), or
+-- fresh entropy mixed into the old key (output count, age).
+data Reseed = Fresh | Mix
+    deriving stock (Eq)
 
 -- | Maximum outputs before mandatory reseed (2^20).
 reseedInterval :: Int
@@ -205,29 +225,49 @@ reseedInterval = 1048576
 reseedIntervalSecs :: Word64
 reseedIntervalSecs = 300
 
--- | Global CSPRNG state.
---
--- M20.1.1: The MVar is allocated empty via unsafePerformIO — a pure
--- container allocation with no observable side effects (no entropy read,
--- no file I/O).  The actual seeding happens in 'initCSPRNG' which must
--- be called from main before any 'randomBytes' use.  For backward
--- compatibility (tests, one-off scripts), 'randomBytes' auto-seeds on
--- first call if the MVar is still empty.
-{-# NOINLINE globalCSPRNG #-}
-globalCSPRNG :: MVar CSPRNGState
-globalCSPRNG = unsafePerformIO newEmptyMVar
+-- | Everything the generator takes from the operating system.
+data OSInputs = OSInputs
+    { osEntropy :: Int -> IO (Maybe ByteString)  -- ^ OS random bytes
+    , osForked  :: IO Bool        -- ^ fork() since the last call (clears it)
+    , osTime    :: IO POSIXTime   -- ^ wall clock
+    , osPID     :: IO CPid        -- ^ this process
+    }
 
--- | Whether 'globalCSPRNG' has been filled; the lock of its one filling.
-{-# NOINLINE csprngSeeded #-}
-csprngSeeded :: MVar Bool
-csprngSeeded = unsafePerformIO (newMVar False)
+-- | The product's inputs: the only ones the global generator ever gets.
+productInputs :: OSInputs
+productInputs = OSInputs
+    { osEntropy = Entropy.entropyRead
+    , osForked  = Entropy.entropyForked
+    , osTime    = getPOSIXTime
+    , osPID     = getProcessID
+    }
+
+-- | A CSPRNG: whether it has had its one filling (the lock of that
+-- filling), and its state.
+data Generator = Generator !(MVar Bool) !(MVar CSPRNGState)
+
+-- | A generator that has not been seeded yet.
+newGenerator :: IO Generator
+newGenerator = Generator <$> newMVar False <*> newEmptyMVar
+
+-- | Global CSPRNG.
+--
+-- M20.1.1: Allocated empty via unsafePerformIO — a pure container
+-- allocation with no observable side effects (no entropy read, no file
+-- I/O).  The actual seeding happens in 'initCSPRNG' which must be called
+-- from main before any 'randomBytes' use.  For backward compatibility
+-- (tests, one-off scripts), 'randomBytes' auto-seeds on first call if the
+-- state is still empty.
+{-# NOINLINE globalGenerator #-}
+globalGenerator :: Generator
+globalGenerator = unsafePerformIO newGenerator
 
 -- | Eagerly seed the global CSPRNG from OS entropy.
 --
 -- Call once from application startup (e.g. 'initCoreRuntime').  Safe to
 -- call more than once, from any thread: the state is filled exactly once.
 --
--- Finding (2026-12-17): this used to fill 'globalCSPRNG' whenever it was
+-- Finding (2026-12-17): this used to fill the global state whenever it was
 -- empty, and 'randomBytes' calls it before every draw.  The MVar is also
 -- empty while another thread is inside 'modifyMVar' drawing, so a
 -- concurrent draw put a second, freshly seeded state in, and the first
@@ -249,15 +289,20 @@ initCSPRNG = do
     -- pthread_once) so a fork() sets the C-side flag that 'ensureState'
     -- reads to force an immediate reseed in the child.
     Entropy.entropyInit
-    seeded <- readMVar csprngSeeded
-    unless seeded $ modifyMVar_ csprngSeeded $ \done ->
+    seedGenerator productInputs globalGenerator
+
+-- | Fill a generator, once.  A failed filling leaves it unfilled.
+seedGenerator :: OSInputs -> Generator -> IO ()
+seedGenerator os (Generator seededVar stateVar) = do
+    seeded <- readMVar seededVar
+    unless seeded $ modifyMVar_ seededVar $ \done ->
         if done
             then pure True
             else do
-                st <- seedCSPRNG
+                st <- seedCSPRNG os
                 -- Empty here: only this filling puts a state, and every
-                -- draw waits for it (it calls initCSPRNG first).
-                ok <- tryPutMVar globalCSPRNG st
+                -- draw waits for it (it seeds first).
+                ok <- tryPutMVar stateVar st
                 unless ok (error "initCSPRNG: state filled outside its one filling")
                 pure True
 
@@ -277,8 +322,12 @@ initCSPRNG = do
 -- Verified:    Returns exactly @n@ bytes or raises an error; the C bridge writes
 --   @n@ bytes and reports success (rc == 0) only after a complete read.
 readEntropy :: Int -> IO ByteString
-readEntropy n = do
-    result <- Entropy.entropyRead n
+readEntropy = readEntropyFrom (osEntropy productInputs)
+
+-- | 'readEntropy' on a given source.
+readEntropyFrom :: (Int -> IO (Maybe ByteString)) -> Int -> IO ByteString
+readEntropyFrom source n = do
+    result <- source n
     case result of
         Just bytes
             | BS.length bytes == n -> return bytes
@@ -326,11 +375,11 @@ xorBS a b = BS.pack (zipWith xor (BS.unpack a) (BS.unpack b))
 -- ensure the salt is unique per process and per seeding event.  This
 -- prevents accidental salt reuse across fork()ed children or rapid
 -- process restarts that land on the same PID.
-seedCSPRNG :: IO CSPRNGState
-seedCSPRNG = do
-    entropy <- readEntropy 44  -- 32 key + 12 nonce
-    pid <- getProcessID
-    time <- realToFrac <$> getPOSIXTime
+seedCSPRNG :: OSInputs -> IO CSPRNGState
+seedCSPRNG os = do
+    entropy <- readEntropyFrom (osEntropy os) 44  -- 32 key + 12 nonce
+    pid <- osPID os
+    time <- realToFrac <$> osTime os
     let !rawKey  = BS.take 32 entropy
         !nonce   = BS.drop 32 entropy
         !baseSalt = BS.pack [0..31]
@@ -344,15 +393,15 @@ seedCSPRNG = do
     return CSPRNGState
         { csKey = key, csCounter = 0, csNonce = nonce
         , csBuffer = BS.empty, csOutputs = 0, csPID = pidInt
-        , csLastReseedAt = nowSecs }
+        , csLastReseedAt = nowSecs, csDue = Nothing }
 
 -- | Reseed using HKDF-Extract(old_key, fresh_entropy) for backtracking
 -- resistance, then draw a fresh nonce.
-reseedCSPRNG :: CSPRNGState -> IO CSPRNGState
-reseedCSPRNG old = do
-    entropy <- readEntropy 44  -- 32 fresh + 12 nonce
-    pid <- fromIntegral <$> getProcessID
-    nowSecs <- round <$> getPOSIXTime :: IO Word64
+reseedCSPRNG :: OSInputs -> CSPRNGState -> IO CSPRNGState
+reseedCSPRNG os old = do
+    entropy <- readEntropyFrom (osEntropy os) 44  -- 32 fresh + 12 nonce
+    pid <- fromIntegral <$> osPID os
+    nowSecs <- round <$> osTime os :: IO Word64
     oldKeyBS <- toByteString (csKey old)
     let !freshKey   = BS.take 32 entropy
         !freshNonce = BS.drop 32 entropy
@@ -365,11 +414,11 @@ reseedCSPRNG old = do
     return CSPRNGState
         { csKey = newKey, csCounter = 0, csNonce = freshNonce
         , csBuffer = BS.empty, csOutputs = 0, csPID = pid
-        , csLastReseedAt = nowSecs }
+        , csLastReseedAt = nowSecs, csDue = Nothing }
 
--- | Obtain a valid CSPRNG state, reseeding if needed.
+-- | Record in the state the reseed it owes; 'ensureState' performs it.
 --
--- Reseeds on four conditions:
+-- A reseed is owed on:
 --
 --   1. Fork detected — via EITHER the pthread_atfork child flag ('M40.33c')
 --      OR a changed PID (lazy check). Creates a fresh state from OS entropy.
@@ -377,10 +426,37 @@ reseedCSPRNG old = do
 --   3. Time since last reseed exceeds 'reseedIntervalSecs' (M20.1.3) —
 --      time-based reseed for low-throughput processes.
 --
+-- Finding (2026-12-24): the decision and the reseed were one step, so a
+-- reseed that failed left no record that one was owed.  Reading the fork
+-- flag clears it, and the fork path zeroed the old key before the read that
+-- could fail.
+-- Vulnerability: after a fork whose PID check could not see it (same PID, as
+-- in a new PID namespace) and a failed entropy read, the next draw went on
+-- from the parent's state: its buffered bytes, then ChaCha20 under an
+-- all-zero key.  A failed reseed by age was likewise forgotten when the
+-- clock was set back.
+-- Fix: the owed reseed is stored in the state before it is attempted, and
+-- that state is what a failure puts back; only a completed reseed clears it.
+-- Verified: suite random, testFailedForkReseed and testFailedTimeReseed
+-- (red before the fix).
+markDue :: OSInputs -> CSPRNGState -> IO CSPRNGState
+markDue os s = do
+    forked  <- osForked os
+    pid     <- fromIntegral <$> osPID os
+    nowSecs <- round <$> osTime os :: IO Word64
+    let aged = nowSecs - csLastReseedAt s >= reseedIntervalSecs
+        due | forked || csPID s /= pid      = Just Fresh
+            | csDue s == Just Fresh         = Just Fresh
+            | csOutputs s >= reseedInterval || aged = Just Mix
+            | otherwise                     = csDue s
+    return s { csDue = due }
+
+-- | Perform the owed reseed, if any.
+--
 -- M40.33e — Fork window is NARROWED, not closed. The pthread_atfork child
--- handler sets a C11 atomic flag immediately on fork(), and 'entropyForked'
--- reads+clears it here before any keystream is produced in the child, so a
--- child cannot emit bytes derived from the parent's pre-fork state. However,
+-- handler sets a C11 atomic flag immediately on fork(), and 'markDue'
+-- reads+clears it (and records it) before any keystream is produced in the
+-- child, so a child cannot emit bytes derived from the parent's pre-fork state. However,
 -- under the threaded RTS the handler runs in an async-signal context; it only
 -- performs an async-signal-safe atomic store (no allocation, no locks), and
 -- the actual reseed happens lazily on the child's next 'randomBytes' call
@@ -388,7 +464,7 @@ reseedCSPRNG old = do
 -- not use, the inherited state.
 --
 -- RESIDUAL (M40.36 / review F6a — liveness, NOT confidentiality): if a thread
--- forks() while another thread is inside 'modifyMVar globalCSPRNG', the child
+-- forks() while another thread is holding the global generator's state, the child
 -- inherits the MVar in its locked state with no thread alive to release it, so
 -- the child's first 'randomBytes' deadlocks. This is the standard
 -- locked-mutex-across-fork hazard and is a denial-of-service, not a key-reuse,
@@ -397,21 +473,14 @@ reseedCSPRNG old = do
 -- that takes and releases the MVar around fork — tracked as a TODO; the
 -- supported model meanwhile is fork-then-exec, or fork only from a thread that
 -- is not concurrently drawing randomness.
-ensureState :: CSPRNGState -> IO CSPRNGState
-ensureState s = do
-    forked  <- Entropy.entropyForked
-    pid     <- fromIntegral <$> getProcessID
-    nowSecs <- round <$> getPOSIXTime :: IO Word64
-    if forked || csPID s /= pid then do
-        -- Fork detected (atfork flag or PID change) — zero old key, fresh state.
+ensureState :: OSInputs -> CSPRNGState -> IO CSPRNGState
+ensureState os s = case csDue s of
+    Nothing    -> return s
+    Just Mix   -> reseedCSPRNG os s
+    Just Fresh -> do
+        -- Fork detected — zero old key, fresh state.
         zeroAndFree (csKey s)
-        seedCSPRNG
-    else if csOutputs s >= reseedInterval then
-        reseedCSPRNG s  -- output-count limit
-    else if nowSecs - csLastReseedAt s >= reseedIntervalSecs then
-        reseedCSPRNG s  -- M20.1.3: time-based reseed (5-minute interval)
-    else
-        return s
+        seedCSPRNG os
 
 -- | Draw bytes from the buffer and generate new ChaCha20 blocks as needed.
 generate :: Int -> CSPRNGState -> IO (ByteString, CSPRNGState)
@@ -485,8 +554,20 @@ randomBytes n
     | n <= 0    = return BS.empty
     | otherwise = do
         -- Auto-seed if initCSPRNG was not called (backward compat for tests)
-        initCSPRNG
-        modifyMVar globalCSPRNG $ \st -> do
-            st' <- ensureState st
-            (result, st'') <- generate n st'
-            return (st'', result)
+        Entropy.entropyInit
+        drawFrom productInputs globalGenerator n
+
+-- | 'randomBytes' on a given generator.
+drawFrom :: OSInputs -> Generator -> Int -> IO ByteString
+drawFrom os gen@(Generator _ stateVar) n
+    | n <= 0    = return BS.empty
+    | otherwise = do
+        seedGenerator os gen
+        mask $ \restore -> do
+            -- 'markDue' runs masked, so a fork flag once read is recorded.
+            st <- takeMVar stateVar >>= \s ->
+                markDue os s `onException` putMVar stateVar s
+            (result, st'') <- restore (ensureState os st >>= generate n)
+                `onException` putMVar stateVar st
+            putMVar stateVar st''
+            return result

@@ -67,8 +67,10 @@ Last updated: 2026-12-24 03:25 (12414a4d pushed after full gates; `uat`, `uat-re
   link were added since: `uat-relay` passed 110 of 110 on 01561f9c; on 84d67edd `uat` passed 327 of 327 and
   the new `uat-crash` 89 of 89.
 - Before the candidate, claims with no test: UAT-18 3-, UAT-21 2+, UAT-26 3- (lane B: steps written, `nat`, `manifest`
-  and `dht` queued on 9cc0bceb) and UAT-01 7- (lane E: a reseed that failed could be forgotten, after a fork with the
-  same PID or by age; fixed, in checks). Lane D adds a loss of power to `uat-crash`.
+  and `dht` queued on 9cc0bceb). UAT-01 7- is done: a reseed that failed could be forgotten (A106), fixed.
+- Found by reading: the identity store syncs its file but not the directory after the rename, so a change reported as
+  saved can be gone after a power cut within seconds. Lane C fixes it (L22-13: a failed directory sync is a failed
+  save); lane D writes a power-loss scenario, to run before and after the fix.
 - Lane E: slow typing in a very long message is a cost that grows as the square of the text (`nub` over the cursor
   stops, and each unmatched `[` read to the end of the line). Combined
   here. Per key at the end of 4095 characters, in the default rich text mode: 519 to 34 ms, and 2186 to 29 ms when they

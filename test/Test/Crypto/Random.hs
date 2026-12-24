@@ -5,12 +5,20 @@ module Test.Crypto.Random (runTests) where
 
 import Control.Concurrent (forkIO)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
+import Control.Exception (ErrorCall, try)
+import Control.Monad (filterM, forM)
 import qualified Data.ByteString as BS
+import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
+import Data.List (isInfixOf, isSuffixOf)
 import qualified Data.Set as Set
 import Data.Word (Word8)
+import System.Directory (doesDirectoryExist, listDirectory)
+import System.FilePath ((</>))
+import System.Posix.Types (CPid(..))
 import System.Timeout (timeout)
 import Test.Util
-import UmbraVox.Crypto.Random (randomBytes, readEntropy)
+import UmbraVox.Crypto.Random
+    ( OSInputs(..), drawFrom, newGenerator, randomBytes, readEntropy, seedGenerator )
 
 runTests :: IO Bool
 runTests = do
@@ -30,6 +38,13 @@ runTests = do
         , testRandomBytesLarge
         , testRandomBytesEntropyQuality
         , testConcurrentDraws
+        , testFailedFirstSeeding
+        , testBadLengthReads
+        , testFailedCountReseed
+        , testFailedTimeReseed
+        , testFailedPidReseed
+        , testFailedForkReseed
+        , testSeamUnused
         ]
     pure (and results)
 
@@ -145,3 +160,156 @@ testConcurrentDraws = do
     assertEq "16 threads x 400 draws, then a lone draw, under the bound; no output repeated"
         (True, True, threads * draws)
         (outs /= Nothing, fmap BS.length lone == Just 32, distinct)
+
+------------------------------------------------------------------------
+-- A failing entropy source (UAT-01 claim 7-)
+------------------------------------------------------------------------
+
+-- | What the fake source does on its next reads.
+data Source = Good | Absent | Short | Long
+
+data Fake = Fake
+    { fakeSource :: IORef Source
+    , fakeReads  :: IORef Int        -- ^ reads so far; also varies the bytes
+    , fakeForked :: IORef Bool
+    , fakeTime   :: IORef Int
+    , fakePID    :: IORef Int
+    }
+
+startTime :: Int
+startTime = 1000000
+
+newFake :: IO (Fake, OSInputs)
+newFake = do
+    f <- Fake <$> newIORef Good <*> newIORef 0 <*> newIORef False
+              <*> newIORef startTime <*> newIORef 100
+    let readIt n = do
+            modifyIORef' (fakeReads f) (+ 1)
+            k <- readIORef (fakeReads f)
+            src <- readIORef (fakeSource f)
+            let bytes m = Just (BS.pack (take m [ fromIntegral (i * 7 + k) | i <- [0 :: Int ..] ]))
+            pure $ case src of
+                Good -> bytes n
+                Absent -> Nothing
+                Short -> bytes (n - 1)
+                Long -> bytes (n + 1)
+    pure (f, OSInputs
+        { osEntropy = readIt
+        , osForked = do
+            v <- readIORef (fakeForked f)
+            writeIORef (fakeForked f) False
+            pure v
+        , osTime = fromIntegral <$> readIORef (fakeTime f)
+        , osPID = CPid . fromIntegral <$> readIORef (fakePID f)
+        })
+
+-- | An action failed with an error: it returned no value at all.
+failsClosed :: String -> IO a -> IO Bool
+failsClosed label act = do
+    r <- try act
+    assertEq label True (either (\(_ :: ErrorCall) -> True) (const False) r)
+
+testFailedFirstSeeding :: IO Bool
+testFailedFirstSeeding = do
+    (f, os) <- newFake
+    gen <- newGenerator
+    writeIORef (fakeSource f) Absent
+    a <- failsClosed "first seeding, no entropy: seeding fails" (seedGenerator os gen)
+    b <- failsClosed "first seeding, no entropy: a draw fails" (drawFrom os gen 32)
+    c <- failsClosed "first seeding, no entropy: the next draw fails too" (drawFrom os gen 1)
+    reads3 <- readIORef (fakeReads f)
+    writeIORef (fakeSource f) Good
+    out <- timeout (10 * 1000000) (drawFrom os gen 32)
+    d <- assertEq "each failed attempt read the source again; a good read then gives bytes"
+            (3, Just 32) (reads3, fmap BS.length out)
+    pure (a && b && c && d)
+
+testBadLengthReads :: IO Bool
+testBadLengthReads = fmap and . forM [("too few", Short), ("too many", Long)] $ \(name, bad) -> do
+    (f, os) <- newFake
+    gen <- newGenerator
+    writeIORef (fakeSource f) bad
+    a <- failsClosed (name ++ " bytes at the first seeding: a draw fails") (drawFrom os gen 32)
+    writeIORef (fakeSource f) Good
+    out <- drawFrom os gen 32
+    writeIORef (fakeTime f) (startTime + 301)
+    writeIORef (fakeSource f) bad
+    b <- failsClosed (name ++ " bytes at a reseed: a draw fails") (drawFrom os gen 32)
+    writeIORef (fakeSource f) Good
+    out' <- drawFrom os gen 32
+    c <- assertEq (name ++ ": a good read then gives new bytes") True
+            (BS.length out' == 32 && out /= out')
+    pure (a && b && c)
+
+-- | Seed, make a reseed due with @due@, fail it twice, apply @after@ (what
+-- must not bring the old state back), fail again, then recover.
+failedReseed :: String -> (Fake -> IO ()) -> (Fake -> IO ()) -> IO Bool
+failedReseed name due after = do
+    (f, os) <- newFake
+    gen <- newGenerator
+    first <- drawFrom os gen 1        -- 63 bytes stay buffered
+    writeIORef (fakeSource f) Absent
+    due f
+    a <- failsClosed (name ++ ": the draw fails") (drawFrom os gen 16)
+    b <- failsClosed (name ++ ": the next draw fails") (drawFrom os gen 16)
+    after f
+    c <- failsClosed (name ++ ": still no bytes from the old state") (drawFrom os gen 16)
+    before <- readIORef (fakeReads f)
+    writeIORef (fakeSource f) Good
+    out <- drawFrom os gen 16
+    now <- readIORef (fakeReads f)
+    d <- assertEq (name ++ ": a good read is taken, and gives new bytes") (before + 1, True)
+            (now, BS.length out == 16 && BS.length first == 1)
+    pure (a && b && c && d)
+
+testFailedCountReseed :: IO Bool
+testFailedCountReseed = do
+    (f, os) <- newFake
+    gen <- newGenerator
+    big <- drawFrom os gen 1048576    -- the reseed interval
+    writeIORef (fakeSource f) Absent
+    a <- failsClosed "reseed by output count: the draw fails" (drawFrom os gen 16)
+    b <- failsClosed "reseed by output count: the next draw fails" (drawFrom os gen 16)
+    writeIORef (fakeSource f) Good
+    out <- drawFrom os gen 16
+    now <- readIORef (fakeReads f)
+    c <- assertEq "reseed by output count: a good read is taken, and gives new bytes"
+            (4, 16, True) (now, BS.length out, out /= BS.take 16 big)
+    pure (a && b && c)
+
+testFailedTimeReseed :: IO Bool
+testFailedTimeReseed = failedReseed "reseed by time"
+    (\f -> writeIORef (fakeTime f) (startTime + 301))
+    (\f -> writeIORef (fakeTime f) startTime)   -- the clock is set back
+
+testFailedPidReseed :: IO Bool
+testFailedPidReseed = failedReseed "reseed after a PID change"
+    (\f -> writeIORef (fakePID f) 101)
+    (const (pure ()))
+
+testFailedForkReseed :: IO Bool
+testFailedForkReseed = failedReseed "reseed after the fork flag, same PID"
+    (\f -> writeIORef (fakeForked f) True)
+    (const (pure ()))
+
+-- | No module of the product names the test seam.
+testSeamUnused :: IO Bool
+testSeamUnused = do
+    files <- concat <$> mapM sources ["src", "app"]
+    let own = "src/UmbraVox/Crypto/Random.hs"
+        seam = ["OSInputs", "newGenerator", "seedGenerator", "drawFrom", "readEntropyFrom"]
+    users <- filterM (\p -> do
+                        text <- readFile p
+                        pure (any (`isInfixOf` text) seam))
+                     (filter (/= own) files)
+    a <- assertEq "the scan sees the product sources" (True, True)
+            (own `elem` files, length files > 100)
+    b <- assertEq "no product module but Random names the test seam" [] users
+    pure (a && b)
+  where
+    sources dir = do
+        names <- listDirectory dir
+        fmap concat . forM names $ \name -> do
+            let p = dir </> name
+            isDir <- doesDirectoryExist p
+            if isDir then sources p else pure [p | ".hs" `isSuffixOf` p]

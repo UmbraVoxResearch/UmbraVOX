@@ -2,6 +2,23 @@
 
 ## Current Assurance Statement
 
+Revision of 2026-12-24 (CSPRNG reseed bookkeeping; no primitive, algorithm,
+proof or level changes):
+
+- `UmbraVox.Crypto.Random` records a reseed that is owed (fork flag or PID
+  change, output count, age) in the generator state before it attempts it, and
+  clears it only when it succeeds.  Before, a failed entropy read after a fork
+  with an unchanged PID left the parent's state in use (buffered bytes, then an
+  all-zero key), and a failed reseed by age was dropped if the clock was set
+  back.  ChaCha20, HKDF-Extract, the reseed limits and the entropy bridge are
+  unchanged; no generated or extracted file changed.
+- The module exports a test seam (the generator on a caller's OS inputs); the
+  product's inputs are fixed, and suite `random` fails if another product
+  module names the seam.  Regression: suite `random` (failing entropy at the
+  first seeding and for each reseed reason; red before the fix for the fork
+  flag and the clock).  Evidence by test only: no proof covers the Haskell
+  CSPRNG.  Independent review: open.
+
 Revision of 2026-12-23 (one buffer function; no primitive, proof or level
 changes).  The change under the crypto paths is commit c256fcfd:
 

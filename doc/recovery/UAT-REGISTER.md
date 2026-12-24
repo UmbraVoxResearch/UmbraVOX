@@ -20,7 +20,7 @@ new relay capture it passed all 110 on 01561f9c (package `cda5cb8c...b2bb`); `ua
 with its delivery and capture steps passed all 327, and the new `uat-crash` all 89. `lan`, `nat`, `dht` and `journeys` last passed on 684d0884, before the later
 fixes. These are not candidate results: all of them run again on the candidate.
 
-**Counts (149 claims):** COVERED 85, PARTLY 52, MISSING 4, NOT APPLICABLE 1, HUMAN 7.
+**Counts (149 claims):** COVERED 86, PARTLY 52, MISSING 3, NOT APPLICABLE 1, HUMAN 7.
 
 `composer`, `identity-warning`, `contacts`, `contacts-manage`, `nearby`, `share-views` and `hardening-tcp` now also run
 in the strict build (`./uv test secure-mvp-strict`): where a row below gives them as D, read D,S.
@@ -35,7 +35,7 @@ in the strict build (`./uv test secure-mvp-strict`): where a row below gives the
 | 4+ | Restart gives the same identity | - | `uat`: `a1 keeps the same identity after a restart`, `a1 keeps the same identity of the reset, after a restart`; `identity-startup` "restarted identity" cases | I,S | COVERED |
 | 5- | No discovery, bootstrap or relay traffic before consent | MVP-S02, D22-17 | `journeys` J1 `a1's first launch sends nothing` (control: J2 mDNS counted); `lan` `a2 sends no mDNS before the LAN switch` | I | COVERED |
 | 6- | Wrong passphrase is refused, no reset | D22-42 | `uat`: three wrong entries, `ended with a failure and its identity store is unchanged`; `identity-startup` | I,S | COVERED |
-| 7- | RNG fault fails closed | - | No test injects a failing random source. Seam needed: a way to make the OS entropy call behind `Crypto.Generated.FFI.Entropy.entropyRead` fail (a reader parameter in `Crypto.Random`, or a fault in the guest); `src/` not changed here | - | MISSING |
+| 7- | RNG fault fails closed | - | `random`: a source that fails or returns a wrong length at the first seeding and at each reseed (count, time, PID, fork flag) gives an error and no bytes; a later good read gives fresh ones. That no caller turns the error into a value was read in the code (lane E, 2026-12-24), not tested | S,D | COVERED |
 | 8- | Weak passphrase refused | D22-42 | `identity-startup` "weak passphrases are refused"; `identity-startup` "a weak passphrase file creates no store" | S | COVERED |
 
 Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict ______ ; reviewer ______

@@ -1,3 +1,8 @@
+A failing random source (2026-12-24; UNRELEASED)
+- Security: if the system's random source failed at the wrong moment, the app
+  could in rare cases go on with old random state. It now gives out nothing
+  until fresh randomness has been read.
+
 Typing in a long message (2026-12-24; UNRELEASED)
 - Fixed: near the length limit every key took half a second, and up to two
   seconds in a text full of "[". It now takes less than 40 ms.
