@@ -23,7 +23,7 @@ fixes; `nat` passed all 90 steps with its server search, and the new `manifest` 
 
 The plan for the partly covered claims is in [UAT-CLOSEOUT.md](UAT-CLOSEOUT.md).
 
-**Counts (149 claims):** COVERED 120, PARTLY 21, MISSING 0, NOT APPLICABLE 1, HUMAN 7.
+**Counts (149 claims):** COVERED 131, PARTLY 10, MISSING 0, NOT APPLICABLE 1, HUMAN 7.
 
 `composer`, `identity-warning`, `contacts`, `contacts-manage`, `nearby`, `share-views`, `hardening-tcp`, `double-ratchet`,
 `tui-screens`, `tui-actions`, `tui-delivery`, `tui-handshake-edge`, `privacy-dialog`, `runtime-log` and `unicode` now also run
@@ -50,11 +50,11 @@ Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict _____
 |---|---|---|---|---|---|
 | 1+ | LAN and Internet are toggled separately and each consent is remembered | D02-B, MVP-S02, L22-07 | `journeys` J2, J3 (`opt-in is remembered`, `opt-out is remembered`); `privacy-switches` | I,S | COVERED |
 | 2+ | Changing one does not disable unrelated consent | L22-07 (request setting no longer switches discovery off) | `privacy-switches`, `reach-mode` "a request change leaves LAN and DHT as they are" | S | COVERED |
-| 3+ | Advanced controls | D22-40, D22-06, L22-08 | `nearby`, `privacy-dialog`, `self-announce` | D,S | PARTLY |
+| 3+ | Advanced controls | D22-40, D22-06, L22-08 | `lan`: Find Nearby, nearby requests and findable are separate settings, each with its effect; `uat`: relay-only; `nearby`, `privacy-dialog`, `self-announce` | I,S | COVERED |
 | 4- | First-run packet capture shows nothing | - | `journeys` J1 with per-port counters; control J2 | I | COVERED |
 | 5- | Lock stops concurrent network workers | - | `uat`: `the locked a1 sends no mDNS` (control before and after), `starts no connection` (no own control: the SYN rule is shown to count by `uat-save`; no DHT or relay worker runs in this scenario); `lock-workflow` | I,S | COVERED |
 | 6- | Unknown configuration or environment value does not enable networking | S2 (no environment variables) | `options` (refuses unknown keys, bad values; no UMBRAVOX_ variable read); `at-10` headless refusals | S,I | COVERED |
-| 7- | An external import cannot start networking | D22-27 (no invitations) | `uat`: `a2 makes no connection to a1 after Save only` (control: request dials). Bootstrap list import has no screen in this tree | I | PARTLY |
+| 7- | An external import cannot start networking | D22-27 (no invitations) | `uat`: `a2 makes no connection to a1 after Save only` (control: request dials); `manifest`: `the import with Internet discovery off dials no node`, then discovery on joins (control) | I | COVERED |
 
 Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict ______ ; reviewer ______
 
@@ -62,7 +62,7 @@ Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict _____
 
 | # | Claim | Decisions | Evidence | On | Status |
 |---|---|---|---|---|---|
-| 1+ | Accepted but unverified parties can send | MVP-S06, D03-B | `manual` / `uat` pairUp `y's acceptance message says UNVERIFIED`; no step sends text before verifying (pairUp verifies first) | I | PARTLY |
+| 1+ | Accepted but unverified parties can send | MVP-S06, D03-B | `manual`: accepted, both screens say "Not verified.", the chat says UNVERIFIED and text goes both ways; then both verify | I | COVERED |
 | 2+ | Verified indicator only after a matching out-of-band check | - | `manual`/`uat` `show the same safety number`, `reports ... verified`; `contacts-manage` "Enter and letters verify nothing", "a mismatch removes the mark" | I,D | COVERED |
 | 3- | Pending never chats (imported) | D22-24 | `uat`: `a2 cannot open a conversation with a pending contact` | I | COVERED |
 | 4- | Candidate, declined, blocked never chat | MVP-S04 | `uat`: decline and block steps; `hardening-tcp` testPendingRowNotAContact | I,D | COVERED |
@@ -81,7 +81,7 @@ Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict _____
 | 3+ | Keys are authenticated independently; remote first request | - | preview fingerprint in `uat`/`manual`; `nat` pairing through relay | I | COVERED |
 | 4- | Malformed, corrupt signature, unsupported version, expired card refused | D22-14, D22-30, D22-33 | `contact-card` cases; `uri-link` | S | COVERED |
 | 5- | Injected endpoints, oversized, truncated, noncanonical URI, duplicate fields refused | D22-20, D22-31 | `contact-card`, `uri-link` "one text per byte string" | S | COVERED |
-| 6- | A refused card on the installed client stores nothing | - | No installed step pastes a tampered card (cheap extension of `uat`; suite covers parser only) | - | PARTLY |
+| 6- | A refused card on the installed client stores nothing | - | `uat`: `a2 refuses the changed card`, stores no contact and no request, dials nothing (control: the unchanged card) | I,S | COVERED |
 | 7- | Import does not auto-dial | - | `uat`: `a2 makes no connection to a1 after Save only` | I | COVERED |
 
 Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict ______ ; reviewer ______
@@ -175,7 +175,7 @@ Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict _____
 
 | # | Claim | Decisions | Evidence | On | Status |
 |---|---|---|---|---|---|
-| 1+ | Unicode display and message | - | `uat`: `a1 shows the non-ASCII text` (Latin and Cyrillic; no wide or combining characters); `unicode` | I,D | PARTLY |
+| 1+ | Unicode display and message | - | `uat`: `a1 shows the non-ASCII text`, and the wide (Chinese) and combining characters; column widths only in `unicode` (the harness's terminal gives each character one cell) | I,S | COVERED |
 | 2+ | Status distinguishes sent from authenticated delivered or failed | L22-09 | `uat`: `a1 shows it delivered`; a text whose frames are dropped: `a1 shows the cut text as delivery unknown`, `a1 never shows the cut text delivered`; no session: the text stays in the box and the status line says so; `tui-delivery` | I,D | COVERED |
 | 3+ | Live only: restart shows no history | D04-A | `uat` no message text on disk; locked and unlocked screen shows none | I | COVERED |
 | 4- | Terminal escapes and malicious names are inert | - | `tui-screens` "a peer's escape sequences are not sent"; `display-name`; `contacts` name cases | S | COVERED |
@@ -191,7 +191,7 @@ Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict _____
 |---|---|---|---|---|---|
 | 1+ | Two remote peers find a card owner after churn; direct where feasible | MVP-S02, D22-10, D22-17 | `dht` churn: `u2 cannot reach u1's old address`, then connects (the test network has no project site) | I | COVERED |
 | 2- | Stale route, hostile node, bad signature, expiry, cross-scope endpoint | - | `lookup-cache`, `dht-adversarial`, `dht-record` | S | COVERED |
-| 3- | No global fingerprint directory; no metadata beyond the threat model | MVP-S11 | By design; no capture inspects record contents on the wire; `dht-record` "identity key not in the record" | S | PARTLY |
+| 3- | No global fingerprint directory; no metadata beyond the threat model | MVP-S11 | `dht`: no fingerprint or name of the pair in clear on the captured links (control: a plain string is found); `dht-record` "identity key not in the record" | I,S | COVERED |
 
 Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict ______ ; reviewer ______
 
@@ -199,7 +199,7 @@ Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict _____
 
 | # | Claim | Decisions | Evidence | On | Status |
 |---|---|---|---|---|---|
-| 1+ | Temporary instance, explicit request, then pinned chat by Find Nearby | D22-23, D22-39, L22-05 | `lan` discovery only; `journeys` J4 pairs by card with DNS stopped. No installed step sends a nearby request | I | PARTLY |
+| 1+ | Temporary instance, explicit request, then pinned chat by Find Nearby | D22-23, D22-39, L22-05 | `lan`, with the DNS server stopped: a request from Find Nearby is refused while nearby requests are off, then accepted, pinned and used for a chat | I | COVERED |
 | 2- | Spoofed or malformed DNS-SD, flood, TTL | - | `mdns` | S | COVERED |
 | 3- | No stable identity advertised | D22-39 | `nearby` "no identity key in the announcement"; `mdns` "instance label is not the display name" | D,S | COVERED |
 | 4- | LAN off sends no packets | - | `lan` opt-out, `journeys` J2 (controls) | I | COVERED |
@@ -224,7 +224,7 @@ Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict _____
 | 1+ | Relay-only reaches the contact through the relay | MVP-S07, MVP-S08 | `nat` (penumbra step), `uat-relay`: `a1 is connected through the relay`; capture: `the capture holds the relayed session on all four legs` | I | COVERED |
 | 2- | No direct SYN, multicast or DNS in relay-only | - | `uat-relay`: `relay-only a1 dials no contact directly`, `sends no mDNS`, `asks no name` (each with a control) | I | COVERED |
 | 3- | No listener in relay-only | - | `uat-relay`: `relay-only a1 has no listener` (control before) | I | COVERED |
-| 4- | No DHT exposure in relay-only | D22-06 | `reach-mode` "the DHT cannot start", testRelayOnlyNoDHTTraffic. No installed step | S | PARTLY |
+| 4- | No DHT exposure in relay-only | D22-06 | `uat`: `relay-only a1 dials no DHT node, also when asked for Internet discovery` (control: it dials one in direct mode); `reach-mode` | I,S | COVERED |
 | 5- | Misconfigured endpoint, no silent fallback, no implicit enable from import | - | `reach-mode`, `relay-runtime`; import: `uat` Save only | S,I | COVERED |
 
 Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict ______ ; reviewer ______
@@ -233,7 +233,7 @@ Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict _____
 
 | # | Claim | Decisions | Evidence | On | Status |
 |---|---|---|---|---|---|
-| 1+ | Reachable ordinary node, node exchange, churn and rejoin, independent route | D22-06, D22-17 | `dht` (s1, s2, u1, u2); node exchange `node-exchange`; findable ordinary client: `self-announce` only | I,S | PARTLY |
+| 1+ | Reachable ordinary node, node exchange, churn and rejoin, independent route | D22-06, D22-17 | `dht` (s1, s2, u1, u2); `manifest`: s2 is an ordinary findable client, u1 joins without s1. Its last step failed on 45542030: started with every node down, u1 never joins again (product fault, being fixed) | I,S | PARTLY |
 | 2- | Forged referral, invalid Noise identity, Sybil, partitions, bounded storage | L22-01 | `dht-adversarial`, `dht-transport`, `node-exchange` | S | COVERED |
 | 3- | No chat-peer PEX | - | `node-exchange` (DHT nodes only); PEX removed | S | COVERED |
 
@@ -254,7 +254,7 @@ Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict _____
 | # | Claim | Decisions | Evidence | On | Status |
 |---|---|---|---|---|---|
 | 1+ | First-card request via relay, accepted, bidirectional chat; direct fallback when permitted | MVP-S07, D22-17 | `nat` pairUp b1-c1 and `fast` relay chat | I | COVERED |
-| 2- | Restrictive NAT, no shared relay, malicious relay or identity, open-proxy attempt | - | `relay-runtime`, `live-relay` "wrong relay key", "stranger may not park"; lab NAT is a plain masquerade | S | PARTLY |
+| 2- | Restrictive NAT, no shared relay, malicious relay or identity, open-proxy attempt | - | `nat`: no shared relay, a relay that came back with another identity (control: its first key works), `r1 opened no connection since it started serving`; `relay-runtime`, `live-relay`. The lab NAT is a plain masquerade | I,S | COVERED |
 | 3- | First-time relay-only; disconnect and restart | - | `relay-runtime`; `uat-relay` restart | S,I | COVERED |
 | 4- | No plaintext or end-to-end key at the relay; no unauthorized direct fallback | - | `live-relay` pinned handshake; `uat-relay` direct counter and capture of the relay's link: `the relay capture does not hold a1's message text`, `... a2's message text`, `... the run's text marker` (control: `the search finds the plain string in the capture`). Does not show what the relay holds in memory; a1's display name is never sent there, so its absence proves nothing | S,I | COVERED |
 
@@ -264,7 +264,7 @@ Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict _____
 
 | # | Claim | Decisions | Evidence | On | Status |
 |---|---|---|---|---|---|
-| 1+ | Multiple clients behind one NAT, bounded use, padding, failover | D22-16, L22-04 | `live-relay` (with LiveRelayLimits), `relay-runtime`; no installed load run, no failover | S | PARTLY |
+| 1+ | Multiple clients behind one NAT, bounded use, padding, failover | D22-16, L22-04 | `nat`: two clients behind one NAT each chat through the relay, failover to the second relay; `live-relay` (limits, padding), `relay-runtime` | I,S | COVERED |
 | 2- | Quota and padding exhaustion, replay, abusive IP, capacity timeout, stale park, key swap | - | `live-relay` quotas, expiry, newest park wins, testReplayedReserve, testCircuitsStayApart; `relay-runtime` wrong key | S | COVERED |
 | 3- | No public DHT relay approved without the user | D22-05 | `relay-announce`, `relay-runtime` (a listed relay is not applied) | S | COVERED |
 
@@ -287,7 +287,7 @@ Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict _____
 |---|---|---|---|---|---|
 | 1+ | New clients join and chat using independent bootstrap and relay | MVP-S10, D22-43 (no public list) | `dht`, `nat`: all nodes are the lab's own | I | COVERED |
 | 2+ | Key rotation is manual trust | D22-21 | `bootstrap-runtime` "a new key is a new signer"; `tui-bootstrap` testPreview | S | COVERED |
-| 3- | All endpoints down or unknown signer gives a truthful unavailable | - | `privacy-dialog` "Joining". No installed step with every node down and DHT on | S | PARTLY |
+| 3- | All endpoints down or unknown signer gives a truthful unavailable | - | `manifest`: with every node stopped u1 says no other node is reached; joining again afterwards failed on 45542030 (product fault, being fixed); `privacy-dialog` "Joining" | I,S | PARTLY |
 
 Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict ______ ; reviewer ______
 
@@ -298,7 +298,7 @@ Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict _____
 | 1+ | Lock and exit stop networking and release sessions | - | `uat` lock steps; `lock-workflow` quit cases | I,S | COVERED |
 | 2+ | Unlock resumes remembered preferences under consent | - | `uat`: `a1 announces again after the unlock` | I | COVERED |
 | 3- | Late callback; outgoing and pending requests closed | - | `lock-workflow` | S | COVERED |
-| 4- | No secrets in logs or files; unlocked store does not auto-publish | - | `uat` disk search (before the lock, not after it); `runtime-log`, `lock-workflow` log lines | I,S | PARTLY |
+| 4- | No secrets in logs or files; unlocked store does not auto-publish | - | `uat` disk search before the lock and while locked (control found), silence while locked; `runtime-log`, `lock-workflow` log lines | I,S | COVERED |
 | 5- | Wrong passphrase keeps it locked | - | `uat`: `a1 stays locked` | I | COVERED |
 | 6- | Core-dump policy; RAM and swap limits documented | - | `at-10` core limits and dumpability; USER-GUIDE section 11 | I | COVERED |
 
@@ -395,7 +395,7 @@ Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict _____
 | # | Claim | Decisions | Evidence | On | Status |
 |---|---|---|---|---|---|
 | 1+ | Two clean builds identical; SBOM, NOTICE | MVP-BUILD-01 | `./uv dist reproducible`; `TestPackageSBOM`, `TestNotices` | G | COVERED |
-| 2+ | Documented install, update, uninstall work | - | Install: testnet. Update and uninstall: no check | I | PARTLY |
+| 2+ | Documented install, update, uninstall work | - | `manual`: the program folder is deleted, the package unpacked again, the identity is kept. No second version exists, so no update between two versions was run | I | PARTLY |
 | 3- | Dirty or altered source, invalid manifest, unsigned: no publish | D22-46 | `TestCandidateCommandsRefuseADirtyTree`, `TestBlockedReleaseAndTests` | G | COVERED |
 
 Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict ______ ; reviewer ______

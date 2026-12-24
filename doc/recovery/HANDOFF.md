@@ -72,11 +72,14 @@ Last updated: 2026-12-24 05:20 (merging all lanes into one; `dht` passes; no cla
   UAT-CLOSEOUT.md, the full `./uv verify`, the reviewer documents, then the candidate runs.
 - No claim is without a test any more (UAT-18 3-, UAT-21 2+, UAT-26 3- closed). UAT-01 7- is done: a reseed that failed could be forgotten (A106), fixed.
 - `manifest` passed all 77 steps, `nat` all 90 and `dht` all 122 on 9cc0bceb. Lane E's tests (2026-12-24)
-  closed 26 of the 48 partly covered claims; `uat-power` one more; 21 are left, sorted in [UAT-CLOSEOUT.md](UAT-CLOSEOUT.md), most of them
+  closed 26 of the 48 partly covered claims; `uat-power` and the new steps 12 more; 10 are left, sorted in [UAT-CLOSEOUT.md](UAT-CLOSEOUT.md), most of them
   steps on the installed app (group 3) for the single lane. No product fault was found. All lanes are finished and
   combined; **62203d82 passed the full gates 2026-12-24 14:30 and is on `main`**. The single lane works now: `uat-power` is done;
-  45542030 holds new installed-app steps for group 3, and manual, lan, uat, uat-relay (lane-d) and manifest, nat, dht
-  (lane-b) are running on it for the first time.
+  45542030 holds new installed-app steps for group 3. On it (package `9d97bcfb...2c37`, the same digest from two
+  checkouts): manual 88, lan 49, uat 338, uat-relay 118, nat 176 and dht 155, all passed; `manifest` 91 of 92.
+- **Product fault found by `manifest`:** a starting node that does not answer the first maintenance round is evicted and
+  never tried again, so an app started without network stays "Joining" until it is restarted. Being fixed in lane-c
+  (`rejoin.md` in its `build/test-tmp/agents/`). Then `manifest` again. The full `./uv verify` runs in lane-d.
 - Pushed on the owner's request, 2026-12-24 05:00, WITHOUT the full gates: branch `wip/2026-12-24-lead` (the combined
   commits after 12414a4d) and snapshots of unfinished work, `wip/2026-12-24-lane-a` (proofs), `-lane-c` (durable
   saves), `-lane-d` (`uat-power` disk), `-lane-e` (acceptance claims), `-lane-f` (fingerprint copy, package check).
