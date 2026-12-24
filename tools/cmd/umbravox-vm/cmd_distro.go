@@ -19,7 +19,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/UmbraVoxResearch/UmbraVOX/tools/pkg/disk"
 	"github.com/UmbraVoxResearch/UmbraVOX/tools/pkg/dist"
 	"github.com/UmbraVoxResearch/UmbraVOX/tools/pkg/distro"
 	"github.com/UmbraVoxResearch/UmbraVOX/tools/pkg/log"
@@ -121,11 +120,8 @@ func (c *distroCheck) disks(root, tmp string) (overlay, pkgDisk string, err erro
 	if err := (&vmctl.DiskManager{}).CreateAppDisk(stage, pkgDisk); err != nil {
 		return "", "", err
 	}
-	ov, err := disk.CreateOverlay(image, tmp)
-	if err != nil {
-		return "", "", err
-	}
-	return ov.Path, pkgDisk, nil
+	overlay = filepath.Join(tmp, "overlay.qcow2")
+	return overlay, pkgDisk, distro.Overlay(image, overlay)
 }
 
 func (c *distroCheck) run(root string) error {
@@ -198,7 +194,7 @@ func (c *distroCheck) phase(args string) (map[string][]string, error) {
 
 // boot logs in as root and mounts the package disk.
 func (c *distroCheck) boot() error {
-	if err := c.login.WaitText("login:", 5*time.Minute); err != nil {
+	if err := c.login.WaitText("login:", 3*time.Minute); err != nil {
 		return err
 	}
 	if err := c.login.Send("root\r"); err != nil {

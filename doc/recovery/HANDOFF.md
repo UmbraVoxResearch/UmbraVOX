@@ -104,12 +104,18 @@ Last updated: 2026-12-24 20:20 (all work is in `main`; `nearby` passed; gaps aga
   One coding agent closes them (folder `build/worktrees/fix`, base 861a4c1c, patches `contract-p1..p3.patch` in its
   `build/test-tmp/agents/`). Decided after expert agent review: L22-18 (one question at the first start), L22-19 (ASCII
   display), L22-20, and L22-21, a product fault: the accepting side can write although its acceptance never arrived.
-  Also open: REV-11 "qualified distro": no run of the package on an ordinary distribution exists, and
-  the check for it is written (below). Then: the contract's points as
+  REV-11 "qualified distro" has its first passed run (below). Then: the contract's points as
   claims in UAT-REGISTER.md, and a new candidate.
-- Installed-app tool for the agent usability run (`./uv vm testnet study`, `scripts/dev/study.sh`) and the package check
-  on an unmodified Debian 13 without network and on a CPU without AVX and AES-NI (`./uv vm distro`, REV-11): on `main`,
-  unit-tested, **neither has run in a VM yet**.
+- Installed-app tool for the agent usability run (`./uv vm testnet study`, `scripts/dev/study.sh`): on `main`,
+  unit-tested, **not run in a VM yet**.
+- **The package runs on an unmodified Debian 13** (`./uv vm distro`, REV-11), 2026-12-24, all 6 steps, 69 s: package of
+  0a853317 (sha256 `678517f4...9955`), Debian 13.8, kernel 6.12.122, glibc 2.41, no network, CPU with SSE4.2 and without
+  AES-NI and AVX. Only the package's own files were mapped and only `~/.umbravox` was written. Three faults of the check
+  itself were fixed first (overlay format, GRUB without a display adapter, systemd-firstboot's questions); the run used
+  the fixed tool on the package built before the fix. To be repeated on the candidate.
+- All scenarios ran on the installed app of 861a4c1c, 2026-12-24 (package `558959f0...6af7`): `manual` 98, `lan` 49,
+  `uat` 338, `journeys` 128, `dht` 155, `uat-relay` 118, `uat-crash` 89, `uat-power` 99, `manifest` 92, `nat` 190, all
+  passed; `nearby` 110 of 111 (next entry). They found no product fault and do not count for the new candidate.
 - `nearby` failed once at step 111 on 861a4c1c (110 passed): a fault of the test. The app puts what it heard on the
   screen every 5 s; the test looked once, too early. So step h "does not list the outside announcement" proved little
   in the run of 159 either; it now waits first. To be run again.

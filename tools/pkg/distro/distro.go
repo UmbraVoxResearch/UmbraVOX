@@ -16,6 +16,7 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -126,20 +127,42 @@ func download(c *http.Client, url, dest string) error {
 	return errors.Join(err, f.Close())
 }
 
+// Overlay makes the run's own disk on top of the image, which stays as
+// published. The image is qcow2; pkg/disk's overlays are on raw images.
+func Overlay(image, path string) error {
+	out, err := exec.Command("qemu-img", "create", "-q", "-f", "qcow2", "-b", image, "-F", "qcow2", path).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("overlay of %s: %w: %s", image, err, out)
+	}
+	return nil
+}
+
+// firstBoot answers the questions systemd-firstboot asks on the console at an
+// image's first start; the image itself stays as published.
+var firstBoot = []string{
+	"firstboot.locale=C.UTF-8", "firstboot.keymap=us", "firstboot.timezone=UTC",
+	"passwd.plaintext-password.root=", "passwd.shell.root=/bin/bash",
+}
+
 // QEMUArgs boots the overlay with the package disk read-only, the serial
 // console on the socket login, the client's console on tui, and no network
-// device.
+// device. The image's GRUB stops without a display adapter, so there is one
+// (shown nowhere).
 func QEMUArgs(overlay, pkgDisk, login, tui string) []string {
 	socket := func(id, path string) string { return "socket,id=" + id + ",path=" + path + ",server=on,wait=on" }
-	return []string{
+	args := []string{
 		"-machine", "q35,accel=kvm", "-cpu", CPU, "-m", "1024", "-smp", "1",
-		"-nodefaults", "-display", "none", "-vga", "none", "-nic", "none", "-no-reboot",
+		"-nodefaults", "-display", "none", "-vga", "std", "-nic", "none", "-no-reboot",
 		"-drive", "if=virtio,format=qcow2,file=" + overlay,
 		"-drive", "if=virtio,format=raw,readonly=on,file=" + pkgDisk,
 		"-chardev", socket("login", login), "-serial", "chardev:login",
 		"-chardev", socket("tui", tui),
 		"-device", "virtio-serial-pci,id=vser", "-device", "virtconsole,chardev=tui,name=umbravox-tui",
 	}
+	for _, cred := range firstBoot {
+		args = append(args, "-smbios", "type=11,value=io.systemd.credential:"+cred)
+	}
+	return args
 }
 
 // Facts are the "DR key value" lines of the guest's output, by key.

@@ -401,7 +401,9 @@ What the `dist/` package needs of the system it runs on:
 The system it was tested on is the one the result file of `./uv vm distro`
 names (`build/vm-output/distro/result.json`: an unmodified Debian cloud
 image without a network device, its kernel and glibc, the CPU model and the
-package's SHA-256). No other distribution or kernel has been tried.
+package's SHA-256). First passed run, 2026-12-24, a development package:
+Debian 13.8, kernel 6.12.122, glibc 2.41. No other distribution or kernel
+has been tried.
 
 The legacy tool writes `3.10` and `2.31` as kernel and glibc targets into its
 `RELEASE-MANIFEST.txt` (`UMBRAVOX_RELEASE_ABI_ARCH`,

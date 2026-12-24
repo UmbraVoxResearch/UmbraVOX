@@ -526,15 +526,21 @@ func (n *nbRun) lists(name string, b byte, want bool) bool {
 	}
 	deadline := time.Now().Add(2 * nbNotice)
 	for {
-		text, err := n.terms["a1"].NearbyText()
-		if err == nil && (!strings.Contains(text, "Found: ") || strings.Contains(text, id) != want) {
-			err = fmt.Errorf("expected listed=%t, the dialog says %q", want, text)
-		}
+		err := n.listed(id, want)
 		if err == nil || !want || time.Now().After(deadline) {
 			return n.step(name, err)
 		}
 		time.Sleep(time.Second)
 	}
+}
+
+// listed looks once whether a1's dialog shows id.
+func (n *nbRun) listed(id string, want bool) error {
+	text, err := n.terms["a1"].NearbyText()
+	if err == nil && (!strings.Contains(text, "Found: ") || strings.Contains(text, id) != want) {
+		err = fmt.Errorf("expected listed=%t, the dialog says %q", want, text)
+	}
+	return err
 }
 
 // (h), the announcement.
