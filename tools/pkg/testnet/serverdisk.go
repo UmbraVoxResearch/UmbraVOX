@@ -88,7 +88,7 @@ want=%s
 [ -n "$want" ] || want=$(head -c 32 %s)
 [ -n "$want" ] && find_ -F -e "$want" | grep -qx %s || { echo "control: the product's own file %s is not found by the search"; exit 1; }
 { echo "== files under /work/data"; find /work/data -type f -printf '%%s %%p\n'
-  echo "== event names in the log"; grep -o '\] [a-z_]*\.[a-z_.]*' /work/data/umbravox.log 2>/dev/null | sort | uniq -c
+  echo "== event names in the log"; grep -o 'Z [a-z_][a-z_.]*' /work/data/umbravox.log 2>/dev/null | sort | uniq -c
   echo "== lines naming a client address"
 `, serverTrees, ShellQuote(mark), ShellQuote(mark), ShellQuote(mark), ShellQuote(productText),
 		ShellQuote(productFile), ShellQuote(productFile), productFile)
