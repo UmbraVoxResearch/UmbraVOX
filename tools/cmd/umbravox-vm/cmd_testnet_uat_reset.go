@@ -16,6 +16,7 @@ import (
 const (
 	uatResetPrompt = "Reset identity: enter the passphrase"
 	uatResetBox    = "Regenerate Identity Key"
+	uatOffline     = "Session offline: reconnect first"
 )
 
 func (r *tnRun) uatReset(fps map[string]string) bool {
@@ -80,7 +81,9 @@ func (r *tnRun) uatBeforeReset(fps map[string]string, mark string) bool {
 		r.step("a1 shows the conversation before the reset (control)",
 			t1.WaitText(mark+"hello from a2", 15*time.Second)) &&
 		r.step("a2 shows its contact connected before the reset (control)", contactShows(t2, "Connected now.")) &&
-		r.step("a2 shows no disconnection before the reset (control)", uatNotGone(t2.Screen.Text()))
+		r.step("a2 shows no disconnection before the reset (control)", uatNotGone(t2.Screen.Text())) &&
+		r.step("a2's message box is open before the reset (control)",
+			tnExpectLacks(t2.Screen.Text(), uatOffline))
 }
 
 func uatNotGone(screen string) error {
@@ -136,21 +139,32 @@ func (r *tnRun) newFingerprint(n, old string) (string, bool) {
 
 func (r *tnRun) uatAfterReset(fps map[string]string, mark string) bool {
 	fp, ok := r.newFingerprint("a1", fps["a1"])
-	return ok && r.uatResetEnded(fps, mark) && r.uatResetKept(fps, fp, mark)
+	return ok && r.uatResetEnded(mark) && r.uatResetKept(fps, fp, mark)
 }
 
 // uatResetEnded: the old conversation is gone and the session is closed.
-func (r *tnRun) uatResetEnded(fps map[string]string, mark string) bool {
+func (r *tnRun) uatResetEnded(mark string) bool {
+	t1, t2 := r.terms["a1"], r.terms["a2"]
+	return r.step("a1 no longer shows the old conversation", tnExpectLacks(t1.Screen.Text(), uatMarker)) &&
+		r.step("a2 is told the session ended", t2.WaitFor("the disconnection", time.Minute, tnPeerGone)) &&
+		r.step("a2 shows its contact not connected", contactShows(t2, "Not connected.")) &&
+		r.uatNothingSent()
+}
+
+// uatNothingSent: a2's message box says the session is offline and takes no
+// text, and what a2 types and enters does not reach a1.
+func (r *tnRun) uatNothingSent() bool {
 	t1, t2 := r.terms["a1"], r.terms["a2"]
 	after := uatMarker + r.nonce + "after"
-	if !r.step("a1 no longer shows the old conversation", tnExpectLacks(t1.Screen.Text(), uatMarker)) ||
-		!r.step("a2 is told the session ended", t2.WaitFor("the disconnection", time.Minute, tnPeerGone)) ||
-		!r.step("a2 shows its contact not connected", contactShows(t2, "Not connected.")) ||
-		!r.step("a2 sends a text after the reset", tnSay(t2, after)) {
+	if !r.step("a2's message box says the session is offline", t2.WaitText(uatOffline, 30*time.Second)) ||
+		!r.step("a2 clicks into the message box after the reset", focusComposer(t2)) ||
+		!r.step("a2 types a text after the reset", t2.TypeText(after)) ||
+		!r.step("a2 types Enter after the reset", t2.Type(testnet.KeyEnter)) {
 		return false
 	}
 	time.Sleep(30 * time.Second)
-	return r.step("a2's text does not reach a1", tnExpectLacks(t1.Screen.Text(), after))
+	return r.step("a2's message box took no text", tnExpectLacks(t2.Screen.Text(), after)) &&
+		r.step("a2's text does not reach a1", tnExpectLacks(t1.Screen.Text(), after))
 }
 
 // uatResetKept: the contact is kept, and after a restart the right
