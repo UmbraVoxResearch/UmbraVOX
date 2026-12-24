@@ -83,15 +83,17 @@ Last updated: 2026-12-24 05:20 (merging all lanes into one; `dht` passes; no cla
   first; strict suites green). `manifest`: 92 of 92 on c30ff5dd.
   Four of the last 8 claims are closed by suite cases.
 - **Second product fault, from the review of UAT-14 5-:** the Find Nearby consent was one switch for every network, against
-  D02-B: after a start or unlock the app announced itself on any network, a VPN too. Decided as L22-17; lane-c makes it
-  (`nearby-network.md`). UAT-02 1+ and 23 2+ went back to PARTLY; the last installed-app
+  D02-B: after a start or unlock the app announced itself on any network, a VPN too. Decided as L22-17 and fixed in
+  714a1308 (affected suites and strict pass; the installed-app scenario is open). UAT-02 1+ and 23 2+ went back to PARTLY; the last installed-app
   steps passed on da4af668 (`manual` 98, `nat` 190, `journeys` 128), so only the 3 claims of this fault are left. **The complete `./uv verify` passed 2026-12-24 on
   45542030: 56 of 56 modules, one run, one tree** (no proof or csrc file changed since); the reviewer documents say so.
-- Pushed on the owner's request, 2026-12-24 evening, WITHOUT the full gates (`main` stays at the gated 62203d82):
-  `wip/2026-12-24-lead` (everything combined after 62203d82) and `wip/2026-12-24-nearby-consent` (snapshot of the
-  uncommitted L22-17 fix in lane-c: 21 suites pass, one format fault, strict run, installed-app scenario and full gates
-  still open; do not merge the snapshot, take the finished patch from lane-c). Then: scenario `nearby` in lane-b
-  (work order `build/test-tmp/agents/nearby-scenario.md` there), full gates, push to `main`, release candidate runs.
+- **All work is in `main` (owner, 2026-12-24 evening): "All further completion work should be in main."** No lane or
+  `wip/` branches any more; every finished change is committed and pushed to `main`, and the full gates run on `main`.
+  So `main` can be ahead of its last full gate run: **last fully gated commit 62203d82**; the run on this state,
+  which holds the L22-17 fix (Find Nearby consent per network), is started with this commit. All old branches,
+  the stash and the lane folders were compared with `main` line by line before their removal: what was not in it
+  was an earlier version of merged work, or the throwaway red commit 1105e68e.
+  Next: installed-app scenario `nearby` (two networks and a tunnel), then the release candidate runs.
 - Pushed on the owner's request, 2026-12-24 05:00, WITHOUT the full gates: branch `wip/2026-12-24-lead` (the combined
   commits after 12414a4d) and snapshots of unfinished work, `wip/2026-12-24-lane-a` (proofs), `-lane-c` (durable
   saves), `-lane-d` (`uat-power` disk), `-lane-e` (acceptance claims), `-lane-f` (fingerprint copy, package check).
