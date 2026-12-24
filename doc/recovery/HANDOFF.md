@@ -66,8 +66,9 @@ Last updated: 2026-12-24 00:15 (12414a4d pushed after full gates; `uat`, `uat-re
   95 steps on its first run. Gaps, being closed on lane D: no installed-app step for an identity reset or a paste, and no
   search of the relay traffic for plaintext.
 - Lane E: slow typing in a very long message is a cost that grows as the square of the text (`nub` over the cursor
-  stops, and each unmatched `[` read to the end of the line). Fixed and reviewed: 161 to 17 ms for a key press at the end of 4095
-  characters, 782 to 19 ms when they are `[`; 200,000 texts laid out as before. Its complexity check is still to run.
+  stops, and each unmatched `[` read to the end of the line). Combined
+  here. Per key at the end of 4095 characters, in the default rich text mode: 519 to 34 ms, and 2186 to 29 ms when they
+  are all `[`; plain mode 161 to 17 ms. 200,000 texts laid out as before. Complexity, build and TUI suites pass.
 - Lane A: three of the four known-answer statements of the X25519 proof files were false: RFC 7748 values copied to the
   wrong places (L22-12). The third entry of `test/vectors/rfc/x25519-rfc7748.json` had the same fault. The product's
   X25519 is not affected: its own tests use other copies of the vectors. X25519, MLKEM768 and Ed25519 now pass the gate.

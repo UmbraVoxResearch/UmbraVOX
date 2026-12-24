@@ -1,3 +1,7 @@
+Typing in a long message (2026-12-24; UNRELEASED)
+- Fixed: near the length limit every key took half a second, and up to two
+  seconds in a text full of "[". It now takes less than 40 ms.
+
 The identity file after Lock and Unlock (2026-12-23; UNRELEASED)
 - Security: after unlocking, the next saved change encrypted the identity file
   under a blank passphrase: the right passphrase was refused at the next start,

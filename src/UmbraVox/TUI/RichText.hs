@@ -27,7 +27,8 @@ module UmbraVox.TUI.RichText
     ) where
 
 import Data.Char (isAlphaNum, ord, toLower)
-import Data.List (nub, stripPrefix)
+import Data.Containers.ListUtils (nubOrd)
+import Data.List (isPrefixOf, stripPrefix, tails)
 import UmbraVox.TUI.Terminal (csi, resetSGR, setFg, bold)
 import UmbraVox.TUI.Text (displayWidth, splitAtWidth, printable)
 
@@ -294,7 +295,9 @@ splitRichAtWidth width = go 0 []
 
 cursorStopsFor :: [WrappedRichLine] -> [Int]
 cursorStopsFor wrapped =
-    nub (concatMap lineStops wrapped)
+    -- Computed several times for every key press: not 'Data.List.nub',
+    -- whose cost grows as the square of the text.
+    nubOrd (concatMap lineStops wrapped)
   where
     lineStops line =
         case wrlChars line of
@@ -368,8 +371,18 @@ richCursorIndexForChars line targetCol =
         next = acc + displayWidth [rcChar ch]
 
 projectLine :: Int -> String -> [RichChar]
-projectLine start txt = go defaultStyle start txt
+projectLine = projectSpan defaultStyle
+
+-- | A line, or the inside of a marked part of one, in the style around it.
+projectSpan :: RichStyle -> Int -> String -> [RichChar]
+projectSpan outer start txt = go outer start txt
   where
+    -- Where the last "](" with a ")" after it begins.  A '[' at or after it
+    -- cannot open a link, so it is not searched: else every unmatched '['
+    -- reads the rest of the line.
+    lastLink = maximum (start - 1 :
+        [ i | (i, s) <- zip [start ..] (tails (take linkable txt)), "](" `isPrefixOf` s ])
+    linkable = length (dropWhile (/= ')') (reverse txt)) - 1
     go _ _ [] = []
     go style rawPos s@(c0 : cs)
         | Just (colorName, afterOpen) <- parseFontOpen s
@@ -377,23 +390,24 @@ projectLine start txt = go defaultStyle start txt
             let innerStart = rawPos + (length s - length afterOpen)
                 closingPos = innerStart + length inner
                 styled = style { rsColor = colorCode colorName <|> rsColor style }
-            in go styled innerStart inner
+            in projectSpan styled innerStart inner
                ++ go style (closingPos + length fontCloseTag) afterClose
         | Just rest <- stripPrefix "**" s
         , Just (inner, afterClose) <- breakOn "**" rest =
             let innerStart = rawPos + 2
                 closingPos = innerStart + length inner
                 styled = style { rsBold = True }
-            in go styled innerStart inner
+            in projectSpan styled innerStart inner
                ++ go style (closingPos + 2) afterClose
         | Just rest <- stripPrefix "*" s
         , Just (inner, afterClose) <- breakOn "*" rest =
             let innerStart = rawPos + 1
                 closingPos = innerStart + length inner
                 styled = style { rsItalic = True }
-            in go styled innerStart inner
+            in projectSpan styled innerStart inner
                ++ go style (closingPos + 1) afterClose
-        | Just rest <- stripPrefix "[" s
+        | rawPos < lastLink
+        , Just rest <- stripPrefix "[" s
         , Just (label, afterLabel) <- breakOn "](" rest
         , Just (url, afterUrl) <- breakOn ")" afterLabel =
             let labelStart = rawPos + 1
@@ -402,7 +416,7 @@ projectLine start txt = go defaultStyle start txt
                     { rsUnderline = True
                     , rsColor = rsColor style <|> Just 36
                     }
-            in go styled labelStart label
+            in projectSpan styled labelStart label
                ++ go style (urlStart + length url + 1) afterUrl
         | otherwise = RichChar c0 style rawPos (rawPos + 1) : go style (rawPos + 1) cs
 
