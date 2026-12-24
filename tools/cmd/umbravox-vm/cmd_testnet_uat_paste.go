@@ -16,7 +16,7 @@ import (
 
 const (
 	uatNotPasted   = "Not pasted: choose"
-	uatPrivacyBox  = "Privacy and Connectivity"
+	uatPrivacyBox  = "Privacy (F5)"
 	uatAddContact  = "Add Contact: paste a contact card link"
 	uatPasteStatus = "Pasted: line breaks and tabs became spaces."
 )

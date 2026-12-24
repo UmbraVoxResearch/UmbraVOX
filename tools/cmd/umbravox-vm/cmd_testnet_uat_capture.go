@@ -15,11 +15,24 @@ import (
 
 const tnRelayPort = 7855
 
-// uatNamesKnown: each side holds the other's display name, so the names the
-// capture is searched for are the ones the clients use with each other.
+// uatNamesKnown: both display names are set, and a1 holds a2's from the card
+// it added. A request carries no name (TUI/Requests.hs unverifiedContact),
+// so a1's is never given to a2 here.
 func (r *tnRun) uatNamesKnown(fps map[string]string) bool {
-	return r.step("a1 holds a2's display name", contactShows(r.terms["a1"], r.names["a2"])) &&
-		r.step("a2 holds a1's display name", contactShows(r.terms["a2"], r.names["a1"]))
+	return r.step("a1's Settings shows its display name", ownName(r.terms["a1"], r.names["a1"])) &&
+		r.step("a2's Settings shows its display name", ownName(r.terms["a2"], r.names["a2"])) &&
+		r.step("a1 holds a2's display name", contactShows(r.terms["a1"], r.names["a2"]))
+}
+
+// ownName opens Settings, waits for the display name and closes it.
+func ownName(t *testnet.Term, name string) error {
+	if err := t.PrefsMenu(testnet.MenuSettings); err != nil {
+		return err
+	}
+	if err := t.WaitText("Display name:   "+name, 15*time.Second); err != nil {
+		return err
+	}
+	return t.Type(testnet.KeyEsc)
 }
 
 // capturedSoFar is the number of frames captured until now.
