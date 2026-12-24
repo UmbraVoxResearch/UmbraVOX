@@ -18,4 +18,5 @@ UAT-22 2+ are out of date, since the import screen exists and `manifest` uses it
 
 **Result of groups 1, 2 and 4 (2026-12-24):** the new cases passed in the strict and development builds; none was tried
 against a deliberate product fault. Still PARTLY from these groups: UAT-05 3-, 14 5-, 15 2-, 15 3-, 16 4-, 22 3-, 24 3- and
-26 1+; the register says what is missing at each. With group 3 and UAT-08 2+, 22 claims are PARTLY.
+26 1+; the register says what is missing at each. UAT-08 2+ is closed by `uat-power`. With
+group 3, 21 claims are PARTLY.

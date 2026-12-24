@@ -72,18 +72,20 @@ Last updated: 2026-12-24 05:20 (merging all lanes into one; `dht` passes; no cla
   UAT-CLOSEOUT.md, the full `./uv verify`, the reviewer documents, then the candidate runs.
 - No claim is without a test any more (UAT-18 3-, UAT-21 2+, UAT-26 3- closed). UAT-01 7- is done: a reseed that failed could be forgotten (A106), fixed.
 - `manifest` passed all 77 steps, `nat` all 90 and `dht` all 122 on 9cc0bceb. Lane E's tests (2026-12-24)
-  closed 26 of the 48 partly covered claims; 22 are left, sorted in [UAT-CLOSEOUT.md](UAT-CLOSEOUT.md), most of them
+  closed 26 of the 48 partly covered claims; `uat-power` one more; 21 are left, sorted in [UAT-CLOSEOUT.md](UAT-CLOSEOUT.md), most of them
   steps on the installed app (group 3) for the single lane. No product fault was found. All lanes are finished and
-  combined; **62203d82 passed the full gates 2026-12-24 14:30 and is on `main`**. The single lane works now, `uat-power` first.
+  combined; **62203d82 passed the full gates 2026-12-24 14:30 and is on `main`**. The single lane works now: `uat-power` is done;
+  45542030 holds new installed-app steps for group 3, and manual, lan, uat, uat-relay (lane-d) and manifest, nat, dht
+  (lane-b) are running on it for the first time.
 - Pushed on the owner's request, 2026-12-24 05:00, WITHOUT the full gates: branch `wip/2026-12-24-lead` (the combined
   commits after 12414a4d) and snapshots of unfinished work, `wip/2026-12-24-lane-a` (proofs), `-lane-c` (durable
   saves), `-lane-d` (`uat-power` disk), `-lane-e` (acceptance claims), `-lane-f` (fingerprint copy, package check).
   The snapshots are not reviewed: do not merge them. Superseded: all of it is on `main` in 62203d82.
 - Found by reading: the identity store syncs its file but not the directory after the rename, so a change reported as
   saved can be gone after a power cut within seconds. Fixed (L22-13, A107):
-  the directory sync is part of the save. `uat-power` has its disk fix and is not run yet: red on the merged commit
-  with the save fix reverted on a throwaway branch, then green on the merged commit. If one of its controls fails the
-  run says nothing about the fix. Open, no key involved: `App/SharedFile.hs` exports and `config init` are not synced.
+  the directory sync is part of the save. **`uat-power` 2026-12-24: 99 of 99 on 22df129a (package `eb0808ef...2ceb`);
+  red without the save fix (throwaway commit 1105e68e, local only: 66 of 67, the accepted contact was gone), all
+  controls passed in both runs.** Open, no key involved: `App/SharedFile.hs` exports and `config init` are not synced.
 - Lane E: slow typing in a very long message is a cost that grows as the square of the text (`nub` over the cursor
   stops, and each unmatched `[` read to the end of the line). Combined
   here. Per key at the end of 4095 characters, in the default rich text mode: 519 to 34 ms, and 2186 to 29 ms when they

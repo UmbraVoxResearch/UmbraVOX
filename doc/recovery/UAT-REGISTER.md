@@ -23,7 +23,7 @@ fixes; `nat` passed all 90 steps with its server search, and the new `manifest` 
 
 The plan for the partly covered claims is in [UAT-CLOSEOUT.md](UAT-CLOSEOUT.md).
 
-**Counts (149 claims):** COVERED 119, PARTLY 22, MISSING 0, NOT APPLICABLE 1, HUMAN 7.
+**Counts (149 claims):** COVERED 120, PARTLY 21, MISSING 0, NOT APPLICABLE 1, HUMAN 7.
 
 `composer`, `identity-warning`, `contacts`, `contacts-manage`, `nearby`, `share-views`, `hardening-tcp`, `double-ratchet`,
 `tui-screens`, `tui-actions`, `tui-delivery`, `tui-handshake-edge`, `privacy-dialog`, `runtime-log` and `unicode` now also run
@@ -125,7 +125,7 @@ Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict _____
 | # | Claim | Decisions | Evidence | On | Status |
 |---|---|---|---|---|---|
 | 1+ | Both directions hold the other's capability | MVP-S05 | `hardening-tcp` testCardRequestAccepted "both sides accepted, each holding the other's capability"; `dht` churn | D,I | COVERED |
-| 2+ | After power loss a fresh authenticated reconcile | - | `uat-crash`: both clients killed (SIGKILL) at two stages; stores open, no half contact can chat, then one accepted and verified contact on each side. A kill keeps the page cache: a real loss of power is not tested yet (being added) | I | PARTLY |
+| 2+ | After power loss a fresh authenticated reconcile | - | `uat-crash`: both clients killed (SIGKILL) at two stages; stores open, no half contact can chat, then one accepted and verified contact on each side. `uat-power`: the same with a power cut of the virtual machine (its page cache is lost), 99 of 99 on 22df129a; with the save fix (L22-13) removed the accepted contact is gone (66 of 67). A disk's own cache is not simulated | I | COVERED |
 | 3- | Interrupt at each stage, replay or mixed epoch, reflection, wrong peer | - | `hardening-tcp` testAcceptanceReconciled, testRequesterLeaves; `double-ratchet` testReflected; `presence-sync`, `dht-record` replay cases; `uat-crash` two interrupted stages | S,I | COVERED |
 | 4- | Capability direction confusion | - | `card-reach` "the card still opens its own record, not the pairwise one" | S | COVERED |
 | 5- | Disk full while saving an acceptance; no partial publish | - | `identity-store` testFailedWrite: a save cut off by a file size limit (stands for a full disk) is reported; file byte for byte unchanged, memory keeps the pending row; control without the limit | S | COVERED |
