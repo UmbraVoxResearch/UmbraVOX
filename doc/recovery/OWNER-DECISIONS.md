@@ -151,7 +151,8 @@ The owner tried the app (an old build, 544894a6) and answered prompted questions
 | D25-20 | The expiry of a personal card is fixed when it is made. |
 | D25-21 | Architecture: a shared core that takes commands and reports events, with thin interfaces; new code follows it now, old code moves right after the MVP and before the outside review. A bridge for GUIs comes when GUI work starts. |
 | D25-22 | Interfaces after the terminal: Windows, Linux, macOS and Android; iOS last. Closing the window ends the app; no background program. |
-| D25-23 | The language of the core in the long run is open (Haskell now; Rust, C and Scheme are being compared). It does not hold up the MVP. |
+| D25-23 | The core stays in Haskell (encryption in C). A trial on Windows and Android right after the MVP; only if it fails is the language open again, with Rust first. |
+| D25-24 | The wheel over the contact list only scrolls and never changes the conversation. With a dialog open it scrolls the dialog wherever the pointer is. The dialog for a typed address is called "Connect by address", its explanation is inside. |
 
 ## Owner amendment — simplified production MVP and every-build distributables (APPROVED 2026-12-18)
 

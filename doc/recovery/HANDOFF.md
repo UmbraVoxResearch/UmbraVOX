@@ -114,7 +114,8 @@ Last updated: 2026-12-25 15:54.
    erase and emergency delete; then cards for one person. The last two were reviewed (local:
    `build/worktrees/lead/build/test-tmp/agents/review-design.md`, `review-security.md`; threat rows from A112). The
    architecture is decided (D25-21, D25-22; reviews `review-arch-structure.md`, `review-arch-security.md` in the same
-   place); the language of the core is open (D25-23) and does not hold up the MVP.
+   place); the core stays in Haskell, with a trial on Windows and Android right
+   after the MVP (D25-23).
    Doubled notes were only in the old build (fixed in 0a75c19f). Afterwards a new candidate and all its checks;
    36d8bcdc stays the last fully checked commit until then.
 1. Nothing is left to build or test for the candidate. Any change of the program makes a new one: then every check in the
