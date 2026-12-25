@@ -109,6 +109,7 @@ presence-sync
 card-reach
 lookup-cache
 lookup-decoys
+lookup-newest
 live-relay
 relay-runtime
 relay-announce

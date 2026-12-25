@@ -193,6 +193,7 @@ import qualified Test.Storage.Anthony as Anthony
 import qualified Test.Storage.Encryption as StorageEncryption
 import qualified Test.TUI.Actions as TUIActions
 import qualified Test.Network.LookupDecoys as LookupDecoys
+import qualified Test.Network.LookupNewest as LookupNewest
 import qualified Test.Network.RouteOrder as RouteOrder
 import qualified Test.TUI.IdentityWarning as TUIIdentityWarning
 import qualified Test.TUI.Contacts as TUIContacts
@@ -610,6 +611,7 @@ coreSuites =
     , Suite "card-reach" CardReach.runTests
     , Suite "lookup-cache" RouteOrder.runTests
     , Suite "lookup-decoys" LookupDecoys.runTests
+    , Suite "lookup-newest" LookupNewest.runTests
     , Suite "live-relay" LiveRelay.runTests
     , Suite "relay-runtime" RelayRuntime.runTests
     , Suite "relay-announce" RelayAnnounce.runTests
@@ -782,6 +784,7 @@ coreNetworkSuites =
     , Suite "card-reach" CardReach.runTests
     , Suite "lookup-cache" RouteOrder.runTests
     , Suite "lookup-decoys" LookupDecoys.runTests
+    , Suite "lookup-newest" LookupNewest.runTests
     , Suite "live-relay" LiveRelay.runTests
     , Suite "relay-runtime" RelayRuntime.runTests
     , Suite "relay-announce" RelayAnnounce.runTests
@@ -835,6 +838,7 @@ secureMVPSuites =
     , Suite "card-reach" CardReach.runTests
     , Suite "lookup-cache" RouteOrder.runTests
     , Suite "lookup-decoys" LookupDecoys.runTests
+    , Suite "lookup-newest" LookupNewest.runTests
     , Suite "live-relay" LiveRelay.runTests
     , Suite "relay-runtime" RelayRuntime.runTests
     , Suite "relay-announce" RelayAnnounce.runTests

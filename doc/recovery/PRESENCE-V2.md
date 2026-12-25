@@ -62,7 +62,8 @@ base.
   epoch, is fresh and well-signed, decrypts under `encKey_e`, and `idSig`
   verifies under the identity the reader pinned. Otherwise it fails closed.
   The reader looks up epochs `e`, `e-1` and `e+1`. Records outlive their
-  epoch by up to one hour, and clocks differ.
+  epoch by up to one hour, and clocks differ. Of the values one round of a
+  lookup returns, it takes the newest that opens.
 - **The publisher** seals a fresh record in every announce round (every
   900 s). From the first round of a new epoch, the slot's key is the new
   one.

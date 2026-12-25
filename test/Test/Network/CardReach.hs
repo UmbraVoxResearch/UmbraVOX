@@ -199,9 +199,7 @@ testDHTLeg = do
                           (dhtSendRPC tpPub))
                   threadDelay 300000
                   a <- assertEq "published under the card's slot (at least one peer asked)"
-                      "stored" (case mPub of
-                          Just (Right n) | n > 0 -> "stored"
-                          other -> "not stored: " ++ show other)
+                      "stored" (handed mPub)
                   b <- assertEq "the holder finds the owner's addresses" (Just (Right (map DirectHint ourEndpoints)))
                       =<< bounded "resolve with the card" (resolveCardReach stRes card now (dhtSendRPC tpRes))
                   -- WF-08: over the real service, the node answers with the
@@ -251,14 +249,16 @@ testDHTLeg = do
                   -- addresses, and a record of relays alone is a record.
                   let relay = RelayEntry "192.0.2.9" 19451 (BS.pack [50 .. 81])
                       withRelays = map DirectHint ourEndpoints ++ [ViaRelay relay]
-                  _ <- bounded "publish addresses and a relay" (threadDelay 300000
+                  mRelays <- bounded "publish addresses and a relay" (threadDelay 300000
                       >> publishCardReach stPub ownerSecret token ownerX withRelays (now + 10) (dhtSendRPC tpPub))
+                  g0 <- assertEq "the record with the relay was handed to a successor" "stored" (handed mRelays)
                   threadDelay 300000
                   g <- assertEq "the holder finds the addresses and the relay" (Just (Right withRelays))
                       =<< bounded "resolve with the card (relays)" (resolveCardReach stRes card now (dhtSendRPC tpRes))
-                  _ <- bounded "publish relays alone" (threadDelay 300000
+                  mAlone <- bounded "publish relays alone" (threadDelay 300000
                       >> publishCardReach stPub ownerSecret token ownerX [ViaRelay relay] (now + 20)
                           (dhtSendRPC tpPub))
+                  h0 <- assertEq "the record of relays alone was handed to a successor" "stored" (handed mAlone)
                   threadDelay 300000
                   h <- assertEq "a record of relays alone is found" (Just (Right [ViaRelay relay]))
                       =<< bounded "resolve with the card (relay alone)"
@@ -267,9 +267,14 @@ testDHTLeg = do
                       (publishCardReach stPub ownerSecret token ownerX [] now (dhtSendRPC tpPub))
                   i <- assertEq "an empty record is refused"
                       (Just (Left (RecordMalformed "card reach: bad token, key or hints"))) i0
-                  pure (a && b && b2 && c && d && e1 && e2 && e3 && f && g && h && i)
+                  pure (a && b && b2 && c && d && e1 && e2 && e3 && f && g0 && g && h0 && h && i)
             stopDHTService dsv
             pure (ran == Just True)
+
+-- | What a publication came to: "stored" once a successor took it.
+handed :: Maybe (Either RecordError Int) -> String
+handed (Just (Right n)) | n > 0 = "stored"
+handed other = "not stored: " ++ show other
 
 -- | A peer of a fake routing table: its id is the hash of its key, so it is
 -- dialable, and the round may ask it.

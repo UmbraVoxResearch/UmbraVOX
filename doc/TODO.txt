@@ -9,8 +9,6 @@ recovery/POST-MVP.md.
 
 First release
 -------------
-[ ] A lookup takes the record of the closest node although another node of the same round has a newer
-    one, so one node that lags or lies can hide a contact's address.
 [ ] Usability session 2 (keyboard only), and the failed tasks again with a new participant.
 [ ] Final candidate: every gate, every installed-program scenario, the Debian run, the second
     identical build and the release check, all on one commit.
@@ -28,6 +26,7 @@ Known limits and small faults
 [ ] "Update addresses" accepts an older card that is still valid (decision D22-29).
 [ ] A failed discovery lookup caused by an internal error reads as "nothing found".
 [ ] The port of the discovery network is fixed (7854).
+[ ] The check whether a published record arrived reads only the closest node's value (threat A111).
 [ ] A person who accepted a request has no address of the other side, so only the
     requester can open the connection again.
 [ ] Not tested: a paste whose end mark never arrives; the 15 s dial limit; the 300 s idle limit.

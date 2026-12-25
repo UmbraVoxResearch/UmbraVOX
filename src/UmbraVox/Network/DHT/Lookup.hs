@@ -13,12 +13,16 @@ module UmbraVox.Network.DHT.Lookup
       -- * Iterative lookups
     , iterativeFindNode
     , iterativeFindValue
+    , iterativeFindValues
     ) where
 
 import Control.Concurrent (forkIO, newEmptyMVar, putMVar, takeMVar)
 import Data.ByteString (ByteString)
 import Data.IORef
-import Data.List (nubBy, sortBy)
+import Data.List (nub, nubBy, sortBy)
+import Data.List.NonEmpty (NonEmpty(..))
+import qualified Data.List.NonEmpty as NonEmpty
+import Data.Maybe (mapMaybe)
 import Data.Ord (comparing)
 
 import qualified Data.Set as Set
@@ -165,14 +169,27 @@ lookupRound selfId cfg sendRPC target shortlistRef queriedRef shortlist queried 
 -- Same algorithm as 'iterativeFindNode' but uses @FindValue@ messages
 -- and short-circuits immediately when a value is found.  Returns
 -- @Left nodes@ if no value was found (the k closest nodes to the
--- key), or @Right value@ on success.
+-- key), or @Right value@ on success: the value of the closest node of the
+-- round that had one.
 iterativeFindValue
     :: RoutingTable
     -> DHTConfig
     -> SendRPC
     -> ByteString  -- ^ key to look up
     -> IO (Either [DHTNode] ByteString)
-iterativeFindValue rt cfg sendRPC key = do
+iterativeFindValue rt cfg sendRPC key =
+    fmap NonEmpty.head <$> iterativeFindValues rt cfg sendRPC key
+
+-- | 'iterativeFindValue' with every distinct value of the round that found
+-- any (at most alpha, closest node first): the same requests to the same
+-- nodes.  Nothing here says which of them is true; the caller verifies.
+iterativeFindValues
+    :: RoutingTable
+    -> DHTConfig
+    -> SendRPC
+    -> ByteString  -- ^ key to look up
+    -> IO (Either [DHTNode] (NonEmpty ByteString))
+iterativeFindValues rt cfg sendRPC key = do
     let target = NodeId key
         selfId = rtSelf rt
     seeds <- findClosest rt target (dhtK cfg)
@@ -190,7 +207,7 @@ findValueLoop
     -> ByteString      -- ^ raw key
     -> IORef [DHTNode]
     -> IORef (Set.Set ByteString)
-    -> IO (Either [DHTNode] ByteString)
+    -> IO (Either [DHTNode] (NonEmpty ByteString))
 findValueLoop selfId cfg sendRPC target key shortlistRef queriedRef = go
   where
     k     = dhtK cfg
@@ -221,9 +238,9 @@ findValueLoop selfId cfg sendRPC target key shortlistRef queriedRef = go
                 results <- queryParallelValue sendRPC selfId key toQuery
 
                 -- Check for value in any result
-                case findValue results of
-                    Just val -> return (Right val)
-                    Nothing  -> do
+                case nub (mapMaybe replyValue results) of
+                    val : others -> return (Right (val :| others))
+                    [] -> do
                         -- Merge node results
                         let newNodes = concatMap extractValueNodes results
                         modifyIORef' shortlistRef $ \sl ->
@@ -299,11 +316,10 @@ extractValueNodes :: Maybe DHTMessage -> [DHTNode]
 extractValueNodes (Just (FindValueReply _ (Left nodes))) = nodes
 extractValueNodes _                                      = []
 
--- | Check if any response contains a value.
-findValue :: [Maybe DHTMessage] -> Maybe ByteString
-findValue [] = Nothing
-findValue (Just (FindValueReply _ (Right val)) : _) = Just val
-findValue (_ : rest) = findValue rest
+-- | The value of a response that carries one.
+replyValue :: Maybe DHTMessage -> Maybe ByteString
+replyValue (Just (FindValueReply _ (Right val))) = Just val
+replyValue _                                     = Nothing
 
 ------------------------------------------------------------------------
 -- Shortlist helpers

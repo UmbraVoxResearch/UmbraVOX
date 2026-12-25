@@ -795,6 +795,7 @@ test-suite umbravox-test
     Test.Network.LiveRelayLimits
     Test.Network.RouteOrder
     Test.Network.LookupDecoys
+    Test.Network.LookupNewest
     Test.Network.RelayPublish
     Test.Network.RelayRuntime
     Test.Network.RelayAnnounce

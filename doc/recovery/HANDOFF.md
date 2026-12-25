@@ -70,26 +70,26 @@ Last updated: 2026-12-25 04:45.
   suites, complexity, Go tests, `journeys` (128) and `nearby` (159) passed.
 - **Open: one unexplained strict failure on 13456ba1** (2026-12-25 05:48): suite `card-reach`, "the holder finds the
   addresses and the relay" and "a record of relays alone is found" got RecordBadSignature. The complete strict run
-  passed when repeated, and the suite alone passed 30 of 30. Suspected, not proven: a lookup takes the record of the closest
-  node (`findValue`, Network/DHT/Lookup.hs) although another node of the round has a newer one. Fix: step 1 below.
+  passed when repeated, and the suite alone passed 30 of 30. The cause is not proven. The weakness it pointed to is
+  fixed (threat A111): a lookup judged only the closest node's value; now the newest that opens is used (`lookup-newest`).
+  The suite now also says when a publication was not handed over, so a repeat would name its reason.
 - **Findings of session 1 fixed** (L22-23 to L22-25 and smaller faults): notice after 30 s without a confirmation, texts
   for the empty pane, own name instead of the self-only safety number, short help in a small window, clearer texts;
-  the views Show QR and Text went blank at the next tick (a real fault, fixed). The empty module
+  the views Show QR and Text went blank at the next tick (a real fault, fixed). On 6b0374fb: 47 suites, complexity, strict
+  and Go tests passed. The empty module
   `Network/Transport/Blockchain.hs` and the comments about chains and doc/spec/ are gone.
 - **Documentation revision 2026-12-25:** public documents rewritten, old documents moved to `attic/`. Leftovers of the
   removed blockchain design (legal notice, MC/DC targets, package description) were cleaned afterwards.
 
 ## 3. Next, in order
 
-1. DHT lookup: among the answers of one round use the newest record that opens under the pinned key, with the same
-   queries as today; tests with a fake network, no waiting. `card-reach` must assert its two late publications.
-2. Usability session 2 (keyboard only) on the fixed version, and the failed tasks of session 1 with a new
+1. Usability session 2 (keyboard only) on the fixed version, and the failed tasks of session 1 with a new
    participant. B6 is run by L22-26 (the lab needs no change).
-3. Final candidate, all on one commit: full gates, the 11 scenarios (`manual`, `lan`, `nearby`, `nat`, `dht`,
+2. Final candidate, all on one commit: full gates, the 11 scenarios (`manual`, `lan`, `nearby`, `nat`, `dht`,
    `journeys`, `manifest`, `uat`, `uat-relay`, `uat-crash`, `uat-power`), `./uv vm distro`,
    `./uv dist reproducible`, `./uv release secure-mvp`. Any change of the program makes a new candidate.
-4. "Candidate commit" in doc/review 01 to 08, and the results in UAT-REGISTER.md.
-5. For the owner: scan a QR code with a phone; look over L22-08 to L22-26; the outside reviews; at least three starting
+3. "Candidate commit" in doc/review 01 to 08, and the results in UAT-REGISTER.md.
+4. For the owner: scan a QR code with a phone; look over L22-08 to L22-26; the outside reviews; at least three starting
    nodes in different networks; the builder seed; sign and publish. Before the full release: the study with people.
 
 Known small faults are in [TODO.txt](../TODO.txt).

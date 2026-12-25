@@ -1,3 +1,8 @@
+Finding a contact's address (2026-12-25; UNRELEASED)
+- Fixed: a contact's current address is found even when the nearest node of the
+  discovery network holds an old or a forged record and another node has the
+  newer one. The app asks the same nodes the same questions as before.
+
 Findings of the first usability session (2026-12-25; UNRELEASED)
 - When a message is not confirmed for 30 seconds, a notice says that the other
   person may be offline, and the list shows a half dot. You can keep writing.

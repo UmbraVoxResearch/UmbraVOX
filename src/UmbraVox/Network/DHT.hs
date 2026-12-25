@@ -56,7 +56,10 @@ import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import Data.Either (isRight)
 import Data.Maybe (isJust, isNothing)
-import Data.List (transpose)
+import Data.List (sortOn, transpose)
+import Data.List.NonEmpty (NonEmpty(..))
+import qualified Data.List.NonEmpty as NonEmpty
+import Data.Ord (Down(..))
 import Data.Word (Word64)
 
 import qualified UmbraVox.Crypto.Generated.FFI.SHA256 as SHA256FFI
@@ -68,6 +71,7 @@ import UmbraVox.Network.DHT.Lookup
     ( SendRPC
     , iterativeFindNode
     , iterativeFindValue
+    , iterativeFindValues
     )
 import UmbraVox.Network.DHT.RoutingTable
     ( RoutingTable(..)
@@ -792,9 +796,10 @@ checkedAnswer _ _ other = pure other
 
 -- | Resolve a contact's presence: look up the slot of @capability@ in the
 -- current, previous and next epoch (records outlive their epoch, and clocks
--- differ), open the first record found with 'openPresence' (slot owner,
--- freshness, decryption, identity signature of the pinned owner) and return
--- its endpoint payload.  Fails closed.
+-- differ), open what each lookup found with 'openPresence' (slot owner,
+-- freshness, decryption, identity signature of the pinned owner), the newest
+-- first ('openNewest'), and return the endpoint payload of the first that
+-- opens.  Fails closed.
 resolvePresence
     :: DHTState
     -> ByteString      -- ^ pinned owner identity Ed25519 public key
@@ -819,22 +824,16 @@ resolvePresenceExpiry st pinned capability now sendRPC = go PresenceNotFound epo
         case mKeys of
             Nothing -> pure (Left (PresenceRecordError (RecordMalformed "bad capability")))
             Just keys -> do
-                er <- iterativeFindValue (dhRoutingTable st) (dhConfig st) sendRPC
+                er <- iterativeFindValues (dhRoutingTable st) (dhConfig st) sendRPC
                     (skStorageKey keys)
                 case er of
                     Left _ -> go lastErr rest
-                    Right raw -> do
-                        vr <- openPresence pinned keys now raw
-                        case vr of
-                            -- A record that opens decodes.
-                            Right endpoints -> pure $ case decodeRecord raw of
-                                Right r -> Right (endpoints, srExpiry r)
-                                Left err -> Left (PresenceRecordError err)
-                            Left err -> go (PresenceRecordError err) rest
+                    Right raws -> openNewest pinned keys now raws
+                        >>= either (\err -> go (PresenceRecordError err) rest) (pure . Right)
 
 -- | 'resolvePresenceExpiry' that asks all three epochs whatever it finds,
 -- so that it looks like a lookup of a key nobody holds ("DHT.Decoy").
--- @found@ is called once: with the first record that opens, when it does,
+-- @found@ is called once: with the record that opens ('openNewest'), when it does,
 -- or with the last error at the end.
 resolvePresenceAll
     :: DHTState -> ByteString -> ByteString -> Word64 -> SendRPC
@@ -849,15 +848,32 @@ resolvePresenceAll st pinned capability now sendRPC found = go False PresenceNot
         case mKeys of
             Nothing -> unless done (found (Left (PresenceRecordError (RecordMalformed "bad capability"))))
             Just keys -> do
-                er <- iterativeFindValue (dhRoutingTable st) (dhConfig st) sendRPC (skStorageKey keys)
+                er <- iterativeFindValues (dhRoutingTable st) (dhConfig st) sendRPC (skStorageKey keys)
                 case er of
                     Left _ -> go done lastErr rest
-                    Right raw -> openPresence pinned keys now raw >>= \vr -> case (vr, decodeRecord raw) of
-                        (Right endpoints, Right r) -> do
-                            unless done (found (Right (endpoints, srExpiry r)))
+                    Right raws -> openNewest pinned keys now raws >>= \case
+                        Right opened -> do
+                            unless done (found (Right opened))
                             go True lastErr rest
-                        (Left err, _) -> go done (PresenceRecordError err) rest
-                        (_, Left err) -> go done (PresenceRecordError err) rest
+                        Left err -> go done (PresenceRecordError err) rest
+
+-- | The values of one lookup round, tried newest claimed time first (values
+-- that do not decode last): the endpoints and expiry of the first that
+-- 'openPresence' accepts.  A claimed time only orders the tries, so a forged
+-- one costs one failed check; there are at most alpha values.  When none
+-- opens, the error is that of the first value given (the closest node's).
+openNewest
+    :: ByteString -> SlotKeys -> Word64 -> NonEmpty ByteString
+    -> IO (Either RecordError (ByteString, Word64))
+openNewest pinned keys now values@(closest :| _) =
+    go (RecordMalformed "no record") (sortOn (Down . claimed) (NonEmpty.toList values))
+  where
+    claimed = either (const Nothing) (Just . srTimestamp) . decodeRecord
+    go err [] = pure (Left err)
+    go err (raw : rest) = openPresence pinned keys now raw >>= \case
+        -- A record that opens decodes.
+        Right endpoints -> pure (fmap (\r -> (endpoints, srExpiry r)) (decodeRecord raw))
+        Left e -> go (if raw == closest then e else err) rest
 
 ------------------------------------------------------------------------
 -- Relay announcements (NODE-EXCHANGE.md section 5, N1)
