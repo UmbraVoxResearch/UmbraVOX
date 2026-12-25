@@ -108,10 +108,10 @@ Last updated: 2026-12-25 15:54.
 
 ## 3. Next, in order
 
-0. **In progress since 2026-12-25: the interface round (D25-01 to D25-27, L22-28)**, after the owner's own test on the
+0. **In progress since 2026-12-25: the interface round (D25-01 to D25-31, L22-28)**, after the owner's own test on the
    old build 544894a6. One coding lane (`fix`), in this order: drawing, drag, scrolling, dialog titles (running);
    selection, copy and paste, links, emoji picker, highlighting, Remove Contact, wording; then weak passphrases
-   accepted after a y/N question and "Change passphrase" (D25-25 to D25-27); then the covered screen with
+   accepted after a y/N question and "Change passphrase", the first start and the unlock as dialogs (D25-25 to D25-31); then the covered screen with
    erase and emergency delete; then cards for one person. The last two were reviewed (local:
    `build/worktrees/lead/build/test-tmp/agents/review-design.md`, `review-security.md`; threat rows from A112). The
    architecture is decided (D25-21, D25-22; reviews `review-arch-structure.md`, `review-arch-security.md` in the same

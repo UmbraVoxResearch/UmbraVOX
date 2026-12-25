@@ -156,6 +156,10 @@ The owner tried the app (an old build, 544894a6) and answered prompted questions
 | D25-25 | A weak passphrase is accepted after a warning: the prompt says why it is weak and asks "Use it anyway? y/N" (Enter means no). Any passphrase but an empty one may be accepted this way. Changes REV-D2 and D22-42: the 12 characters and 60 bits are now advice, no longer a refusal. |
 | D25-26 | A weak passphrase from `passphrase_file` is accepted with a printed warning; the start goes on. |
 | D25-27 | "Change passphrase" in Preferences comes in this round. It asks for the old passphrase first; a weak new one gets the same y/N question. |
+| D25-28 | The first start runs as dialogs in the app, one step per dialog ("Step 2 of 5", Back and Next); the passphrase at later starts is a dialog too. Without a terminal the plain text stays. |
+| D25-29 | A passphrase shows as dots while typed, with "Show" to reveal it until hidden again or the step is left. |
+| D25-30 | A generated passphrase is confirmed by typing all its words, with Back to see them again. |
+| D25-31 | Wrong passphrases at a later start: the dialog stays open with a Quit button, with growing waits after three misses, as on the lock screen. Nothing is erased. |
 
 ## Owner amendment — simplified production MVP and every-build distributables (APPROVED 2026-12-18)
 
