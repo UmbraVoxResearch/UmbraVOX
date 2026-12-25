@@ -16,6 +16,8 @@ import Text.Read (readMaybe)
 
 import Test.Shards (Shard(..), shardsFile, parseShards, shardProblems, scopeName)
 import qualified Test.App.Startup as AppStartup
+import qualified Test.Edit as Edit
+import qualified Test.TUI.Editing as TUIEditing
 import qualified Test.App.Switches as AppSwitches
 import qualified Test.App.Options as AppOptions
 import UmbraVox.App.Options (Options(..), noOptions, parseSwitches, setOptions)
@@ -651,6 +653,8 @@ coreSuites =
     , Suite "tui-types" TUITypes.runTests
     , Suite "tui-render" TUIRender.runTests
     , Suite "tui-redraw" TUIRedraw.runTests
+    , Suite "tui-editing" TUIEditing.runTests
+    , Suite "edit" Edit.runTests
     , Suite "tui-scroll" TUIScroll.runTests
     , Suite "composer" TUIComposer.runTests
     , Suite "tui-screens" TUIScreens.runTests

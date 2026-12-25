@@ -213,7 +213,9 @@ testToolbarKeys = do
     _ <- session st "Ann" Local
     typeDraft st "x"
     handleEvent st KeyCtrlX
-    a <- assertEq "Ctrl+X clears the message box" "" =<< readIORef (asInputBuf st)
+    a <- assertEq "Ctrl+X without a selection changes nothing" "x" =<< readIORef (asInputBuf st)
+    -- With a word at the cursor the format keys act on it, so none is there.
+    typeDraft st " "
     dialogs' <- forM [KeyCtrlT, KeyCtrlR, KeyCtrlE] $ \key -> do
         writeIORef (asDialogMode st) Nothing
         handleEvent st key

@@ -357,6 +357,7 @@ runUi flags = do
                              <*> newIORef emptyPaneCache
                              <*> newIORef Nothing  -- asDrawn
                              <*> newIORef Nothing  -- asDrag
+                             <*> newIORef emptyEdit
     -- identity already initialized by initCoreRuntime above
     when debugLogging $ logEvent cfg "app.start" []
     -- The stored settings, switches and relays, then the run-only options,

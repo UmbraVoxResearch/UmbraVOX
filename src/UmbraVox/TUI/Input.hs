@@ -27,7 +27,7 @@ import UmbraVox.TUI.IdentityWarning (openPendingWarning)
 import UmbraVox.TUI.Modal (modalClick, modalKey)
 import UmbraVox.TUI.Types
 import UmbraVox.TUI.Privacy (privacyCommand, privacyRowKey)
-import UmbraVox.TUI.Draft (moveSelection, notePrompt, promptStillHere, selectRow, syncComposer, touched)
+import UmbraVox.TUI.Draft (moveSelection, promptStillHere, selectRow, syncComposer, touched)
 import UmbraVox.TUI.Composer (whenComposer)
 import UmbraVox.TUI.Render
     (render, lockScreenLines, messagesSavedFlag, placedLines, smallScreenNow)
@@ -46,7 +46,7 @@ import UmbraVox.TUI.EmojiPicker
     , emojiPage, emojiPageCount, selectorKeys
     )
 import UmbraVox.TUI.Constants
-    ( maxInputLen, maxDialogBufLen, fitsComposer, composerFullNote, pasteTooLongNote, maxPasteKept
+    ( maxDialogBufLen, fitsComposer, pasteTooLongNote, maxPasteKept
     , fieldTooLongNote, noFieldNote, pasteLostNote, pasteIdleUs )
 import UmbraVox.TUI.Actions (addSecureNotes, sendCurrentMessage,
     setStatus, adjustContactScroll)
@@ -54,16 +54,16 @@ import UmbraVox.TUI.RuntimeLock (resetIdentityKey, tryUnlock)
 import UmbraVox.TUI.Layout (dropdownCol, sizeValid)
 import qualified UmbraVox.TUI.Layout as Layout
 import UmbraVox.TUI.InputBuffer
-    ( computeInputBufferLayout, clampInputCursor, cursorIndexForScreenOffset
-    , cursorIndexForLineColumn, ensureCursorVisible, clampInputScroll, iblShowScrollbar
-    , iblBodyW )
+    ( computeInputBufferLayout, clampInputCursor
+    , cursorIndexForLineColumn, ensureCursorVisible, clampInputScroll )
+import UmbraVox.Edit.Format
+import UmbraVox.Edit.Line
+import UmbraVox.TUI.Editing
 import qualified UmbraVox.TUI.InputBuffer as InputBuffer
 import UmbraVox.TUI.RichText
     ( computeRichInputLayout, richCursorIndexForLineColumn
-    , richCursorIndexForScreenOffset
     , richEnsureCursorVisible, richClampCursor
-    , richMoveCursorLeft, richMoveCursorRight
-    , richMaxScroll, richContentW
+    , richMaxScroll
     , richCursorLineIndex, richCursorTextDisplayCol
     )
 import qualified UmbraVox.TUI.RichText as RichText
@@ -116,6 +116,9 @@ readKey = do
         '\t'   -> pure KeyTab
         '\DEL' -> pure KeyBackspace
         '\x08' -> pure KeyBackspace
+        '\x01' -> pure KeyCtrlA
+        '\x03' -> pure KeyCtrlC
+        '\x16' -> pure KeyCtrlV
         '\x0E' -> pure KeyCtrlN
         '\x07' -> pure KeyCtrlG
         '\x11' -> pure KeyCtrlQ
@@ -145,11 +148,15 @@ readCSI = do
         'H' -> pure KeyHome; 'F' -> pure KeyEnd
         '<' -> readMouseCSI
         '2' -> readCSITwo ""
+        '3' -> readDelete
         '5' -> drainTilde >> pure KeyPageUp
         '6' -> drainTilde >> pure KeyPageDown
         '1' -> readCSIExtended
         _ -> drainSeq >> pure KeyUnknown
-  where drainTilde = hReady stdin >>= \r -> when r (void getChar)
+  where
+    drainTilde = hReady stdin >>= \r -> when r (void getChar)
+    -- ESC[3~ is Delete; other forms with 3 are not used.
+    readDelete = getChar >>= \d -> if d == '~' then pure KeyDelete else drainSeq >> pure KeyUnknown
 
 -- | @ESC[2...@: a bracketed paste begins with @ESC[200~@; other keys of
 -- this form (Insert, F9, F10) are not used.
@@ -186,8 +193,8 @@ readCSIShift :: IO InputEvent
 readCSIShift = do
     c <- getChar
     case c of
-        'A' -> pure KeyUp
-        'B' -> pure KeyDown
+        'A' -> pure KeyShiftUp
+        'B' -> pure KeyShiftDown
         'C' -> pure KeyShiftRight
         'D' -> pure KeyShiftLeft
         'H' -> pure KeyShiftHome
@@ -206,6 +213,8 @@ readCSIExtended = do
             modChar <- getChar
             case modChar of
                 '2' -> readCSIShift  -- shift modifier
+                '5' -> readWordKey KeyWordLeft KeyWordRight        -- Ctrl
+                '6' -> readWordKey KeyShiftWordLeft KeyShiftWordRight  -- Ctrl+Shift
                 _   -> drainSeq >> pure KeyUnknown
         '1' -> drainTilde' >> pure KeyF1   -- ESC[11~
         '2' -> drainTilde' >> pure KeyF2   -- ESC[12~
@@ -213,7 +222,12 @@ readCSIExtended = do
         '4' -> drainTilde' >> pure KeyF4   -- ESC[14~
         '5' -> drainTilde' >> pure KeyF5   -- ESC[15~
         _   -> drainSeq >> pure KeyUnknown
-  where drainTilde' = hReady stdin >>= \r -> when r (void getChar)
+  where
+    drainTilde' = hReady stdin >>= \r -> when r (void getChar)
+    readWordKey left right = getChar >>= \d -> case d of
+        'D' -> pure left
+        'C' -> pure right
+        _ -> drainSeq >> pure KeyUnknown
 
 readSS3 :: IO InputEvent
 readSS3 = do
@@ -343,6 +357,17 @@ handleEvent st key = do
         KeyIgnored -> pure ()
         _ | locked -> handleLockedInput st key
         _ -> unlockedEvent st key
+    forgetDialog st
+
+-- | What was selected in a dialog, and its field's cursor, go with it.
+forgetDialog :: AppState -> IO ()
+forgetDialog st = do
+    mode <- readIORef (asDialogMode st)
+    when (isNothing mode) $ modifyIORef' (asEdit st) $ \u -> u
+        { euField = euField emptyEdit
+        , euPick = case euPick u of
+            Just (PickDialog _ _) -> Nothing
+            other -> other }
 
 -- | 'handleEvent' while unlocked.  Below 80x24, F1 shows and closes a
 -- short help (A4b); while it shows, no unseen menu entry can be chosen.
@@ -364,12 +389,17 @@ unlockedEvent st key = do
           | otherwise -> route st key
 
 route :: AppState -> InputEvent -> IO ()
-route st key =
+route st key = do
+    menu <- readIORef (asMenuOpen st)
+    used <- if isNothing menu then editingKey st (handleEvent st) key else pure False
+    unless used (routeKey st key)
+
+routeKey :: AppState -> InputEvent -> IO ()
+routeKey st key =
     case key of
         KeyMouseLeft row col -> handleClick st row col
         KeyMouseDrag row col -> handleMouseDrag st row col
-        KeyMouseRelease _ _ -> writeIORef (asDrag st) Nothing
-        KeyMouseRight _ _ -> pure ()
+        KeyMouseRelease _ _ -> writeIORef (asDrag st) Nothing >> releasePointer st
         KeyMouseScrollUp row col -> do
             dlg <- readIORef (asDialogMode st)
             case dlg of
@@ -490,28 +520,19 @@ linkField st = do
 -- | Line breaks and tabs are removed (a wrapped link is one link); the user
 -- presses Enter.  The note never shows the text: it may be a passphrase.
 pasteIntoField :: AppState -> String -> IORef String -> IO ()
-pasteIntoField st raw field = do
-    old <- readIORef field
-    let new = old ++ filter (`notElem` ("\r\n\t" :: String)) raw
-    if length new > maxDialogBufLen
-        then writeIORef (asStatusMsg st) fieldTooLongNote
-        else writeIORef field new
+pasteIntoField st raw ref = pasteField st ref (filter (`notElem` ("\r\n\t" :: String)) raw)
 
 -- | A line break would send half a text: breaks and other control
 -- characters become spaces, and those at the end are left out.
 pasteIntoComposer :: AppState -> String -> IO ()
 pasteIntoComposer st raw = whenComposer st $ do
-    buf <- readIORef (asInputBuf st)
-    cursor <- readIORef (asInputCursor st)
+    l <- composerLine st
     let (text, changed) = pasteText raw
-        (lhs, rhs) = splitAt cursor buf
-        new = lhs ++ text ++ rhs
-    if not (fitsComposer buf new)
+        new = replace text l
+    if not (fitsComposer (lnText l) (lnText new))
         then writeIORef (asStatusMsg st) pasteTooLongNote
         else do
-            writeIORef (asInputBuf st) new
-            writeIORef (asInputCursor st) (length lhs + length text)
-            writeIORef (asSelectionStart st) Nothing
+            putComposer st new
             when changed $
                 writeIORef (asStatusMsg st) "Pasted: line breaks and tabs became spaces."
 
@@ -644,6 +665,8 @@ handleMouseClick st row col = do
             rawLines <- dialogLines st mode
             view <- dialogViewNow st lay mode
             handleDialogMouseClick st lay mode view rawLines row col
+            now <- readIORef (asDialogMode st)
+            when (now == Just mode) (pressDialog st row col)
         Nothing -> do
             if row == lRows lay
                 -- A click on the status bar opens the Privacy panel.
@@ -670,10 +693,12 @@ handleMouseClick st row col = do
                                 else when (col > lLeftW lay) (writeIORef (asFocus st) ChatPane)
 
 handleMouseDrag :: AppState -> Int -> Int -> IO ()
-handleMouseDrag st row _ = do
+handleMouseDrag st row col = do
     menu <- readIORef (asMenuOpen st)
     hidden <- smallTerm st
-    unless (hidden || isJust menu) (dragScrollbar st row)
+    bar <- readIORef (asDrag st)
+    unless (hidden || isJust menu) $
+        if isJust bar then dragScrollbar st row else dragText st row col
 
 handleDialogMouseClick :: AppState -> Layout -> DialogMode -> DialogView -> [String] -> Int -> Int -> IO ()
 handleDialogMouseClick _ _ (DlgFull _) _ _ _ _ = pure ()  -- 'handleClick' takes these
@@ -864,7 +889,8 @@ handleChatRegionClick st lay richEnabled row col toolbarRow0 = do
                 then runRuntimeCommand st CmdSendCurrentMessage
                 else if row == bottomRow && col >= btnsStart + 8 && col < btnsStart + 15
                 then runRuntimeCommand st CmdClearInput
-                else placeInputCursorIfNeeded st lay row col
+                else if row >= inputRow0 then pressComposer st row col
+                else pressChat st row col
 
 -- | Handle clicks on the contacts toolbar ([ Browse ] [ Verify ]).
 -- The toolbar is in the left pane's first input-area row.
@@ -899,33 +925,6 @@ toolbarButtonAtColumn :: Bool -> Int -> Int -> Maybe RuntimeCommand
 toolbarButtonAtColumn richEnabled bodyW relCol =
     let offset = toolbarCenterOffset bodyW
     in buttonAtColumn (toolbarButtonSpecs richEnabled) (relCol - offset)
-
-placeInputCursorIfNeeded :: AppState -> Layout -> Int -> Int -> IO ()
-placeInputCursorIfNeeded st lay row col = do
-    let (inputRow0, inputCol0, _, inputH) = Layout.inputEntryBounds lay
-    buf <- readIORef (asInputBuf st)
-    richEnabled <- readIORef (asRichText st)
-    let inputLayout = currentInputLayout lay buf
-        richLayout = currentRichInputLayout lay buf
-        contentRight
-            | richEnabled = inputCol0 + richContentW' richLayout - 1
-            | otherwise = inputCol0 + iblBodyW inputLayout - (if iblShowScrollbar inputLayout then 1 else 0) - 1
-    when (row >= inputRow0 && row <= inputRow0 + inputH - 1 && col >= inputCol0 && col <= contentRight) $ do
-        scrollOff <- readIORef (asInputScroll st)
-        let rowOff = row - inputRow0
-            colOff = col - inputCol0
-            cursor
-                | richEnabled = richCursorIndexForScreenOffset richLayout scrollOff rowOff colOff
-                | otherwise = cursorIndexForScreenOffset inputLayout scrollOff rowOff colOff
-            clampedCursor
-                | richEnabled = richClampCursor richLayout cursor
-                | otherwise = clampInputCursor buf cursor
-            newScroll
-                | richEnabled = richEnsureCursorVisible richLayout scrollOff clampedCursor
-                | otherwise = ensureCursorVisible inputLayout scrollOff clampedCursor
-        writeIORef (asInputCursor st) clampedCursor
-        writeIORef (asInputScroll st) newScroll
-        writeIORef (asSelectionStart st) Nothing
 
 selectContactByRow :: AppState -> Int -> IO ()
 selectContactByRow st rowOffset = do
@@ -1002,9 +1001,6 @@ currentRichInputLayout lay buf =
 
 type RichTextLayout = RichText.RichInputLayout
 
-richContentW' :: RichTextLayout -> Int
-richContentW' = richContentW
-
 handleChat :: AppState -> InputEvent -> IO ()
 handleChat st key = do
     lay <- readIORef (asLayout st)
@@ -1021,74 +1017,20 @@ handleChat st key = do
         richCursor0 = richClampCursor richLayout cursor0
         scrollOff = clampInputScroll inputLayout scroll0
         richScrollOff = max 0 (min (richMaxScroll richLayout) scroll0)
-        activeCursor = if richEnabled then richCursor0 else cursor
-        syncScroll newCursor newScroll =
-            if richEnabled
-                then writeIORef (asInputCursor st) (richClampCursor richLayout newCursor)
-                    >> writeIORef (asInputScroll st) (richEnsureCursorVisible richLayout newScroll newCursor)
-                else writeIORef (asInputCursor st) newCursor
-                    >> writeIORef (asInputScroll st) (ensureCursorVisible inputLayout newScroll newCursor)
-        -- Clear selection and move cursor (non-shift movement)
-        clearSelAndSync newCursor newScroll = do
-            writeIORef (asSelectionStart st) Nothing
-            syncScroll newCursor newScroll
-        replaceBuffer newBuf newCursor =
-            whenComposer st (whenFits st buf newBuf (putBuffer newBuf newCursor))
-        putBuffer newBuf newCursor = do
-            let clampedCursor = clampInputCursor newBuf newCursor
-                newLayout = currentInputLayout lay newBuf
-                newRichLayout = currentRichInputLayout lay newBuf
-            writeIORef (asInputBuf st) newBuf
-            writeIORef (asSelectionStart st) Nothing
-            if richEnabled
-                then do
-                    let richCursor' = richClampCursor newRichLayout clampedCursor
-                    writeIORef (asInputCursor st) richCursor'
-                    writeIORef (asInputScroll st) (richEnsureCursorVisible newRichLayout 0 richCursor')
-                else do
-                    writeIORef (asInputCursor st) clampedCursor
-                    writeIORef (asInputScroll st) (ensureCursorVisible newLayout 0 clampedCursor)
-        -- Extend selection: remember start if not set, then move cursor
-        extendSel newCursor newScroll = do
-            mSel <- readIORef (asSelectionStart st)
-            case mSel of
-                Nothing -> writeIORef (asSelectionStart st) (Just activeCursor)
-                Just _ -> pure ()
-            syncScroll newCursor newScroll
-        -- Wrap selected text or insert empty markers at cursor
-        insertFormatMarkers open close = do
-            mSel <- readIORef (asSelectionStart st)
-            case mSel of
-                Just selStart -> do
-                    let lo = min selStart activeCursor
-                        hi = max selStart activeCursor
-                        (pre, rest') = splitAt lo buf
-                        (mid, post) = splitAt (hi - lo) rest'
-                        newBuf = pre ++ open ++ mid ++ close ++ post
-                        newCursor = lo + length open + (hi - lo) + length close
-                    writeIORef (asRichText st) True
-                    replaceBuffer newBuf newCursor
-                Nothing -> do
-                    let (lhs, rhs) = splitAt activeCursor buf
-                        snippet = open ++ close
-                        newBuf = lhs ++ snippet ++ rhs
-                        newCursor = activeCursor + length open
-                    writeIORef (asRichText st) True
-                    replaceBuffer newBuf newCursor
-    case key of
-        KeyChar c
-            | length buf >= maxInputLen -> writeIORef (asStatusMsg st) composerFullNote
-            | otherwise -> do
-                let (lhs, rhs) = splitAt activeCursor buf
-                replaceBuffer (lhs ++ [c] ++ rhs) (activeCursor + 1)
-        KeyBackspace
-            | richEnabled && richCursor0 <= 0 -> pure ()
-            | not richEnabled && cursor <= 0 -> pure ()
-            | otherwise -> do
-                let (lhs, rhs) = splitAt activeCursor buf
-                replaceBuffer (init lhs ++ rhs) (activeCursor - 1)
-        KeyEnter     -> whenComposer st (sendCurrentMessage st >> writeIORef (asInputScroll st) 0
-                            >> writeIORef (asInputCursor st) 0 >> writeIORef (asSelectionStart st) Nothing)
+        -- Put a format on the selection or word; without one, the markers.
+        format f open close = whenComposer st $ do
+            l <- composerLine st
+            mask <- composerMask st (lnText l)
+            writeIORef (asRichText st) True
+            putComposer st (either (const (replace (open ++ close) l)
+                                        `andThen` moveTo False (lnCursor l + length open)) id
+                (applyFormat f mask l))
+        andThen g h x = h (g x)
+    used <- composerKey st key
+    unless used $ case key of
+        KeyEnter     -> openSelectedLink st >>= \opened -> unless opened $
+            whenComposer st (sendCurrentMessage st >> writeIORef (asInputScroll st) 0
+                >> writeIORef (asInputCursor st) 0 >> writeIORef (asSelectionStart st) Nothing)
         KeyUp
             | richEnabled && length (RichText.rilWrapped richLayout) > 1
             -> writeIORef (asSelectionStart st) Nothing
@@ -1107,45 +1049,18 @@ handleChat st key = do
                 >> moveInputCursorVertical st lay buf cursor scrollOff 1
             | otherwise
             -> writeIORef (asSelectionStart st) Nothing >> modifyIORef' (asChatScroll st) (\s -> max 0 (s-1))
+        KeyShiftUp
+            | null buf -> selectMessages st (-1)
+            | otherwise -> composerVertical st (-1)
+        KeyShiftDown
+            | null buf -> selectMessages st 1
+            | otherwise -> composerVertical st 1
         KeyPageUp    -> modifyIORef' (asChatScroll st) (+ch)
         KeyPageDown  -> modifyIORef' (asChatScroll st) (\s -> max 0 (s-ch))
-        KeyLeft
-            | richEnabled && richCursor0 <= 0 -> writeIORef (asSelectionStart st) Nothing
-            | richEnabled -> clearSelAndSync (richMoveCursorLeft richLayout richCursor0) richScrollOff
-            | cursor <= 0 -> writeIORef (asSelectionStart st) Nothing
-            | otherwise -> clearSelAndSync (cursor - 1) scrollOff
-        KeyRight
-            | richEnabled && richCursor0 >= length buf -> writeIORef (asSelectionStart st) Nothing
-            | richEnabled -> clearSelAndSync (richMoveCursorRight richLayout richCursor0) richScrollOff
-            | cursor >= length buf -> writeIORef (asSelectionStart st) Nothing
-            | otherwise -> clearSelAndSync (cursor + 1) scrollOff
-        KeyHome
-            | richEnabled -> clearSelAndSync (richClampCursor richLayout 0) richScrollOff
-            | otherwise -> clearSelAndSync 0 scrollOff
-        KeyEnd
-            | richEnabled -> clearSelAndSync (richClampCursor richLayout (length buf)) richScrollOff
-            | otherwise -> clearSelAndSync (length buf) scrollOff
-        -- Shift+Left/Right extend selection
-        KeyShiftLeft
-            | richEnabled && richCursor0 <= 0 -> pure ()
-            | richEnabled -> extendSel (richMoveCursorLeft richLayout richCursor0) richScrollOff
-            | cursor <= 0 -> pure ()
-            | otherwise -> extendSel (cursor - 1) scrollOff
-        KeyShiftRight
-            | richEnabled && richCursor0 >= length buf -> pure ()
-            | richEnabled -> extendSel (richMoveCursorRight richLayout richCursor0) richScrollOff
-            | cursor >= length buf -> pure ()
-            | otherwise -> extendSel (cursor + 1) scrollOff
-        KeyShiftHome
-            | richEnabled -> extendSel (richClampCursor richLayout 0) richScrollOff
-            | otherwise -> extendSel 0 scrollOff
-        KeyShiftEnd
-            | richEnabled -> extendSel (richClampCursor richLayout (length buf)) richScrollOff
-            | otherwise -> extendSel (length buf) scrollOff
         -- Formatting shortcuts
-        KeyCtrlB -> insertFormatMarkers "**" "**"
-        KeyCtrlU -> insertFormatMarkers "<u>" "</u>"
-        KeyCtrlK -> openInsertLinkDialog st buf activeCursor
+        KeyCtrlB -> format Bold "**" "**"
+        KeyCtrlU -> format Underline "<u>" "</u>"
+        KeyCtrlK -> runRuntimeCommand st CmdInsertLink
         _            -> mapM_ (runRuntimeCommand st) (toolbarKey key)
 
 -- | The keys of the toolbar buttons that have no editing key of their own.
@@ -1154,7 +1069,6 @@ toolbarKey key = case key of
     KeyCtrlT -> Just CmdInsertItalic
     KeyCtrlR -> Just CmdInsertColor
     KeyCtrlE -> Just CmdInsertEmoji
-    KeyCtrlX -> Just CmdClearInput
     _        -> Nothing
 
 moveInputCursorVertical :: AppState -> Layout -> String -> Int -> Int -> Int -> IO ()
@@ -1221,7 +1135,7 @@ handleDialog st KeyEscape = closeDialog st
 handleDialog st key = case globalCommand key of
     -- Quit and Lock work in every dialog and prompt.
     Just cmd -> dropDialog st >> runRuntimeCommand st cmd
-    Nothing -> handleOwnDialog st key
+    Nothing -> fieldKey st key >>= \used -> unless used (handleOwnDialog st key)
 
 globalCommand :: InputEvent -> Maybe RuntimeCommand
 globalCommand key = lookup key [(KeyCtrlQ, CmdQuit), (KeyCtrlD, CmdQuit), (KeyCtrlL, CmdLock)]
@@ -1235,7 +1149,8 @@ dropDialog st = do
     writeIORef (asDialogMode st) Nothing
     writeIORef (asDialogScroll st) 0
     case dlg of
-        Just (DlgModal m) -> mdClose m
+        -- The menu's way back would reopen what is being dropped.
+        Just (DlgModal m) | mdId m /= "edit-menu" -> mdClose m
         _ -> pure ()
 
 handleOwnDialog :: AppState -> InputEvent -> IO ()
@@ -1308,7 +1223,9 @@ handleLockedInput :: AppState -> InputEvent -> IO ()
 handleLockedInput st key = do
     dlg <- readIORef (asDialogMode st)
     case dlg of
-        Just (DlgPassphrase _ cb) -> handlePassphraseDlg st key cb
+        Just (DlgPassphrase _ cb) -> do
+            used <- fieldKey st key
+            unless used (handlePassphraseDlg st key cb)
         Just _ -> do
             -- Nothing else opens while locked; a dialog of the unlocked
             -- screen left here is closed without running anything.
@@ -1482,23 +1399,6 @@ handleInsertLinkDlg st (KeyChar c) = do
         _ -> pure ()
 handleInsertLinkDlg _ _ = pure ()
 
--- | Open the Insert Link modal, pre-filling the Text field from any active selection.
-openInsertLinkDialog :: AppState -> String -> Int -> IO ()
-openInsertLinkDialog st buf activeCursor = do
-    notePrompt st
-    mSel <- readIORef (asSelectionStart st)
-    let selText = case mSel of
-            Just selStart ->
-                let lo = min selStart activeCursor
-                    hi = max selStart activeCursor
-                in take (hi - lo) (drop lo buf)
-            Nothing -> ""
-    writeIORef (asLinkText st) selText
-    writeIORef (asLinkUrl st) ""
-    writeIORef (asLinkFocus st) (if null selText then 0 else 1)
-    writeIORef (asDialogMode st) (Just DlgInsertLink)
-    writeIORef (asDialogScroll st) 0
-
 submitInsertLink :: AppState -> IO ()
 submitInsertLink st = do
     txt <- readIORef (asLinkText st)
@@ -1566,22 +1466,7 @@ insertEmojiIntoInput st emoji =
     promptStillHere st (whenComposer st (insertEmoji st emoji)) >> closeDialog st
 
 insertEmoji :: AppState -> String -> IO ()
-insertEmoji st emoji = do
-    buf    <- readIORef (asInputBuf st)
-    cursor <- readIORef (asInputCursor st)
-    let (lhs, rhs) = splitAt cursor buf
-        newBuf = lhs ++ emoji ++ rhs
-        newCursor = cursor + length emoji
-    whenFits st buf newBuf $ do
-        writeIORef (asInputBuf st) newBuf
-        writeIORef (asInputCursor st) newCursor
-        writeIORef (asSelectionStart st) Nothing
-
--- | Change the message box only if the new text fits; else say so.
-whenFits :: AppState -> String -> String -> IO () -> IO ()
-whenFits st old new act
-    | fitsComposer old new = act
-    | otherwise = writeIORef (asStatusMsg st) composerFullNote
+insertEmoji st emoji = composerLine st >>= putComposer st . replace emoji
 
 -- | Mouse click handler for the emoji picker overlay.
 -- Bridge dialogs -----------------------------------------------------------

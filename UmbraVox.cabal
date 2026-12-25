@@ -301,6 +301,14 @@ library
       UmbraVox.TUI.Constants
       UmbraVox.TUI.Text
       UmbraVox.TUI.Composer
+      UmbraVox.Edit.Clicks
+      UmbraVox.Edit.Format
+      UmbraVox.Edit.Line
+      UmbraVox.Edit.Links
+      UmbraVox.App.OpenLink
+      UmbraVox.Edit.Pick
+      UmbraVox.Edit.Words
+      UmbraVox.TUI.Editing
       UmbraVox.TUI.Draft
       UmbraVox.TUI.EmptyPane
       UmbraVox.ReviewMark
@@ -834,6 +842,8 @@ test-suite umbravox-test
     Test.TUI.Ascii
     Test.TUI.Screens
     Test.TUI.Scroll
+    Test.TUI.Editing
+    Test.Edit
     Test.TUI.ChatWrap
     Test.TUI.Delivery
     Test.TUI.Input

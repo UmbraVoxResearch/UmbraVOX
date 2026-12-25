@@ -276,13 +276,15 @@ testPromptsStayHome = do
             writeIORef (asDialogMode st) Nothing
             choose st 0
             a <- readIORef (asInputBuf st)
-            assertEq (name ++ " opened for a, confirmed on b: nothing inserted") ("", "for a") (b, a)
+            assertEq (name ++ " opened for a, confirmed on b: nothing inserted") ("", "for a")
+                (b, reverse (dropWhile (== ' ') (reverse a)))
     x <- prompt "insert link" (\st -> runRuntimeCommand st CmdInsertLink) $ \st -> do
         writeIORef (asLinkUrl st) "https://example.org"
         writeIORef (asLinkFocus st) 2
         handleDialog st KeyEnter
     y <- prompt "emoji" (\st -> runRuntimeCommand st CmdInsertEmoji) $ \st -> handleDialog st (KeyChar 'a')
-    z <- prompt "format" (\st -> runRuntimeCommand st CmdInsertBold) $ \st -> do
+    -- After a space: no word to format, so the prompt opens.
+    z <- prompt "format" (\st -> typeText st " " >> runRuntimeCommand st CmdInsertBold) $ \st -> do
         writeIORef (asDialogBuf st) "bold"
         handleDialog st KeyEnter
     pure (x && y && z)

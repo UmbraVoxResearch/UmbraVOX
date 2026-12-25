@@ -403,7 +403,7 @@ testRelaySettings = do
         prompted <- case dlg of
             Just (DlgPrompt title callback) -> do
                 callback "19445"
-                pure (take 19 title == "Relay for contacts:")
+                pure (title == "Relay for contacts")
             _ -> pure False
         viaKey <- readIORef (cfgContactRelayPort cfg)
         r7 <- assertEq "Discovery tab key 8 sets the relay port" (True, Just 19445) (prompted, viaKey)

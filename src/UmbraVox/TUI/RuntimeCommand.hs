@@ -29,6 +29,9 @@ import UmbraVox.TUI.Handshake (genIdentity)
 import UmbraVox.Plugin.Registry
     ( resolveEnable, enablePlugin, disablePlugin )
 import qualified UmbraVox.Plugin.Registry as Registry
+import UmbraVox.Edit.Format
+import UmbraVox.Edit.Line (Line(..), lineSpan)
+import UmbraVox.TUI.Editing (composerLine, composerMask, putComposer)
 import UmbraVox.TUI.RuntimeEvent
     ( RuntimeEvent(..), applyRuntimeEvents )
 import UmbraVox.TUI.RuntimeSettings
@@ -237,32 +240,31 @@ toggleRichTextSetting st = do
         Nothing -> pure ()
     setStatus st (if newEnabled then "Rich text enabled" else "Rich text disabled")
 
--- | Insert bold markers around the selection or via a formatting prompt.
-insertBoldMarker :: AppState -> IO ()
-insertBoldMarker st = do
-    mSel <- readIORef (asSelectionStart st)
-    case mSel of
-        Just _ -> wrapSelectionMarkers st "**" "**"
-        Nothing -> openComposerPrompt st "Bold text" (\val -> wrapSnippet st ("**" ++ val ++ "**"))
+-- | Apply @f@ to the selection or the word at the cursor; with neither,
+-- run @ask@ for a text.
+formatOr :: AppState -> Format -> IO () -> IO ()
+formatOr st f ask = do
+    l <- composerLine st
+    mask <- composerMask st (lnText l)
+    case applyFormat f mask l of
+        Right new -> whenComposer st $ do
+            writeIORef (asRichText st) True
+            putComposer st new
+            applyRuntimeEvents st [EventSetStatus "Applied formatting"]
+        Left _ -> ask
 
--- | Insert italic markers around the selection or via a formatting prompt.
-insertItalicMarker :: AppState -> IO ()
-insertItalicMarker st = do
-    mSel <- readIORef (asSelectionStart st)
-    case mSel of
-        Just _ -> wrapSelectionMarkers st "*" "*"
-        Nothing -> openComposerPrompt st "Italic text" (\val -> wrapSnippet st ("*" ++ val ++ "*"))
-
--- | Insert a colour tag around the selection or via a colour prompt.
-insertColorMarker :: AppState -> IO ()
+insertBoldMarker, insertItalicMarker, insertColorMarker :: AppState -> IO ()
+insertBoldMarker st = formatOr st Bold $
+    openComposerPrompt st "Bold text" (\val -> wrapSnippet st ("**" ++ val ++ "**"))
+insertItalicMarker st = formatOr st Italic $
+    openComposerPrompt st "Italic text" (\val -> wrapSnippet st ("*" ++ val ++ "*"))
 insertColorMarker st = do
-    mSel <- readIORef (asSelectionStart st)
-    case mSel of
-        Just _ -> openComposerPrompt st "Selection color" $
-            \colorName ->
-                if null colorName
-                    then setStatus st "Color insert requires a color name"
-                    else wrapSelectionMarkersColor st colorName
+    target <- composerTarget st
+    case target of
+        Just _ -> openComposerPrompt st "Selection color" $ \colorName ->
+            if null colorName
+                then setStatus st "Color insert requires a color name"
+                else formatOr st (Color colorName) (pure ())
         Nothing -> openComposerPrompt st "Color" $
             \val -> case break (== '|') val of
                 ([], _) -> setStatus st "Color insert expects color|text"
@@ -270,24 +272,32 @@ insertColorMarker st = do
                 (colorName, _:txt) ->
                     wrapSnippet st ("<font color=\"" ++ colorName ++ "\">" ++ txt ++ "</font>")
 
--- | Seed the insert-link dialog with the current selection.
+-- | The selection or word a format would act on, with its text.
+composerTarget :: AppState -> IO (Maybe (Int, Int, String))
+composerTarget st = do
+    l <- composerLine st
+    mask <- composerMask st (lnText l)
+    pure $ fmap (\(a, b) -> (a, b, take (b - a) (drop a (lnText l)))) (formatTarget mask l)
+
+-- | The link dialog, with the selection or word as its text.  On a text
+-- that is a link already, the link is taken off.
 openLinkDialog :: AppState -> IO ()
 openLinkDialog st = do
-    notePrompt st
-    buf    <- readIORef (asInputBuf st)
-    cursor <- readIORef (asInputCursor st)
-    mSel   <- readIORef (asSelectionStart st)
-    let selText = case mSel of
-            Just selStart ->
-                let lo = min selStart cursor
-                    hi = max selStart cursor
-                in take (hi - lo) (drop lo buf)
-            Nothing -> ""
-    writeIORef (asLinkText st) selText
-    writeIORef (asLinkUrl st) ""
-    writeIORef (asLinkFocus st) (if null selText then 0 else 1)
-    writeIORef (asDialogMode st) (Just DlgInsertLink)
-    writeIORef (asDialogScroll st) 0
+    l <- composerLine st
+    mask <- composerMask st (lnText l)
+    case applyFormat (Link "") mask l of
+        Right off | length (lnText off) < length (lnText l) -> whenComposer st (putComposer st off)
+        _ -> do
+            notePrompt st
+            target <- composerTarget st
+            -- The word becomes the selection: what the link will replace.
+            mapM_ (\(a, b, _) -> putComposer st l { lnCursor = b, lnAnchor = Just a }) target
+            let selText = maybe "" (\(_, _, s) -> s) target
+            writeIORef (asLinkText st) selText
+            writeIORef (asLinkUrl st) ""
+            writeIORef (asLinkFocus st) (if null selText then 0 else 1)
+            writeIORef (asDialogMode st) (Just DlgInsertLink)
+            writeIORef (asDialogScroll st) 0
 
 -- | Reset the emoji picker state and open the picker dialog.
 openEmojiPickerDialog :: AppState -> IO ()
@@ -507,48 +517,20 @@ openFormatPrompt st title cb = do
     writeIORef (asDialogBuf st) ""
     writeIORef (asDialogMode st) (Just (DlgPrompt title cb))
 
--- | Wrap the currently selected text with open/close markdown markers.
--- If no selection is active, insert empty markers at cursor.
-wrapSelectionMarkers :: AppState -> String -> String -> IO ()
-wrapSelectionMarkers st open close = whenComposer st $ do
-    buf <- readIORef (asInputBuf st)
-    cursor <- readIORef (asInputCursor st)
-    mSel <- readIORef (asSelectionStart st)
-    case mSel of
-        Just selStart -> do
-            let lo = min selStart cursor
-                hi = max selStart cursor
-                (pre, rest') = splitAt lo buf
-                (mid, post) = splitAt (hi - lo) rest'
-                newBuf = pre ++ open ++ mid ++ close ++ post
-                newCursor = lo + length open + (hi - lo) + length close
-            writeComposer st buf newBuf newCursor "Applied formatting"
-        Nothing -> wrapSnippet st (open ++ close)
-
--- | Wrap selection with color font tag.
-wrapSelectionMarkersColor :: AppState -> String -> IO ()
-wrapSelectionMarkersColor st colorName =
-    wrapSelectionMarkers st ("<font color=\"" ++ colorName ++ "\">") "</font>"
-
 -- | Wrap selection as a markdown link with given URL.
 --
--- A current selection becomes the link text; without one the supplied
--- fallback text is used.  Shared by the toolbar action and the
+-- @txt@ takes the place of the selection or word, if there is one.  Shared by the toolbar action and the
 -- insert-link dialog ('submitInsertLink').
 wrapSelectionMarkersLink :: AppState -> String -> String -> IO ()
 wrapSelectionMarkersLink st txt url = whenComposer st $ do
     buf <- readIORef (asInputBuf st)
-    cursor <- readIORef (asInputCursor st)
-    mSel <- readIORef (asSelectionStart st)
-    case mSel of
-        Just selStart -> do
-            let lo = min selStart cursor
-                hi = max selStart cursor
-                (pre, rest') = splitAt lo buf
-                (mid, post) = splitAt (hi - lo) rest'
-                newBuf = pre ++ "[" ++ mid ++ "](" ++ url ++ ")" ++ post
-                newCursor = lo + 1 + (hi - lo) + 2 + length url + 1
-            writeComposer st buf newBuf newCursor "Applied link formatting"
+    l <- composerLine st
+    target <- maybe (pure Nothing) (const (composerTarget st)) (lineSpan l)
+    case target of
+        Just (a, b, old) -> do
+            let label = if null txt then old else txt
+                new = take a buf ++ "[" ++ label ++ "](" ++ url ++ ")" ++ drop b buf
+            writeComposer st buf new (a + length label + length url + 4) "Applied link formatting"
         Nothing -> wrapSnippet st ("[" ++ txt ++ "](" ++ url ++ ")")
 
 -- | Put inserted markup into the message box, if it still fits.

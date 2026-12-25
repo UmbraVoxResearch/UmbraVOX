@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 module UmbraVox.TUI.Types
-    ( SessionId
+    ( EditUi(..), EditDrag(..), FieldCursor(..), Pick(..), emptyEdit,
+      SessionId
     , ContactStatus(..)
     , statusTag
     , SessionInfo(..)
@@ -46,6 +47,9 @@ module UmbraVox.TUI.Types
     , quitDialogId, isQuitDialog
     ) where
 
+import UmbraVox.Edit.Clicks (Click)
+import UmbraVox.Edit.Pick (Pos)
+import UmbraVox.Edit.Words (Span)
 import qualified Data.ByteString as BS
 import UmbraVox.TUI.ChatWrap (PaneCache)
 import Data.IORef (IORef)
@@ -325,6 +329,8 @@ data AppState = AppState
       -- ^ The dialog as last written: only its changed rows are written again.
     , asDrag :: !(IORef (Maybe (ScrollTarget, Int)))
       -- ^ The scrollbar thumb held by the mouse, and where on it.
+    , asEdit :: !(IORef EditUi)
+      -- ^ Selecting and copying ("UmbraVox.TUI.Editing").  Memory only.
     }
 
 -- | A conversation: the peer's fingerprint when known, so that a draft
@@ -508,6 +514,9 @@ data InputEvent = KeyPaste String | KeyPasteLost | KeyPasteEnd
     | KeyCtrlB | KeyCtrlU | KeyCtrlK
     | KeyCtrlT | KeyCtrlR | KeyCtrlE | KeyCtrlX
       -- ^ Italic, Color, Emoji, Clear (the toolbar; Ctrl+I is Tab).
+    | KeyDelete | KeyCtrlA | KeyCtrlC | KeyCtrlV
+    | KeyWordLeft | KeyWordRight | KeyShiftWordLeft | KeyShiftWordRight
+    | KeyShiftUp | KeyShiftDown
     | KeyCtrlL
       -- ^ Ctrl+L: lock (WF-09; no other binding reads \x0C).
     | KeyMouseLeft Int Int        -- row, col (1-based terminal coordinates)
@@ -520,3 +529,30 @@ data InputEvent = KeyPaste String | KeyPasteLost | KeyPasteEnd
     | KeyF1 | KeyF2 | KeyF3 | KeyF4 | KeyF5
     | KeyUnknown
     deriving stock (Eq)
+
+-- | The editing state beside the message box's own cursor and selection
+-- ('asInputCursor', 'asSelectionStart').
+data EditUi = EditUi
+    { euClip  :: String          -- ^ the last copy, for Ctrl+V
+    , euClick :: Maybe Click
+    , euDrag  :: Maybe EditDrag  -- ^ what the held button extends
+    , euField :: FieldCursor
+    , euPick  :: Maybe Pick      -- ^ selected messages or dialog text
+    }
+
+-- | A drag in the message box or a field grows by characters (1), words
+-- (2) or lines (3) from the span first taken; in shown text it starts at a
+-- position.
+data EditDrag = DragComposer Int Span | DragField Int Span | DragPick Pos
+
+-- | Cursor and anchor of the dialog field named by @fcKey@.
+data FieldCursor = FieldCursor
+    { fcKey :: String, fcLen :: Int, fcCursor :: Int, fcAnchor :: Maybe Int }
+
+-- | Selected text that is not edited: in session @Int@'s messages, whole
+-- messages there (anchor, head), or in the open dialog.
+data Pick = PickChat Int Pos Pos | PickMessages Int Int Int | PickDialog Pos Pos
+    deriving stock (Eq, Show)
+
+emptyEdit :: EditUi
+emptyEdit = EditUi "" Nothing Nothing (FieldCursor "" 0 0 Nothing) Nothing

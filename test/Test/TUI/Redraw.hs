@@ -30,7 +30,7 @@ runTests :: IO Bool
 runTests = do
     putStrLn "[redraw] mouse reports, key latency and redraws"
     and <$> sequence
-        [ testMouseReports, testMouseModes, testKeyLatency, testWheelBurst
+        [ testMouseReports, testEditKeys, testMouseModes, testKeyLatency, testWheelBurst
         , testPromptRedraw, testScrollRedraw, testLockedRedraw ]
 
 -- | Run @act@ with standard input read from a pipe; it gets the writer.
@@ -73,6 +73,16 @@ testMouseReports = withStdinPipe $ \w -> do
     b <- assertEq "a drag with the left button" True (drag == KeyMouseDrag 6 11)
     c <- assertEq "the right button is read" True (right /= KeyIgnored && right /= KeyUnknown)
     pure (a && b && c)
+
+testEditKeys :: IO Bool
+testEditKeys = withStdinPipe $ \w -> do
+    let event s = hPutStr w s >> hFlush w >> readKey
+    got <- mapM event
+        [ "\ESC[3~", "\ESC[1;5D", "\ESC[1;5C", "\ESC[1;6D", "\ESC[1;6C", "\ESC[1;2A", "\ESC[1;2B"
+        , "\SOH", "\ETX", "\SYN" ]
+    assertEq "the editing keys are read" True (got ==
+        [ KeyDelete, KeyWordLeft, KeyWordRight, KeyShiftWordLeft, KeyShiftWordRight, KeyShiftUp, KeyShiftDown
+        , KeyCtrlA, KeyCtrlC, KeyCtrlV ])
 
 testMouseModes :: IO Bool
 testMouseModes = withStdinPipe $ \_ -> do

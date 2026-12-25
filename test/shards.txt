@@ -154,6 +154,8 @@ tui-types
 tui-render
 tui-redraw
 tui-scroll
+tui-editing
+edit
 composer
 tui-screens
 tui-chat-wrap

@@ -37,6 +37,7 @@ data RichStyle = RichStyle
     , rsItalic :: Bool
     , rsUnderline :: Bool
     , rsColor :: Maybe Int
+    , rsSelected :: Bool
     } deriving stock (Eq, Show)
 
 data RichChar = RichChar
@@ -64,7 +65,7 @@ data RichInputLayout = RichInputLayout
     } deriving stock (Eq, Show)
 
 defaultStyle :: RichStyle
-defaultStyle = RichStyle False False False Nothing
+defaultStyle = RichStyle False False False Nothing False
 
 inputPrefix :: String
 inputPrefix = " \x25B8 "
@@ -464,6 +465,7 @@ applyStyle style = do
     if rsBold style then bold else pure ()
     if rsItalic style then csi "3m" else pure ()
     if rsUnderline style then csi "4m" else pure ()
+    if rsSelected style then csi "7m" else pure ()
 
 trim :: String -> String
 trim = dropWhile (== ' ') . reverse . dropWhile (== ' ') . reverse

@@ -123,7 +123,10 @@ Keys on the main screen:
 | Ctrl+L | Lock. |
 | Ctrl+Q or Ctrl+D | Quit. It asks first if something would be lost. |
 | Ctrl+B, Ctrl+T, Ctrl+U, Ctrl+K | Bold, italic, underline, link. |
-| Ctrl+R, Ctrl+E, Ctrl+X | Colour, emoji, clear the message box. |
+| Ctrl+R, Ctrl+E | Colour, emoji. |
+| Ctrl+C, Ctrl+X, Ctrl+V, Ctrl+A | Copy, cut, paste what was copied here, select all. |
+| Shift+arrows, Ctrl+Left/Right | Select, move by word. With an empty message box Shift+Up/Down selects messages. |
+| Mouse | Drag to select; double click takes a word, triple click a line; right click opens a menu. A click on a link shows its full address before anything is opened. |
 
 In the identity panel, Enter opens **My Identity** (your name and full
 fingerprint). Where the panel is too small for the whole fingerprint it says so

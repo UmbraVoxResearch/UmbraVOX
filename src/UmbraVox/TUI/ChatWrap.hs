@@ -10,13 +10,20 @@ module UmbraVox.TUI.ChatWrap
     , PaneView(..)
     , syncPane
     , wrapEntry
+    , paneEntries
+    , shownCells
+    , entrySpan
+    , linkAt
     ) where
 
 import Data.Char (isSpace)
 import Data.IORef (IORef, readIORef, writeIORef)
 import Data.List (dropWhileEnd)
+import Data.Maybe (listToMaybe)
+import UmbraVox.Edit.Links (Hyperlink(..), linksIn)
+import UmbraVox.Edit.Pick (align)
 import UmbraVox.App.Types (Author(..), HistoryEntry(..), entryIndent, entryPrefix)
-import UmbraVox.TUI.RichText (RichChar(..), plainChars, richBody)
+import UmbraVox.TUI.RichText (RichChar(..), RichStyle(..), plainChars, richBody)
 import UmbraVox.TUI.Text (displayWidth, printable)
 
 type Row = [RichChar]
@@ -58,8 +65,18 @@ maxMarkup = 4096
 -- | The rows of one entry.  The prefix (time, sender) is never read as
 -- markup, so a message cannot change it.
 wrapEntry :: Bool -> Int -> HistoryEntry -> [Row]
-wrapEntry rich width e = wrapRows (plainChars (entryIndent e)) width (plainChars prefix ++ body)
+wrapEntry rich width e = wrapRows (plainChars (entryIndent e)) width (entryChars rich e)
+
+-- | An entry as shown, before wrapping.
+entryChars :: Bool -> HistoryEntry -> Row
+entryChars rich e = plainChars prefix ++ underlined
   where
+    underlined = [ if linked c i then c { rcStyle = (rcStyle c) { rsUnderline = True } } else c
+                 | (i, c) <- zip [0 ..] body ]
+    links = entryLinks e
+    -- A marked character knows its place in the text; a plain one is there.
+    linked c i = any (\l -> let at = if marked then rcRawBefore c else i
+                            in at >= lkFrom l && at < lkTo l) links
     prefix = map printable (entryPrefix e)
     text = map printable (heText e)
     marked = rich && heAuthor e `elem` [ByOwn, ByPeer] && null (drop maxMarkup text)
@@ -152,3 +169,52 @@ anchorOf counts row = go 0 (max 0 row) counts
   where
     go i r (c : cs@(_ : _)) | r >= c = go (i + 1) (r - c) cs
     go i r _ = (i, r)
+
+-- | The entries of the pane, oldest first, each with its shown text.
+paneEntries :: PaneCache -> [(HistoryEntry, String)]
+paneEntries c = [ (e, map rcChar (entryChars (snd (pcKey c)) e)) | (e, _) <- pcEntries c ]
+
+-- | For each of the @height@ rows shown: its entry, and for each character
+-- its place in the entry's shown text.
+shownCells :: PaneCache -> Int -> [(Int, [Maybe Int])]
+shownCells c height = take height (drop (max 0 (total - height - pcScroll c)) cells)
+  where
+    total = sum (map (length . snd) (pcEntries c))
+    cells = concat
+        [ map ((,) i) (align doc (map (map rcChar) rows))
+        | (i, ((_, rows), (_, doc))) <- zip [0 ..] (zip (pcEntries c) (paneEntries c)) ]
+
+-- | The scroll position that shows entry @i@, from the current one.
+entrySpan :: PaneCache -> Int -> Int -> Int
+entrySpan c height i = case splitAt i (map (length . snd) (pcEntries c)) of
+    (before, n : after) ->
+        let total = sum before + n + sum after
+            start = sum before
+            top = total - height - pcScroll c
+        in if start < top then total - height - start
+           else if start + n > top + height then total - (start + n)
+           else pcScroll c
+    _ -> pcScroll c
+
+-- | The links of a message.  A very long text is shown as written.
+entryLinks :: HistoryEntry -> [Hyperlink]
+entryLinks e
+    | heAuthor e `elem` [ByOwn, ByPeer], null (drop maxMarkup text) = linksIn text
+    | otherwise = []
+  where text = map printable (heText e)
+
+-- | The address under place @at@ of entry @i@'s shown text; with no place,
+-- the entry's first.
+linkAt :: PaneCache -> Int -> Maybe Int -> Maybe String
+linkAt c i at = case drop i (paneEntries c) of
+    (e, _) : _ -> case at of
+        Nothing -> listToMaybe (map lkUrl (entryLinks e))
+        Just off ->
+            let rich = snd (pcKey c)
+                prefix = length (entryPrefix e)
+                marked = rich && null (drop maxMarkup (heText e))
+                raw = case drop off (entryChars rich e) of
+                    ch : _ | off >= prefix -> Just (if marked then rcRawBefore ch else off - prefix)
+                    _ -> Nothing
+            in raw >>= \r -> listToMaybe [ lkUrl l | l <- entryLinks e, r >= lkFrom l, r < lkTo l ]
+    [] -> Nothing

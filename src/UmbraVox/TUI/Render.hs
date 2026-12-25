@@ -45,8 +45,9 @@ import UmbraVox.TUI.InputBuffer
     ( WrappedInputLine(..)
     , computeInputBufferLayout, visibleInputLines, visibleInputStart, cursorScreenOffset
     , clampInputScroll, iblShowScrollbar, iblContentW, iblMaxScroll, iblWrapped )
+import UmbraVox.TUI.Editing (fieldOverlay, markChatRows, markDialog)
 import UmbraVox.TUI.RichText
-    ( RichChar(rcChar), computeRichInputLayout, richVisibleLines, richCursorScreenOffset
+    ( RichChar(rcChar, rcStyle), RichStyle(rsSelected), computeRichInputLayout, richVisibleLines, richCursorScreenOffset
     , richShowScrollbar, richContentW, richMaxScroll
     , renderRichCharsPaddedSel, renderRichCharsPadded
     )
@@ -423,7 +424,7 @@ renderPaneRowRight lay grid view richEnabled focus row = do
             [] -> []
     goto contentRow (lLeftW lay + 1)
     let scrollbarChar = barGlyph (Bar 0 0 chatH' total (max 0 (total - chatH' - pvScroll view))) row
-    if richEnabled
+    if richEnabled || any (rsSelected . rcStyle) line
         then renderRichCharsPadded msgW Nothing line
         else putStr (padR msgW (map rcChar line))
     when (pvBar view) $ csi "2m" >> setFg 37 >> putChar scrollbarChar >> resetSGR
@@ -1033,8 +1034,8 @@ renderMain st rawRows rawCols lastToken = do
         inOnNow <- maybe False (const True) <$> readIORef (cfgListenerThread (asConfig st))
         offlineNow <- readIORef (cfgOffline (asConfig st))
         dlgScroll <- readIORef (asDialogScroll st)
-        ov <- maybe (pure Nothing) (overlayOf st) dlg
-        let paint = fmap (\o -> paintOverlay lay o dlgScroll) ov
+        ov <- maybe (pure Nothing) (overlayOf st) dlg >>= traverse (fieldOverlay st)
+        paint <- traverse (\o -> markDialog st (paintOverlay lay o dlgScroll)) ov
         drawn <- readIORef (asDrawn st)
         dhtOnNow <- readIORef (cfgDHTEnabled (asConfig st))
         lanOnNow <- readIORef (cfgMDNSEnabled (asConfig st))
@@ -1053,7 +1054,10 @@ renderMain st rawRows rawCols lastToken = do
             selectedEntry = if sel' >= 0 && sel' < nSessions then Just (entries !! sel') else Nothing
             selSi = snd <$> selectedEntry
             identityToken = maybe "nokey" (\ik -> show (ikX25519Public ik, ownName)) mIk
-        view <- paneNow st lay ((,) <$> (fst <$> selectedEntry) <*> selSi)
+        plain <- paneNow st lay ((,) <$> (fst <$> selectedEntry) <*> selSi)
+        marked <- markChatRows st chatH' (pvRows plain)
+        let view = plain { pvRows = marked }
+        picked <- euPick <$> readIORef (asEdit st)
         let scroll' = pvScroll view
         when (cScroll' /= cScroll) $
             writeIORef (asContactScroll st) cScroll'
@@ -1071,7 +1075,7 @@ renderMain st rawRows rawCols lastToken = do
                       sessionTokens, showIdentity, quiet)
             rightToken =
                 show (rows, cols, sel', scroll', inputScroll, inputCursor, focus, richEnabled, buf,
-                      pvGen view, pvTotal view, mSelStart, why, notice)
+                      pvGen view, pvTotal view, mSelStart, why, notice, show picked)
             chromeToken =
                 show (rows, cols, mOpen, menuIdx, fmap paintBox paint, status,
                       privacyTag stopNow dhtOnNow lanOnNow inOnNow offlineNow, separator)

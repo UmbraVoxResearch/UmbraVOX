@@ -12,8 +12,6 @@ module UmbraVox.TUI.Contacts.ShareViews
     , clipboardSequence
     ) where
 
-import Data.Bits (shiftL, shiftR, (.&.), (.|.))
-import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as C8
 import Data.Char (isControl)
 import Data.IORef (writeIORef)
@@ -25,6 +23,7 @@ import UmbraVox.Protocol.QR.Image (pngImage, terminalLines, terminalSize)
 import UmbraVox.App.Options (Options(..), currentOptions)
 import UmbraVox.TUI.Contacts.View (leaveModal)
 import UmbraVox.TUI.Layout (sizeValid)
+import UmbraVox.TUI.Terminal (clipboardSequence)
 import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
 import UmbraVox.TUI.Types
 
@@ -126,20 +125,6 @@ saveCard st card replace = case encodeQR LevelM link of
         [ ('y', saveCard st card True), ('n', leaveModal st) ]
     result (SaveFailed why) = report "share-save-failed" ["Not saved:", why] []
     report view body = showFull st view (\_ cols -> concatMap (wrapped cols) (body ++ ["Esc close"]))
-
--- | The OSC 52 sequence that puts @text@ on the terminal's clipboard.
-clipboardSequence :: String -> String
-clipboardSequence text = "\ESC]52;c;" ++ base64 (C8.pack text) ++ "\a"
-
-base64 :: BS.ByteString -> String
-base64 = go . BS.unpack
-  where
-    go (a : b : c : rest) = quad 4 [a, b, c] ++ go rest
-    go [] = ""
-    go left = quad (length left + 1) (take 3 (left ++ [0, 0])) ++ replicate (3 - length left) '='
-    quad n group = let v = foldl (\acc x -> (acc `shiftL` 8) .|. fromIntegral x) (0 :: Int) group
-                   in take n [ alphabet !! ((v `shiftR` s) .&. 63) | s <- [18, 12, 6, 0] ]
-    alphabet = ['A' .. 'Z'] ++ ['a' .. 'z'] ++ ['0' .. '9'] ++ "+/"
 
 -- | The terminal never answers, so nothing says it was copied.
 copyRequested :: String

@@ -216,6 +216,7 @@ moveSelection st f = touched st >> modifyIORef' (asSelected st) f
 dropDrafts :: AppState -> IO ()
 dropDrafts st = do
     load st Nothing
+    writeIORef (asEdit st) emptyEdit    -- the copy, and what was selected
     writeIORef (asSelected st) 0
     writeIORef (asArrivals st) []
     writeIORef (asComposer st) emptyComposer
