@@ -108,10 +108,12 @@ Last updated: 2026-12-25 15:54.
 
 ## 3. Next, in order
 
-0. **In progress since 2026-12-25: the interface round (D25-01 to D25-13, L22-28)**, after the owner's own test on the
+0. **In progress since 2026-12-25: the interface round (D25-01 to D25-21, L22-28)**, after the owner's own test on the
    old build 544894a6. One coding lane (`fix`), in this order: drawing, drag, scrolling, dialog titles (running);
    selection, copy and paste, links, emoji picker, highlighting, Remove Contact, wording; then the covered screen with
-   erase and emergency delete; then cards for one person. Design review of the last two first (threat rows from A112).
+   erase and emergency delete; then cards for one person. The last two were reviewed (local:
+   `build/worktrees/lead/build/test-tmp/agents/review-design.md`, `review-security.md`; threat rows from A112). Two
+   architecture reviews are running (D25-21).
    Doubled notes were only in the old build (fixed in 0a75c19f). Afterwards a new candidate and all its checks;
    36d8bcdc stays the last fully checked commit until then.
 1. Nothing is left to build or test for the candidate. Any change of the program makes a new one: then every check in the

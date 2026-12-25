@@ -142,6 +142,14 @@ The owner tried the app (an old build, 544894a6) and answered prompted questions
 | D25-11 | "Delivered" is always on. There is no "Seen" mark and no notice to contacts that the screen is locked. |
 | D25-12 | After a full lock: "Reconnect" on each contact and one "Reconnect all". Nothing connects by itself. |
 | D25-13 | The owner decides every usability question, prompted with a table (description, pros, cons). Other technical questions stay as in D22-37. |
+| D25-14 | Emergency delete (D25-08) removes all UmbraVOX data: identity, contacts, saved messages, settings, saved card files, log. After C, C, D a warning asks y/N, also when no passphrase is asked. |
+| D25-15 | At most 8 active cards, the general one included. A used, cancelled or expired card does not count. |
+| D25-16 | A request that was waiting on a one-use card when somebody else was accepted with it is refused without a message; the card list shows that the card was tried again. |
+| D25-17 | The cover shows the hint for C C only after a key was pressed. Enter opens the passphrase field; other typing is ignored apart from C; Q does nothing. The menu entry is "Lock screen". |
+| D25-18 | Without a saved identity (no passphrase) the lock screen and its screensaver show too; the only way on is "Erase and quit", which is said before covering. |
+| D25-19 | Times for erasing by itself: Off (default), 5, 10, 15, 30, 60 minutes or an own number. |
+| D25-20 | The expiry of a personal card is fixed when it is made. |
+| D25-21 | Architecture: new code follows the new rule from now on, old code moves right after the MVP. Which architecture: open, two expert reviews first, then the owner decides. |
 
 ## Owner amendment — simplified production MVP and every-build distributables (APPROVED 2026-12-18)
 
