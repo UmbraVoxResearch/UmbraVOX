@@ -45,7 +45,6 @@ import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Data.Bits ((.&.))
 import System.Posix.Files (fileMode, getFileStatus, setFileMode)
 import System.Timeout (timeout)
-import UmbraVox.TUI.Composer (waitingForApp)
 import UmbraVox.TUI.Types
 import UmbraVox.TUI.Input (handleSettingsDlg)
 
@@ -532,7 +531,7 @@ testCardSlot = do
                                         ++ "(Alice's stays)") (True, 1)
                                 ("Blocked" `isInfixOf` answer, stillOne)
                             , assertEq "accepting: the holder's row becomes accepted through the circuit" True
-                                (isJust' aliceAccepted && waitingForApp `isInfixOf` accepted && warned)
+                                (isJust' aliceAccepted && " to confirm" `isInfixOf` accepted && warned)
                             , assertEq "the card's slot is parked again after the joins" True reparked ]
                         pure (aliceSessions && and checks)
         _ -> do

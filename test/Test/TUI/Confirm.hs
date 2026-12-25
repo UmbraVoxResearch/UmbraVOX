@@ -9,6 +9,7 @@ import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import qualified Data.ByteString as BS
 import Data.IORef (modifyIORef', readIORef, writeIORef)
 import Data.List (isInfixOf)
+import Data.Maybe (listToMaybe)
 import qualified Data.Map.Strict as Map
 import System.Directory (createDirectoryIfMissing, removeFile)
 import System.FilePath ((</>))
@@ -18,7 +19,7 @@ import Test.TUI.Contacts (Peer(..), addContactRow, addRequest, contactsOf, mkIde
 import Test.TUI.Screens (shot)
 import Test.TUI.Sim.Util (addTestSession)
 import Test.Util (assertEq, getProjectTmpDir, withLoopback)
-import UmbraVox.App.Startup (acceptPersistentContact)
+import UmbraVox.App.Startup (acceptPersistentContact, markPersistentContactVerified)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Identity.Pin (Fingerprint(..), identityFingerprint, shortFingerprint)
 import UmbraVox.Identity.Store
@@ -30,6 +31,7 @@ import UmbraVox.TUI.Actions.Session (addSessionFor, sendCurrentMessage)
 import UmbraVox.TUI.Composer (composerBlock)
 import UmbraVox.TUI.Draft (syncComposer)
 import UmbraVox.TUI.Handshake (handshakeInitiator, handshakeResponderOpen)
+import UmbraVox.TUI.Render (statusBarTags, statusBarText)
 import UmbraVox.TUI.Requests (acceptRequest)
 import UmbraVox.TUI.Types
 
@@ -37,7 +39,8 @@ runTests :: IO Bool
 runTests = withLoopback $ do
     putStrLn "[two-sided-accept] nothing is sent before their app confirms"
     and <$> sequence
-        [testAcceptWaits, testRepairedByNewSession, testFailedSaveSaid, testStatusSettles, testRequestNotice]
+        [testAcceptWaits, testRepairedByNewSession, testFailedSaveSaid, testStatusSettles, testRequestNotice
+        , testAcceptStatusNames, testHeldStatusClears]
 
 waiting :: Maybe String
 waiting = Just "Waiting for their app to confirm"
@@ -52,6 +55,7 @@ testAcceptWaits = do
     pending <- Map.lookup sid <$> readIORef (cfgRequests cfg)
     mapM_ (\pr -> writeIORef (siStatus (prSession pr)) Online) pending
     answer <- acceptRequest cfg sid
+    short <- maybe "" (shortFingerprint . scFingerprint) . listToMaybe <$> contactsOf me
     _ <- syncComposer st
     held <- composerBlock st
     writeIORef (asInputBuf st) "too early"
@@ -60,7 +64,7 @@ testAcceptWaits = do
     said <- readIORef (asStatusMsg st)
     history <- maybe (pure []) (readIORef . siHistory) . Map.lookup sid =<< readIORef (cfgSessions cfg)
     a <- assertEq "after Accept: said, composer held, draft kept, nothing sent"
-        (Right "Waiting for their app to confirm", waiting, "too early", True, 0)
+        (Right ("Waiting for " ++ short ++ " to confirm"), waiting, "too early", True, 0)
         (answer, held, buf, "Waiting for their app" `isInfixOf` said, length (filter ((== ByOwn) . heAuthor) history))
     stored <- contactsOf me
     b <- assertEq "what a restart reads: accepted and not confirmed"
@@ -69,6 +73,72 @@ testAcceptWaits = do
     mapM_ (\c -> identityStoreSetContactCapability store (scFingerprint c) (BS.replicate 32 5)) stored
     c <- assertEq "once confirmed the composer opens by itself" Nothing =<< composerBlock st
     pure (and [a, b, c])
+
+-- | Installed app (nat): another chat was selected when the request was
+-- accepted; their app confirmed and the status stayed "Waiting ...".
+testAcceptStatusNames :: IO Bool
+testAcceptStatusNames = do
+    me <- mkPeer "confirm-names"
+    them <- mkIdentity
+    stranger <- mkIdentity
+    let st = pSt me
+        cfg = asConfig st
+        short = shortFingerprint (snd them)
+    _ <- addTestSession cfg "other"
+    addContactRow me (row stranger Nothing ContactAccepted)
+    _ <- shot st (24, 80)
+    sid <- addRequest me (fst them) "192.0.2.1"
+    answer <- acceptRequest cfg sid >>= either (ioError . userError) pure
+    writeIORef (asStatusMsg st) answer
+    waits <- statusAfterDraw st
+    store <- storeOf me
+    identityStoreSetContactCapability store (snd them) (BS.replicate 32 5)
+        >>= either (ioError . userError . show) pure
+    done <- statusAfterDraw st
+    writeIORef (asStatusMsg st) "Saved"
+    else' <- statusAfterDraw st
+    a <- assertEq "names whom it waits for, then says confirmed and UNVERIFIED; else alone"
+        ("Waiting for " ++ short ++ " to confirm", short ++ " confirmed: UNVERIFIED", "Saved")
+        (waits, done, else')
+    markPersistentContactVerified cfg (snd them) True >>= either (ioError . userError . show) pure
+    writeIORef (asStatusMsg st) answer
+    verified <- statusAfterDraw st
+    b <- assertEq "already verified" (short ++ " confirmed: now contacts") verified
+    c <- assertEq "whole at 80 columns beside the privacy tag" []
+        [ m | m <- [waits, done, verified], not (wholeAt80 m) ]
+    pure (and [a, b, c])
+
+-- | What the composer said about the selected chat goes once it no longer
+-- waits.
+testHeldStatusClears :: IO Bool
+testHeldStatusClears = do
+    me <- mkPeer "confirm-held"
+    them <- mkIdentity
+    let st = pSt me
+        cfg = asConfig st
+    sid <- addRequest me (fst them) "192.0.2.1"
+    pending <- Map.lookup sid <$> readIORef (cfgRequests cfg)
+    mapM_ (\pr -> writeIORef (siStatus (prSession pr)) Online) pending
+    _ <- acceptRequest cfg sid
+    sendCurrentMessage st
+    writeIORef (asInputBuf st) "early"
+    sendCurrentMessage st
+    held <- statusAfterDraw st
+    store <- storeOf me
+    identityStoreSetContactCapability store (snd them) (BS.replicate 32 5)
+        >>= either (ioError . userError . show) pure
+    gone <- statusAfterDraw st
+    assertEq "kept while the selected chat waits, cleared after"
+        ("Waiting for their app to confirm", "") (held, gone)
+
+statusAfterDraw :: AppState -> IO String
+statusAfterDraw st = shot st (24, 80) >> readIORef (asStatusMsg st)
+
+wholeAt80 :: String -> Bool
+wholeAt80 msg = (' ' : msg) `isInfixOf` line && privacy `isInfixOf` line
+  where
+    privacy = "REQUESTS: CARD \x00B7 DHT OFF \x00B7 LAN OFF \x00B7 IN OFF"
+    line = statusBarText 80 (' ' : msg) (statusBarTags True False True privacy 1 0)
 
 identityOf :: Peer -> IO (IdentityKey, Fingerprint)
 identityOf p = do

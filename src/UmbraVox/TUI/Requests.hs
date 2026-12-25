@@ -27,13 +27,14 @@ import qualified Data.ByteString as BS
 import Data.IORef (atomicModifyIORef', readIORef)
 import qualified Data.Map.Strict as Map
 
-import UmbraVox.TUI.Composer (waitingForApp)
+import UmbraVox.TUI.Composer (waitingFor)
 import UmbraVox.Network.LookupCache (forgetOwner)
 import UmbraVox.App.Defaults (requestLifetimeSeconds)
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.App.Shutdown (closeRequestSession, closeRequestsWhere, networkEpoch, registerSession)
 import UmbraVox.Chat.Session (ChatSession)
 import UmbraVox.Identity.Pin (Fingerprint(..), identityFingerprint)
+import qualified UmbraVox.Identity.Pin as Pin
 import UmbraVox.App.Startup (acceptPersistentContact, syncContactsFromStore)
 import UmbraVox.Identity.Store
     (BlockedKey(..), ContactState(..), StoredContact(..), identityStoreBlock)
@@ -90,14 +91,14 @@ acceptRequest cfg sid = do
                     let Fingerprint fpb = fp
                     atomicModifyIORef' (cfgSessionPeers cfg) (\m -> (Map.insert sid fpb m, ()))
                     moved <- registerSession cfg g sid (prSession r)
-                    if moved then accepted r else do
+                    if moved then accepted fp r else do
                         -- The pin made above goes too, also after the lock's wipe.
                         taken <- Map.member sid <$> readIORef (cfgSessions cfg)
                         unless taken $ atomicModifyIORef' (cfgSessionPeers cfg) (\m -> (Map.delete sid m, ()))
                         closeRequestSession r
                         pure (Left "locked or identity reset meanwhile: the request was closed")
   where
-    accepted r = do
+    accepted fp r = do
         -- In this order: the requester takes our relays only
         -- once it has read that we accepted it.
         sendAcceptNotice cfg sid
@@ -106,9 +107,8 @@ acceptRequest cfg sid = do
         let tracker = siDelivery (prSession r)
         release tracker >>= (`when` startAcks cfg sid tracker)
         logEvent cfg "request.accepted" [("session_id", show sid)]
-        -- Nothing is sent until their app confirms (L22-21); short enough
-        -- to be whole at 80 columns beside the privacy tag.
-        pure (Right waitingForApp)
+        -- Nothing is sent until their app confirms (L22-21).
+        pure (Right (waitingFor (Pin.shortFingerprint fp)))
 
 -- | The contact an accepted request becomes: no name, no endpoint, no
 -- capability or relay, accepted, not verified.

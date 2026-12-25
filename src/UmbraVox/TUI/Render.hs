@@ -17,7 +17,7 @@ import Data.Bits (shiftR, (.&.))
 import qualified Data.ByteString as BS
 import Data.IORef (readIORef, writeIORef)
 import Data.List (find, intercalate, isPrefixOf, stripPrefix)
-import Data.Maybe (fromMaybe, isJust)
+import Data.Maybe (fromMaybe, isJust, listToMaybe)
 import UmbraVox.Identity.Pin (Fingerprint(..))
 import qualified UmbraVox.Identity.Pin as Pin
 import UmbraVox.Identity.Store (ContactState(..), StoredContact(..), identityStoreContacts)
@@ -26,7 +26,8 @@ import UmbraVox.Network.TransportClass (anyInfo)
 import qualified Data.Map.Strict as Map
 import System.IO (hFlush, stdout)
 import UmbraVox.TUI.ChatWrap
-import UmbraVox.TUI.Composer (composerBlock)
+import UmbraVox.TUI.Composer
+    (composerBlock, rowWaits, unconfirmedContacts, waitingForApp, waitingForWhom)
 import UmbraVox.TUI.Types
 import UmbraVox.TUI.Draft (syncComposer)
 import UmbraVox.App.SessionTrust (isMarkedUnverified, markUnverified)
@@ -939,22 +940,53 @@ render st = do
     locked <- readIORef (cfgLocked (asConfig st))
     if locked then renderLockedScreen st else settleRequestStatus st >> renderUnlocked st
 
--- | "Request sent #N ...: pending until accepted" is replaced once the
--- contact of session N has accepted (L22-21: their notice is what makes
--- the row accepted).
+-- | Replace a status that no longer holds (L22-21: their notice is what
+-- confirms).  Any other status is left alone.
 settleRequestStatus :: AppState -> IO ()
 settleRequestStatus st = do
     status <- readIORef (asStatusMsg st)
-    case stripPrefix "Request sent #" status of
-        Just rest | [(sid, _)] <- reads rest -> do
-            let cfg = asConfig st
-            peer <- Map.lookup sid <$> readIORef (cfgSessionPeers cfg)
-            rows <- readIORef (cfgIdentityStore cfg) >>= maybe (pure []) identityStoreContacts
-            let accepted = [ scFingerprint c | c <- rows, scState c == ContactAccepted
-                           , Just (scFingerprint c) == fmap Fingerprint peer ]
-            forM_ (take 1 accepted) $ \fp ->
-                writeIORef (asStatusMsg st) (Pin.shortFingerprint fp ++ " accepted your request")
-        _ -> pure ()
+    settled <- settledStatus st status
+    forM_ settled (writeIORef (asStatusMsg st))
+
+settledStatus :: AppState -> String -> IO (Maybe String)
+settledStatus st status
+    | status == waitingForApp = settledHeld st
+    | Just short <- waitingForWhom status = settledAccept (asConfig st) short
+    | Just rest <- stripPrefix "Request sent #" status
+    , [(sid, _)] <- reads rest = settledSent (asConfig st) sid
+    | otherwise = pure Nothing
+
+-- | What the composer said goes once the selected chat no longer waits.
+settledHeld :: AppState -> IO (Maybe String)
+settledHeld st = do
+    row <- syncComposer st
+    waits <- maybe (pure False) (rowWaits (asConfig st)) row
+    pure (if waits then Nothing else Just "")
+
+-- | The status after Accept, once that contact's app has confirmed.
+settledAccept :: AppConfig -> String -> IO (Maybe String)
+settledAccept cfg short = do
+    rows <- storedRows cfg
+    waiting <- unconfirmedContacts cfg
+    let theirs = [ c | c <- rows, scState c == ContactAccepted
+                 , Pin.shortFingerprint (scFingerprint c) == short ]
+        word = if all scVerified theirs then "now contacts" else "UNVERIFIED"
+    pure $ if null theirs || any ((`elem` waiting) . scFingerprint) theirs
+        then Nothing
+        else Just (short ++ " confirmed: " ++ word)
+
+-- | "Request sent #N ...: pending until accepted" is replaced once the
+-- contact of session N has accepted.
+settledSent :: AppConfig -> SessionId -> IO (Maybe String)
+settledSent cfg sid = do
+    peer <- Map.lookup sid <$> readIORef (cfgSessionPeers cfg)
+    rows <- storedRows cfg
+    let accepted = [ scFingerprint c | c <- rows, scState c == ContactAccepted
+                   , Just (scFingerprint c) == fmap Fingerprint peer ]
+    pure (fmap (\fp -> Pin.shortFingerprint fp ++ " accepted your request") (listToMaybe accepted))
+
+storedRows :: AppConfig -> IO [StoredContact]
+storedRows cfg = readIORef (cfgIdentityStore cfg) >>= maybe (pure []) identityStoreContacts
 
 renderUnlocked :: AppState -> IO ()
 renderUnlocked st = do

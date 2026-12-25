@@ -109,16 +109,39 @@ func (r *tnRun) acceptRequest(x, y string, fps map[string]string) bool {
 	if !r.step(y+" accepts "+x+"'s request", tt.Press("Contact Request", "Accept")) {
 		return false
 	}
-	if !r.step(y+" reports waiting for "+x+"'s app", tt.WaitText(tnWaiting, 30*time.Second)) {
+	// Their app may confirm before the screen is read: the status then says
+	// so already, which also shows the acceptance.
+	short := shortOf(fps[x])
+	if !r.step(y+" reports waiting for "+x+"'s app", tt.WaitFor("the acceptance status", 30*time.Second,
+		acceptedStatus(short))) {
 		return false
 	}
 	return r.step(x+" is told its request was accepted",
 		tf.WaitText("Your request was accepted: you are now contacts", 90*time.Second)) &&
 		r.step(y+" is told that "+x+"'s app confirmed: UNVERIFIED, compare the fingerprints",
-			tt.WaitFor("the confirmation note, in full", 90*time.Second, confirmedNote))
+			tt.WaitFor("the confirmation note or status", 90*time.Second, toldConfirmed(short)))
 }
 
+// tnWaiting is what the message box of the accepted chat says.
 const tnWaiting = "Waiting for their app to confirm"
+
+// tnSaysWaiting is the status line after Accept; short names the requester.
+func tnSaysWaiting(short string) string { return "Waiting for " + short + " to confirm" }
+
+// toldConfirmed: the accepting side shows the confirmation note (in the
+// requester's chat) or, with another chat selected, the status naming them.
+func toldConfirmed(short string) func(string) bool {
+	return func(screen string) bool {
+		return confirmedNote(screen) || strings.Contains(screen, short+" confirmed: UNVERIFIED")
+	}
+}
+
+// acceptedStatus: waiting for the requester, or their app already confirmed.
+func acceptedStatus(short string) func(string) bool {
+	return func(screen string) bool {
+		return strings.Contains(screen, tnSaysWaiting(short)) || toldConfirmed(short)(screen)
+	}
+}
 
 // confirmedNote: the note of the accepting side is on screen in full, over
 // however many lines of the chat it wraps.
@@ -139,17 +162,18 @@ func confirmedNote(screen string) bool {
 // Send again, both can write.
 func (r *tnRun) pairThroughCut(x, y string, fps map[string]string) bool {
 	card, ok := r.shareCard(y)
-	return ok && r.sendRequest(x, y, card, fps) && r.acceptIntoCut(x, y) &&
+	return ok && r.sendRequest(x, y, card, fps) && r.acceptIntoCut(x, y, fps) &&
 		r.repairBySendAgain(x, y, fps) && r.verifyBoth(x, y, fps)
 }
 
-func (r *tnRun) acceptIntoCut(x, y string) bool {
+func (r *tnRun) acceptIntoCut(x, y string, fps map[string]string) bool {
 	tt := r.terms[y]
 	return r.uatCutLink(x, y) &&
 		r.step(y+" opens Contact Requests", tt.ContactsMenu("Contact Requests")) &&
 		r.step(y+" views the request", tt.Press("Contact Requests", "View 1")) &&
 		r.step(y+" accepts "+x+"'s request", tt.Press("Contact Request", "Accept")) &&
-		r.step(y+" reports waiting for "+x+"'s app", tt.WaitText(tnWaiting, 30*time.Second)) &&
+		r.step(y+" reports waiting for "+x+"'s app",
+			tt.WaitText(tnSaysWaiting(shortOf(fps[x])), 30*time.Second)) &&
 		r.step(y+" types and presses Enter: nothing is taken or sent", tnHeld(tt, "too early"))
 }
 

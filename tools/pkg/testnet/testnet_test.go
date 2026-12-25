@@ -748,7 +748,7 @@ func checkNetworkTexts(t *testing.T) {
 	if !strings.Contains(network, `"Request sent #" ++ show sid ++ " with a contact card to "`) {
 		t.Error("RuntimeNetwork.hs lacks the request-sent status")
 	}
-	lacks(t, "src/UmbraVox/TUI/Requests.hs", `pure (Right waitingForApp)`)
+	lacks(t, "src/UmbraVox/TUI/Requests.hs", `pure (Right (waitingFor (Pin.shortFingerprint fp)))`)
 	session := source(t, "src/UmbraVox/TUI/Actions/Session.hs")
 	if !strings.Contains(session, `"  [Your request was accepted: you are now contacts \`) {
 		t.Error("Session.hs: the acceptance line changed")

@@ -3,12 +3,14 @@
 -- session or the local notes.  Otherwise it takes and sends nothing, keeps
 -- the typed draft and says why.
 module UmbraVox.TUI.Composer
-    ( waitingForApp, unconfirmedContacts, composerBlock, rowBlock, whenComposer
+    ( waitingForApp, waitingFor, waitingForWhom, unconfirmedContacts, rowWaits
+    , composerBlock, rowBlock, whenComposer
     ) where
 
 import Control.Applicative ((<|>))
 import qualified Data.ByteString as BS
 import Data.IORef (readIORef, writeIORef)
+import Data.List (stripPrefix)
 import qualified Data.Map.Strict as Map
 
 import UmbraVox.Identity.Pin (Fingerprint(..))
@@ -45,9 +47,16 @@ sessionBlock cfg sid si = do
     status <- readIORef (siStatus si)
     offline <- readIORef (cfgOffline cfg)
     pending <- peerPending cfg sid
-    unconfirmed' <- peerUnconfirmed cfg sid
-    let waits = if status /= Local && unconfirmed' then Just waitingForApp else Nothing
+    waiting <- rowWaits cfg (sid, si)
+    let waits = if waiting then Just waitingForApp else Nothing
     pure (statusBlock status offline pending <|> waits)
+
+-- | Whether the row's chat waits for their app to confirm.
+rowWaits :: AppConfig -> (SessionId, SessionInfo) -> IO Bool
+rowWaits cfg (sid, si) = do
+    status <- readIORef (siStatus si)
+    unconfirmed' <- peerUnconfirmed cfg sid
+    pure (status /= Local && unconfirmed')
 
 -- | The notes are local, so they take text in every state but locked.
 statusBlock :: ContactStatus -> Bool -> Bool -> Maybe String
@@ -61,6 +70,19 @@ statusBlock status offline pending
 -- | Acceptance is two-sided (L22-21): what is said until their notice came.
 waitingForApp :: String
 waitingForApp = "Waiting for their app to confirm"
+
+-- | The status after Accept, naming the contact by its short fingerprint
+-- (the chat it is about may not be the selected one).  Whole at 80 columns
+-- beside the privacy tag.
+waitingFor :: String -> String
+waitingFor short = "Waiting for " ++ short ++ " to confirm"
+
+-- | The short fingerprint a 'waitingFor' status names.
+waitingForWhom :: String -> Maybe String
+waitingForWhom status = do
+    rest <- stripPrefix "Waiting for " status
+    let short = takeWhile (/= ' ') rest
+    if status == waitingFor short then Just short else Nothing
 
 -- | The contacts we accepted whose own acceptance notice has not arrived
 -- (no capability of theirs yet).  A session or a delivery ACK is not one.

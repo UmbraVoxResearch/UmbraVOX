@@ -1,3 +1,8 @@
+Status line says who is awaited (2026-12-25; UNRELEASED)
+- Fixed: after you accepted a request and selected another chat, the status line
+  stayed at "Waiting for their app to confirm" when the other app had confirmed.
+  It now names whom it waits for and says when that person's app has confirmed.
+
 Accepting waits for the other app; first question; ASCII (2026-12-24; UNRELEASED)
 - Fixed: after you accepted a request, your app let you write even if the other
   app never learned of it. It now says "Waiting for their app to confirm", keeps

@@ -98,8 +98,9 @@ Last updated: 2026-12-25 02:55 (first usability session found gaps; 7f4af713 is 
 - **Results on 7f4af713** (package `57cfd5fc...e1a6`, the same digest from three checkouts): `uat` 338, `journeys` 128,
   `nearby` 159, `manifest` 92, `dht` 155, `uat-relay` 130, `manual` 98, `lan` 49 and the Debian check passed. `nat` 173 of
   174: a product fault (the status stays "Waiting for their app to confirm" when another chat is selected). `uat-crash`
-  and `uat-power` stopped at an outdated text of the test. With the fix (not yet on `main`) `nat` 190, `uat-power` 99
-  and `uat-crash` 89 passed.
+  and `uat-power` stopped at an outdated text of the test. The fix is on `main` (2026-12-25): the status line
+  names whom it waits for ("Waiting for <id> to confirm") and is replaced when that person's app confirms, whichever
+  chat is selected. With it 9 affected suites, the strict build, `nat` 190, `uat-power` 99 and `uat-crash` 89 passed.
 - **Agent usability run, session 1 (mouse first), started 2026-12-25 02:30.** Findings so far: conversations are listed by
   network address and messages come from "Peer" although the contact's name is stored; the side panel's Rename lasts for
   one run; the first main screen says "Listener already running on 7853"; an incoming request shows no name

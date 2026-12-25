@@ -59,7 +59,6 @@ import UmbraVox.TUI.Requests (acceptRequest, blockRequest, closeAllRequests, ign
 import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..))
 import UmbraVox.App.SessionTrust (markUnverified)
 import UmbraVox.Chat.Contacts (lookupContact)
-import UmbraVox.TUI.Composer (waitingForApp)
 import qualified UmbraVox.Network.Transport as TCP
 import UmbraVox.TUI.Handshake (genIdentity)
 import UmbraVox.TUI.Input (handleDialog, handleNewConnDlg)
@@ -860,7 +859,7 @@ testCardRequestAccepted = do
         warned <- waitForHistoryLine alice "UNVERIFIED until you compare fingerprints" 5000
         d <- assertEq "accepting: a session in the list, an UNVERIFIED contact (stored and in memory), nothing pending"
             (True, True, 1, 0, Just False, True)
-            (waitingForApp `isInfixOf` answer, warned, afterSessions, pending, scVerified <$> bobContact, inMemory)
+            (" to confirm" `isInfixOf` answer, warned, afterSessions, pending, scVerified <$> bobContact, inMemory)
         -- MVP-S04/S05 (UAT-05, UAT-08): Bob's acceptance notice makes Alice's
         -- pending row accepted, and the two sides exchange the capabilities
         -- each issues the other.

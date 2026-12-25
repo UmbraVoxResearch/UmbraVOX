@@ -146,7 +146,8 @@ func (r *tnRun) powerAccepter(fps map[string]string, mark string) bool {
 		!r.step("a1's request shows a2's full fingerprint",
 			showsFingerprint(t, "Contact Request", "Fingerprint:", fps["a2"])) ||
 		!r.step("a1 accepts while the frames are cut", t.Press("Contact Request", "Accept")) ||
-		!r.step("a1 reports a2 accepted", t.WaitText("UNVERIFIED: ", 30*time.Second)) {
+		!r.step("a1 reports waiting for a2's app",
+			t.WaitText(tnSaysWaiting(shortOf(fps["a2"])), 30*time.Second)) {
 		return false
 	}
 	took, ok := r.powerCut("a1", mark)
