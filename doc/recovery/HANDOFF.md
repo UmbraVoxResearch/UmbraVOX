@@ -108,7 +108,7 @@ Last updated: 2026-12-25 22:22.
 
 ## 3. Next, in order
 
-0. **In progress since 2026-12-25: the interface round (D25-01 to D25-34, L22-28)**, after the owner's own test on the
+0. **In progress since 2026-12-25: the interface round (D25-01 to D25-36, L22-28)**, after the owner's own test on the
    old build 544894a6. One coding lane (`fix`), in this order: drawing, drag, scrolling, dialog titles (**done, on
    `main`**); selection by letter, word and line, copy, cut and paste, links (**done, on `main`**: `./uv test`, strict
    profile, build and the fast checks pass; lab scenarios and a real terminal follow at the end of the round); emoji
