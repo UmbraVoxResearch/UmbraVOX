@@ -66,7 +66,9 @@ Last updated: 2026-12-25 04:45.
 - **Names fix committed:** contacts are shown by name in the list, titles, messages and status texts; Rename is stored;
   equal names and names like a fingerprint also show the short fingerprint. Affected suites and the strict gate passed;
   the installed-program scenarios run with the next candidate.
-- **Documentation revision 2026-12-25:** public documents rewritten, old documents moved to `attic/`.
+- **Documentation revision 2026-12-25:** public documents rewritten, old documents moved to `attic/`. Leftovers of the
+  removed blockchain design (legal notice, MC/DC targets, package description) were cleaned afterwards; the empty module
+  `Network/Transport/Blockchain.hs` and stale source comments go with the fixes of session 1.
 
 ## 3. Next, in order
 

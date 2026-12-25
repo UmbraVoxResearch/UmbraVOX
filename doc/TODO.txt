@@ -11,6 +11,7 @@ First release
 -------------
 [ ] A request made with a contact card carries the sender's display name (decision L22-22).
 [~] Fix the findings of usability session 1 (mouse): decisions L22-23 to L22-25 and smaller faults.
+[ ] Remove the empty module Network/Transport/Blockchain.hs and source comments about chains and doc/spec/.
 [ ] Usability session 2 (keyboard only), and the failed tasks again with a new participant.
 [ ] Final candidate: every gate, every installed-program scenario, the Debian run, the second
     identical build and the release check, all on one commit.

@@ -1,3 +1,9 @@
+Legal notice matches the program (2026-12-25; UNRELEASED)
+- The legal notice no longer describes a token, validators or a chain, which the
+  program does not have. Its sections on interception and data retention now
+  say what is stored: messages are not, and a relay sees addresses and
+  connections. The same leftovers are gone from the other documents.
+
 Contacts are shown by name (2026-12-25; UNRELEASED)
 - The conversation list, the line above the message box, messages and status
   texts show the name of a contact instead of a network address or "Peer". A

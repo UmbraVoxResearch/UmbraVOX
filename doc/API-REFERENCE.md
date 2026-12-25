@@ -271,4 +271,4 @@ Booleans, arrays, and objects are rejected with `-32600`.
 
 ## Source
 
-Defined in `src/UmbraVox/Chat/API.hs`. See also `doc/spec/chat.md`.
+Defined in `src/UmbraVox/Chat/API.hs`.

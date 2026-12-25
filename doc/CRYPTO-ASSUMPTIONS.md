@@ -184,8 +184,7 @@ determined. A second valid proof with a different Gamma would imply knowledge
 of two discrete logs for the same base — violating the DL assumption.
 
 **What would break if false:** A VRF prover could produce different outputs
-for the same input, breaking verifiable randomness (e.g., leader election
-would be manipulable).
+for the same input, breaking verifiable randomness.
 
 **Reference:** RFC 9381 (ECVRF), Goldberg-Naor-Papadopoulos-Reyzin 2017
 "Verifiable Random Functions from Standard Assumptions"

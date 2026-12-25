@@ -87,12 +87,9 @@ below apply to HPC expression coverage reported by `hpc report --per-module`.
 | UmbraVox.Network.DHT.RPC           | 90%    |
 | UmbraVox.Network.DHT.Lookup        | 90%    |
 | UmbraVox.Network.DHT.Store         | 90%    |
-| UmbraVox.Network.Gossip            | 90%    |
 | UmbraVox.Network.Transport         | 90%    |
 | UmbraVox.Network.Protocol          | 90%    |
-| UmbraVox.Network.Sync              | 90%    |
 | UmbraVox.Network.MDNS              | 90%    |
-| UmbraVox.Network.PeerExchange      | 90%    |
 | UmbraVox.Network.Presence          | 90%    |
 | UmbraVox.Network.Discovery         | 90%    |
 | UmbraVox.Network.RateLimit         | 90%    |

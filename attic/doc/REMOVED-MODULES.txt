@@ -1,0 +1,21 @@
+Taken from doc/TODO-DEFERRED.txt on 2026-12-25.
+
+================================================================================
+REMOVED — BLOCKCHAIN LAYER
+================================================================================
+Note: All blockchain, consensus, ledger, and economics modules were permanently
+removed from the codebase (not deferred). The messaging protocol is the core
+product. These modules will not return.
+
+Removed consensus modules (8):
+  - Consensus.Protocol, ForkChoice, Validation, Mempool
+  - Consensus.Ledger, Nonce, Truncation, LeaderElection
+
+Removed storage blockchain modules (4):
+  - Storage.ChainDB, Checkpoint, Index, StateDB
+
+Removed bridge/network blockchain modules (3):
+  - Chat.Transaction, Network.Gossip, Network.Sync
+
+Removed economics modules (2):
+  - Economics.Onboarding, Economics.Cycle

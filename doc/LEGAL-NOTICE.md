@@ -70,41 +70,32 @@ provisions of 15 CFR 734.3(b)(3)) applies to their specific circumstances.
 
 ### Telecommunications and Lawful Intercept
 
-This system implements end-to-end encryption with no central server
-and protocol-level message destruction (11-day chain truncation). These
-design properties may be incompatible with lawful intercept requirements
-(including but not limited to CALEA in the United States, the Online
-Safety Act 2023 in the United Kingdom, and equivalent regulations in
-other jurisdictions).
+This software provides end-to-end encryption between its users and has no
+central server. Messages are kept in memory only and are not stored by the
+released program. These design properties may be incompatible with lawful
+intercept requirements (including but not limited to CALEA in the United
+States, the Online Safety Act 2023 in the United Kingdom, and equivalent
+regulations in other jurisdictions).
 
-Operators deploying this software as a communications service must
-independently assess their obligations regarding lawful interception,
-data retention, and cooperation with law enforcement in their operating
-jurisdiction. The authors do not operate any communications service
-based on this software.
+Anyone who operates a relay or a discovery node, or who offers this software
+as part of a communications service, must independently assess their
+obligations regarding lawful interception, data retention, and cooperation
+with law enforcement in their operating jurisdiction. The authors do not
+operate any communications service based on this software.
 
 ### Data Retention
 
-The protocol's 11-day chain truncation destroys message records at
-the protocol level. Node operators in jurisdictions with mandatory data
-retention requirements (including legal hold obligations under civil
-litigation rules) must ensure their deployment complies with applicable
-retention laws. Protocol-level truncation does not override legal
-retention obligations that may apply to an operator.
+The released program does not save messages, and it offers no message history
+or export. A relay forwards encrypted traffic, cannot read it, and writes no
+log, but while it runs it handles the network addresses of the people who use
+it and can see which of them are connected to each other. Discovery nodes
+hold encrypted records for a limited time.
 
-### Token Economics
-
-The MTK token described in this project's specifications is distributed
-by the protocol to validators and users as a utility credit for messaging.
-MTK is not offered for sale by the authors or any affiliated entity.
-No representation is made regarding the legal classification of MTK as
-a security, commodity, virtual asset, or other regulated instrument in
-any jurisdiction.
-
-Persons acquiring, holding, transferring, or using MTK tokens must
-independently determine whether securities laws, virtual asset
-regulations, anti-money laundering requirements, or sanctions apply
-to their activities in their jurisdiction.
+Operators and users in jurisdictions with mandatory data retention
+requirements (including legal hold obligations under civil litigation rules)
+must ensure that their use complies with those requirements. The absence of
+stored messages does not override retention obligations that may apply to
+them.
 
 ## No Inducement
 
