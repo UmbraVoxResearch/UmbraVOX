@@ -121,7 +121,27 @@ experts); the owner can reverse any of them.
 | L22-25 | The number called "X3DH safety number" and its QR code are removed from the panel on the left; the panel shows the user's own name and the full fingerprint. A self-only number elsewhere (the keys window) goes too | 2026-12-25, same session (the participant took it for a contact's safety number). Both reviewers for it: the number is made of the user's own keys only and no screen of a contact shows it. The real safety number stays under Verify |
 | L22-26 | Usability task B6 (another identity at Dana's address) is run as the app really behaves: the impostor uses the normal app, so the connection looks unreachable and its request claims the name "Dana" with a warning; the warning "Contact Identity Changed" is shown as a picture of the app's own screen, with the same question. No modified client is built for the lab | 2026-12-25. An unmodified client hangs up on a caller whose knock it does not know (A54), so the lab could never cause the warning; this, not the routing of the lab, is why session 1 did not show it. Decided by the lead alone (method of a test, no change of the program). Limit: the warning is proved by the suite `identity-warning` with a stand-in that answers every caller, not in the installed program |
 | L22-27 | After a connection the user started has failed, a dialog says that the contact cannot be reached and what to do, with "Try again", also when another chat or Private Notes is open. After a lock or a start the empty pane names the contacts that are kept. Both only show what the app knows already; no new network traffic | 2026-12-25. Usability session 2: the advice of L22-24 was hidden behind Private Notes and the task failed; after unlocking "it looks like my contacts are gone". Decided by the lead alone, reported to the owner |
-| L22-28 | PROPOSED, the owner decides the usability points (2026-12-25). From the owner's own test: the text of messages, dialogs and the message box can be selected with mouse and keyboard and copied, cut and pasted (Ctrl+C, Ctrl+X, Ctrl+V, a right-click menu). Copying happens only on such a press, never by selecting; passphrases cannot be copied; what was copied is also kept in memory for Ctrl+V and wiped by Lock and Quit; the terminal's clipboard is never read. A click on a link opens a dialog with the full real address; only `http` and `https` can be opened, only by a press there, without a shell. No link is hidden behind other text without that dialog. Remove Contact is in the Contacts menu and takes a choice from the list or a fingerprint; a part of a fingerprint counts only if exactly one contact matches, and the question shows the full one. |
+| L22-28 | The interface round after the owner's own test follows the owner's answers D25-01 to D25-12 below. The lead's own additions: passphrases cannot be copied; what was copied is kept in memory for Ctrl+V and wiped by Lock, erase and Quit; the terminal's clipboard is never read; only `http` and `https` links open, without a shell | 2026-12-25 |
+
+## Owner answers after the owner's own test (2026-12-25)
+
+The owner tried the app (an old build, 544894a6) and answered prompted questions on its use.
+
+| ID | Decision |
+|---|---|
+| D25-01 | Copy, cut and paste with Ctrl+C, Ctrl+X, Ctrl+V and a right-click menu (Cut, Copy, Paste, Select all). Selecting alone copies nothing. |
+| D25-02 | A click on a link opens a dialog with the full real address, Open in browser and Copy. |
+| D25-03 | Beside the general contact card there are cards for one person, one use or reusable with a name, chosen when made. A list shows current and used cards; a card can be cancelled and deleted there. |
+| D25-04 | Remove Contact takes a choice from the list or a fingerprint, full or in part; when a part matches several contacts, all of them are shown to choose from. |
+| D25-05 | Emoji picker: the letter shortcuts stay; searching by name is offered besides (`/` or a click on the search box). |
+| D25-06 | What is chosen or active is shown by inverse text and a heavy border, or by colour: picked from what the terminal can do, with an override in Preferences (Automatic, Inverse, Colour). |
+| D25-07 | Ctrl+L covers the screen: chats, notes and connections stay, the passphrase uncovers. C twice on the cover erases chats, notes and the keys in memory (the full lock); identity and contacts stay. |
+| D25-08 | C twice and then D deletes the identity and the contacts from the disk too and exits. It asks for the passphrase, unless "emergency delete without passphrase" was switched on in Preferences (off by default). |
+| D25-09 | The cover does not erase by itself unless that is switched on. The app stays connected while covered. |
+| D25-10 | What the cover shows is chosen in Preferences; default is the moving screensaver, else a plain screen, or a plain screen that also says that there are new messages (no names, no number). |
+| D25-11 | "Delivered" is always on. There is no "Seen" mark and no notice to contacts that the screen is locked. |
+| D25-12 | After a full lock: "Reconnect" on each contact and one "Reconnect all". Nothing connects by itself. |
+| D25-13 | The owner decides every usability question, prompted with a table (description, pros, cons). Other technical questions stay as in D22-37. |
 
 ## Owner amendment — simplified production MVP and every-build distributables (APPROVED 2026-12-18)
 
