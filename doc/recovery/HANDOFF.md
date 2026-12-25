@@ -112,8 +112,9 @@ Last updated: 2026-12-25 15:54.
    old build 544894a6. One coding lane (`fix`), in this order: drawing, drag, scrolling, dialog titles (running);
    selection, copy and paste, links, emoji picker, highlighting, Remove Contact, wording; then the covered screen with
    erase and emergency delete; then cards for one person. The last two were reviewed (local:
-   `build/worktrees/lead/build/test-tmp/agents/review-design.md`, `review-security.md`; threat rows from A112). Two
-   architecture reviews are running (D25-21).
+   `build/worktrees/lead/build/test-tmp/agents/review-design.md`, `review-security.md`; threat rows from A112). The
+   architecture is decided (D25-21, D25-22; reviews `review-arch-structure.md`, `review-arch-security.md` in the same
+   place); the language of the core is open (D25-23) and does not hold up the MVP.
    Doubled notes were only in the old build (fixed in 0a75c19f). Afterwards a new candidate and all its checks;
    36d8bcdc stays the last fully checked commit until then.
 1. Nothing is left to build or test for the candidate. Any change of the program makes a new one: then every check in the

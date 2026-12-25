@@ -149,7 +149,9 @@ The owner tried the app (an old build, 544894a6) and answered prompted questions
 | D25-18 | Without a saved identity (no passphrase) the lock screen and its screensaver show too; the only way on is "Erase and quit", which is said before covering. |
 | D25-19 | Times for erasing by itself: Off (default), 5, 10, 15, 30, 60 minutes or an own number. |
 | D25-20 | The expiry of a personal card is fixed when it is made. |
-| D25-21 | Architecture: new code follows the new rule from now on, old code moves right after the MVP. Which architecture: open, two expert reviews first, then the owner decides. |
+| D25-21 | Architecture: a shared core that takes commands and reports events, with thin interfaces; new code follows it now, old code moves right after the MVP and before the outside review. A bridge for GUIs comes when GUI work starts. |
+| D25-22 | Interfaces after the terminal: Windows, Linux, macOS and Android; iOS last. Closing the window ends the app; no background program. |
+| D25-23 | The language of the core in the long run is open (Haskell now; Rust, C and Scheme are being compared). It does not hold up the MVP. |
 
 ## Owner amendment — simplified production MVP and every-build distributables (APPROVED 2026-12-18)
 
