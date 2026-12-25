@@ -592,7 +592,7 @@ func TestContactScreensMatchSource(t *testing.T) {
 		`, "Fingerprint:" ] ++ map ("  " ++) (fingerprintRows fp)`)
 	lacks(t, "src/UmbraVox/TUI/Contacts/Requests.hs",
 		`"Contact Requests" body actions`, `header = "Incoming: " ++ show (length requests) ++ "   Outgoing`,
-		`("View " ++ show n, entryView st e)`, `"Contact Request" body`, `[ ("Accept", answer acceptRequest)`,
+		`("View " ++ show n, entryView st e)`, `"Contact Request" body`, `[ ("Accept", answer (\cfg -> acceptRequestShown cfg (prClaimedName r)))`, `"Claims to be: "`, `"No name sent."`,
 		`, "Fingerprint:" ] ++ map ("  " ++)`)
 	lacks(t, "src/UmbraVox/TUI/Contacts/Manage.hs",
 		`"Manage Contacts" body actions`, `("View " ++ show n, detailView st (contactFingerprint c))`,

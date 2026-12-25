@@ -15,7 +15,7 @@ module UmbraVox.TUI.Render
 import Control.Monad (forM_, when)
 import Data.Bits (shiftR, (.&.))
 import qualified Data.ByteString as BS
-import Data.IORef (readIORef, writeIORef)
+import Data.IORef (atomicModifyIORef', readIORef, writeIORef)
 import Data.List (find, intercalate, isPrefixOf, stripPrefix)
 import Data.Maybe (fromMaybe, isJust, listToMaybe)
 import UmbraVox.Identity.Pin (Fingerprint(..))
@@ -966,6 +966,9 @@ settleRequestStatus st = do
     status <- readIORef (asStatusMsg st)
     settled <- settledStatus st status
     forM_ settled (writeIORef (asStatusMsg st))
+    -- A name taken that no screen showed (L22-22) is said once, after that.
+    atomicModifyIORef' (cfgNameNotice (asConfig st)) (\n -> (Nothing, n))
+        >>= mapM_ (writeIORef (asStatusMsg st))
 
 settledStatus :: AppState -> String -> IO (Maybe String)
 settledStatus st status

@@ -225,12 +225,14 @@ testRequestAndAccept :: IO Bool
 testRequestAndAccept = withBob "nearby-bob" 19612 $ \bob ident -> do
     alice <- finder "nearby-alice" 19612 ident
     (`finally` cleanup alice) $ do
+        writeIORef (cfgDisplayName (asConfig (pSt alice))) "Nearby Alice"
         sendFrom alice
         arrived <- waitUntil ((== 1) . length <$> requestsAt bob)
+        threadDelay 300000
         reqs <- requestsAt bob
         before <- contactsOf bob
-        a <- assertEq "a request, marked nearby, not a contact" (True, [(True, False)], 0)
-            (arrived, map (\r -> (prByNearby r, prByCard r)) reqs, length before)
+        a <- assertEq "a request, marked nearby, not a contact, with no name" (True, [(True, False, Nothing)], 0)
+            (arrived, map (\r -> (prByNearby r, prByCard r, prClaimedName r)) reqs, length before)
         sent <- waitUntil (any ((== ContactPending) . scState) <$> contactsOf alice)
         sids <- Map.keys <$> readIORef (cfgRequests (asConfig (pSt bob)))
         mapM_ (acceptRequest (asConfig (pSt bob))) sids
@@ -241,7 +243,9 @@ testRequestAndAccept = withBob "nearby-bob" 19612 $ \bob ident -> do
         verified <- map scVerified <$> contactsOf bob
         b <- assertEq "pending until accepted; then contacts on both sides, unverified" (True, True, [False])
             (sent, both, verified)
-        pure (a && b)
+        named <- waitUntil ((== [Just "Nearby Alice"]) . map scName <$> contactsOf bob)
+        c <- assertEq "their name follows the acceptance" True named
+        pure (a && b && c)
 
 -- | A blocked identity: refused by the receiver; a blocked receiver is not
 -- told who we are.

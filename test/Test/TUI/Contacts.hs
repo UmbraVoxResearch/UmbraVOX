@@ -34,15 +34,16 @@ import Test.TUI.Sim.Util (addTestSession, mkTestState)
 import Test.Util (assertEq, getProjectTmpDir, strToBS, withLoopback)
 import UmbraVox.App.Options (Options(..), currentOptions, setOptions)
 import UmbraVox.App.Startup
-    (acceptPersistentContact, addPendingContact, addPersistentContact, removePersistentContact
+    (acceptPersistentContact, adoptContactName, addPendingContact, addPersistentContact, removePersistentContact
     , syncContactsFromStore)
 import UmbraVox.Crypto.SecureBytes (fromByteString, toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Identity.Card (CardDates(..), contactCardURI, currentCardMinute, signContactCard)
-import UmbraVox.Identity.Pin (Fingerprint(..), InvEndpoint(..), InvRelay(..), identityFingerprint, shortFingerprint)
+import UmbraVox.Identity.Pin
+    (Fingerprint(..), InvEndpoint(..), InvRelay(..), NameClash(..), identityFingerprint, shortFingerprint)
 import UmbraVox.Identity.Store
     ( BlockedKey(..), ContactState(..), IdentityStore, StoredContact(..), createIdentityStore
-    , identityStoreBlock, identityStoreBlocked, identityStoreContacts )
+    , identityStoreBlock, identityStoreBlocked, identityStoreContacts, NameRefusal(..) )
 import qualified UmbraVox.Network.Transport as TCP
 import UmbraVox.TUI.ContactCard (addContactFromCard, updateContactAddresses)
 import UmbraVox.TUI.Dialog (overlayBounds, promptOverlayLines, verifyOverlayLines, wrapOverlayLines, wrapWidth)
@@ -61,7 +62,7 @@ runTests = withLoopback $ do
     and <$> sequence
         [ testMenu, testMenuMouse, testImportStoresNothing, testClaimedName, testNoConnectionBeforeSend
         , testBlockedRefused, testBlockedAfterPreview, testDetailsSurviveReorder, testExpiredWhileOpen
-        , testHeldNotShown, testSimultaneousRequests, testRequestBound
+        , testHeldNotShown, testClaimRows, testSimultaneousRequests, testRequestBound
         , testLettersDoNothing, testEmptyRequests, testMouseOnRequests, testOutgoingCancel
         , testCancelAfterAccept, testPendingNotOffered, testStaleChatRefused, testVerifyPending
         , testVerifyNothing, testLockAtAddContact, testScreensFit, testDatedCards, testLocalTicks, testOldInviteLink
@@ -138,7 +139,8 @@ addRequest p ik address = do
     now <- round <$> getPOSIXTime
     modifyIORef' (cfgRequests cfg) $ Map.insert sid PendingRequest
         { prX25519 = ikX25519Public ik, prEd25519 = ikEd25519Public ik, prAddress = address
-        , prSince = now, prByCard = True, prByNearby = False, prSession = si }
+        , prSince = now, prByCard = True, prByNearby = False, prClaimedName = Nothing
+        , prSession = si }
     pure sid
 
 -- | A listener that counts the connections made to it.
@@ -398,6 +400,62 @@ testHeldNotShown = do
         ("1 message(s) held, not shown." `isInfixOf` detail
         , any ("PAYLOAD-SENT" `isInfixOf`) [listed, detail], sessions)
 
+-- | L22-22: the claimed name in the list and the details, quoted; the
+-- warning for a name that is taken, checked again at Accept; two contacts
+-- cannot take one name.
+testClaimRows :: IO Bool
+testClaimRows = do
+    me <- mkPeer "claim-rows"
+    let cfg = asConfig (pSt me)
+        claim sid n = modifyIORef' (cfgRequests cfg) (Map.adjust (\r -> r { prClaimedName = Just n }) sid)
+        open them = do
+            runRuntimeCommand (pSt me) CmdOpenRequests
+            v <- viewOf (pSt me) (snd them)
+            _ <- press (pSt me) v
+            bodyOf (pSt me)
+        nameOf them = map scName . filter ((== snd them) . scFingerprint) <$> contactsOf me
+    writeIORef (cfgDisplayName cfg) "Owner"
+    dana <- mkIdentity
+    addContactRow me (row dana (Just "Dana") ContactAccepted)
+    first <- mkIdentity
+    sid1 <- addRequest me (fst first) "192.0.2.1"
+    bare <- open first
+    listedBare <- runRuntimeCommand (pSt me) CmdOpenRequests >> bodyOf (pSt me)
+    claim sid1 "dANA"
+    listed <- runRuntimeCommand (pSt me) CmdOpenRequests >> bodyOf (pSt me)
+    warned <- open first
+    whole <- screenFits "details with a clash" (pSt me)
+    _ <- press (pSt me) "Accept"
+    refused <- nameOf first
+    a <- assertEq "no name: said in the details, the list keeps the address" (True, True)
+        ("No name sent." `isInfixOf` bare, "from 192.0.2.1" `isInfixOf` listedBare)
+    b <- assertEq "quoted claim; warning; a clashing name is not stored" (True, True, True, [Nothing])
+        ( "claims \"dANA\"" `isInfixOf` listed
+        , "already have a contact named" `isInfixOf` warned && shortFingerprint (snd dana) `isInfixOf` warned
+        , whole, refused )
+    own <- mkIdentity
+    sid2 <- addRequest me (fst own) "192.0.2.2"
+    claim sid2 "owner"
+    ownWarned <- open own
+    _ <- press (pSt me) "Decline"
+    second <- mkIdentity
+    sid3 <- addRequest me (fst second) "192.0.2.3"
+    claim sid3 (replicate 64 'W')
+    _ <- open second
+    long <- screenFits "details with a long name" (pSt me)
+    taken <- mkIdentity
+    addContactRow me (row taken (Just (replicate 64 'w')) ContactAccepted)
+    _ <- press (pSt me) "Accept"
+    late <- nameOf second
+    c <- assertEq "our own name is warned about; a clash that arose after the view is refused"
+        (True, True, [Nothing]) ("your own name" `isInfixOf` ownWarned, long, late)
+    x <- adoptContactName cfg (snd first) "Sam"
+    y <- adoptContactName cfg (snd second) "sam"
+    z <- adoptContactName cfg (snd first) "Other"
+    d <- assertEq "the second of one name is refused; a stored name is never replaced"
+        (Right Nothing, Right (Just (NameTaken (ClashContact (snd first)))), Right (Just NameHeld)) (x, y, z)
+    pure (a && b && c && d)
+
 -- | Offer a request of the identity to @cfg@, as a finished handshake
 -- does: 'True' when admitted.
 offerRequest :: AppConfig -> IdentityKey -> IO Bool
@@ -407,7 +465,8 @@ offerRequest cfg ik = do
         =<< initChatSession (BS.replicate 32 1) (BS.replicate 32 2) (BS.replicate 32 9)
     r <- try (addRequestSession cfg (AnyTransport near) session "peer" $ \si -> PendingRequest
         { prX25519 = ikX25519Public ik, prEd25519 = ikEd25519Public ik, prAddress = "192.0.2.1"
-        , prSince = 0, prByCard = True, prByNearby = False, prSession = si })
+        , prSince = 0, prByCard = True, prByNearby = False, prClaimedName = Nothing
+        , prSession = si })
     pure (either (\(_ :: SomeException) -> False) (const True) r)
 
 -- | UAT-05: two handshakes of one identity that finish at the same moment

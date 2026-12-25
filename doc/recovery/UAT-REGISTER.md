@@ -496,7 +496,7 @@ test-network scenario, or a Go test. A plain source path means the point was che
 | CR1 | incoming and outgoing lists | TUI/Contacts testOutgoingCancel; VM contacts | COVERED |
 | CR2 | empty state, Close, no stray field | testEmptyRequests | COVERED |
 | CR3 | Accept/Decline/Block; cancel outgoing | testDetailsSurviveReorder, testOutgoingCancel | COVERED |
-| CR4 | claimed name marked untrusted | Cards: testClaimedName. An incoming request showed no name at all (usability session 1, 2026-12-25); L22-22, in work | PARTLY |
+| CR4 | claimed name marked untrusted | Cards: testClaimedName. Incoming requests: `contacts` testClaimRows, `hardening-tcp` testCardRequestName (L22-22, after usability session 1) | COVERED |
 | CR5 | progress until reciprocal credentials complete | `two-sided-accept` testAcceptWaits, testRepairedByNewSession (L22-21) | COVERED |
 | CR6 | never a one-sided chat | `two-sided-accept` testAcceptWaits; `composer` testPending; `uat-relay` step pairThroughCut (to be run) | COVERED |
 | MC1 | alias, accepted/verified/availability | TUI/ContactsManage | COVERED |

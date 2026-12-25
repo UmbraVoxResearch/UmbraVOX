@@ -395,7 +395,7 @@ testRequestLimit = do
             Nothing -> pure (Left "initChatSession returned Nothing")
             Just session -> do
                 r <- try (registerRequest (asConfig st) (AnyTransport txA) session "peer"
-                        (\si -> PendingRequest peerPub (BS.replicate 32 2) "peer" 0 False False si))
+                        (\si -> PendingRequest peerPub (BS.replicate 32 2) "peer" 0 False False Nothing si))
                 pure (either (\(e :: SomeException) -> Left (show e)) Right r)
 
 -- | A5 (2026-12-19): with relay-only on and requests set to card, a card
@@ -440,7 +440,7 @@ testRelayOnlyKeepsRelayedCardRequests = do
             Just session -> do
                 let t = if viaRelay then AnyTransport (RelayLabelled (AnyTransport txA)) else AnyTransport txA
                 r <- try (registerRequest (asConfig st) t session label
-                        (\si -> PendingRequest peerPub (BS.replicate 32 2) label 0 True False si))
+                        (\si -> PendingRequest peerPub (BS.replicate 32 2) label 0 True False Nothing si))
                 pure (either (\(e :: SomeException) -> Left (show e)) (const (Right ())) r)
 
 -- | A transport labelled like a relay circuit (the label is what the

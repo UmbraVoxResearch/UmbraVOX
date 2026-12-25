@@ -113,8 +113,11 @@ testText = do
 testFrameSize :: IO Bool
 testFrameSize = do
     let size = BS.length . encodeInnerPayload (BS.replicate 32 1)
-    assertEq "an acknowledgement and a short text have the same size" True
+    a <- assertEq "an acknowledgement and a short text have the same size" True
         (fmap size (encodeDeliveryAck [idOf 1]) == Just (size (strToBS "ok")))
+    b <- assertEq "so has the longest name notice" True
+        (fmap size (encodeNameNotice (replicate 64 'n')) == Just (size (strToBS "ok")))
+    pure (a && b)
 
 waitFor :: Int -> IO Bool -> IO Bool
 waitFor ms cond = do

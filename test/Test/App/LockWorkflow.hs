@@ -493,7 +493,8 @@ testLockClosesEverything = withLockStore "closes" $ \alice aliceIk _pass -> do
         (\m -> (Map.delete sid m, Map.lookup sid m))
     writeIORef (cfgRequests cfg)
         (Map.singleton 1 (PendingRequest (strToBS "x25519late") (strToBS "ed25519late")
-            "127.0.0.1:1" 0 False False si))
+            "127.0.0.1:1" 0 False False Nothing si))
+    writeIORef (cfgNameNotice cfg) (Just "Somebody gave the name")
     writeIORef (asInputBuf alice) "draft text that must go"
     (do
         -- Bob knocks on Alice's endpoint as her contact (the dialer names the endpoint).
@@ -522,11 +523,13 @@ testLockClosesEverything = withLockStore "closes" $ \alice aliceIk _pass -> do
         noRelayThread <- isNothing <$> readIORef (cfgRelayThread cfg)
         dial <- directDialAllowed cfg
         draft <- readIORef (asInputBuf alice)
+        waitingNote <- readIORef (cfgNameNotice cfg)
         putStrLn "      (contacts, session up, listening; then port refuses, listener gone, peer session ended;"
         putStrLn "       sessions, requests, worker and DHT gone; identity, store, contacts and keys released; no dial;"
         putStrLn "       draft cleared; one generation for two locks)"
         and <$> sequence
-            [ assertEq "lock: port refuses, listener gone, peer session ended"
+            [ assertEq "lock: a waiting name note is gone" Nothing waitingNote
+            , assertEq "lock: port refuses, listener gone, peer session ended"
                 (True, True, True, True, True, True)
                 (bobContact && aliceContact, up, aliceListening, not aliceRunning, refused, bobEnded)
             , assertEq "lock: sessions, requests, parked worker and DHT gone"
@@ -555,7 +558,7 @@ testLateCallbackRefused = withLockStore "late" $ \alice aliceIk pass -> do
     session <- lateSession
     lockApp alice
     r1 <- try (lcAddRequest cbs cfg (AnyTransport t) session "late peer"
-            (\si -> PendingRequest BS.empty BS.empty "late" 0 False False si))
+            (\si -> PendingRequest BS.empty BS.empty "late" 0 False False Nothing si))
             :: IO (Either SomeException SessionId)
     n1 <- Map.size <$> readIORef (cfgRequests cfg)
     -- The unlock restarts the listener under the new generation; the old

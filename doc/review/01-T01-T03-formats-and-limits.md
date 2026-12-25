@@ -8,7 +8,8 @@ Candidate commit: to be filled in.
 
 Every wire value, stored format, derivation label and protocol limit that the documents mark "open for
 T01/T03 review before wire freeze": the handshake (version 3) and the knocks, including the nearby knock; the
-contact card (version 2) and links; the session control payloads including the acceptance notice; identity
+contact card (version 2) and links; the session control payloads including the acceptance notice and the
+name notice (`UVDN`); identity
 store payload versions 8 and 9; presence records, DHT node exchange and Dandelion++ publication (`StemStore`,
 address request); lookup decoys; relay publication frames and limits; signed bootstrap lists.
 
@@ -22,7 +23,7 @@ address request); lookup decoys; relay publication frames and limits; signed boo
 
 ## Documents
 
-- `doc/recovery/OWNER-DECISIONS.md` — rows T01, T03; D22-05 to D22-10, D22-27 to D22-38; L22-01 to L22-07
+- `doc/recovery/OWNER-DECISIONS.md` — rows T01, T03; D22-05 to D22-10, D22-27 to D22-38; L22-01 to L22-07, L22-22
 - `doc/recovery/T01-T03-REVIEW-UVRA-STORE-V8.md` — acceptance notice and store v8, byte exact; section 10 is a register of other values
 - `doc/recovery/HANDSHAKE-V3.md`
 - `doc/recovery/CONTACT-CARD.md`
@@ -32,7 +33,7 @@ address request); lookup decoys; relay publication frames and limits; signed boo
 - `doc/recovery/NODE-EXCHANGE.md`
 - `doc/recovery/LIVE-RELAY.md`
 - `doc/recovery/HANDOFF.md` — State section: values added since the v8 record
-- `doc/recovery/MVP-00-THREAT-MODEL.md` — rows A55 to A95
+- `doc/recovery/MVP-00-THREAT-MODEL.md` — rows A55 to A95, A110
 
 ## Source files
 
@@ -68,6 +69,7 @@ A suite name is a test that exists; it is not a statement that it passed for the
 | Nearby requests knock with the announced random ID, only while switched on (label `UmbraVOX-nearby-knock-v1`) | `knock`, `nearby`; HANDSHAKE-V3.md section 3; threat A90 |
 | Cards are signed, bounded, expiring and strictly decoded | `contact-card`, `uri-link` |
 | Acceptance promotes only a pinned pending contact | `identity-store`, `hardening-tcp`; threat A60 |
+| A claimed name is bounded, never identifies, never replaces a stored name and is never logged (`UVDN` v1) | `identity-pin`, `hardening-tcp`, `contacts`; threat A110 |
 | Store payload 8 migrates earlier versions; payload 9 adds bootstrap lists (4 lists, 16 typed entries, 64 nodes per start) | `identity-store`, `bootstrap-runtime` |
 | `UVBOOT` v1 (labels `UmbraVOX-bootstrap-v1`, `UmbraVOX-bootstrap-signer-v1`; 3000 bytes, 16 peers, 8 relays, 400 days, 10 min clock difference) | `bootstrap-manifest`, `bootstrap-runtime`; threat A80, A86 |
 | Bootstrap screen: preview before anything is stored; ticked relays in use only while listed and in date; a listed name is dialled only at a public address | `tui-bootstrap`, `bootstrap-effect`, `reach-mode`; threat A80, A86 |
@@ -94,7 +96,7 @@ did not run is not a pass.
 
 ```bash
 ./uv check
-./uv exec -- bash scripts/dev/suites.sh knock contact-card uri-link identity-store bootstrap-manifest bootstrap-runtime bootstrap-effect tui-bootstrap self-announce hardening-tcp dandelion stem-check lookup-decoys lookup-cache live-relay relay-announce nearby
+./uv exec -- bash scripts/dev/suites.sh knock contact-card uri-link identity-store bootstrap-manifest bootstrap-runtime bootstrap-effect tui-bootstrap self-announce hardening-tcp dandelion stem-check lookup-decoys lookup-cache live-relay relay-announce nearby identity-pin contacts
 ```
 
 ## Result (to be filled in by the reviewer)

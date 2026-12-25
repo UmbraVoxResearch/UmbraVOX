@@ -55,9 +55,11 @@ import Test.Util (assertEq, getProjectTmpDir, strToBS, withLoopback)
 import UmbraVox.TUI.Actions.Session (localSenderId, sendAcceptNotice, sendCurrentMessage, sendOrQueue)
 import UmbraVox.App.Defaults (inboundHandshakeTimeoutUs, maxHeldPerRequest)
 import UmbraVox.TUI.ContactCard (addContactFromCard, contactCardURIFor)
-import UmbraVox.TUI.Requests (acceptRequest, blockRequest, closeAllRequests, ignoreRequest)
+import UmbraVox.TUI.Requests (acceptRequest, acceptRequestShown, blockRequest, closeAllRequests, ignoreRequest)
+import UmbraVox.Protocol.ControlPayload (encodeNameNotice)
 import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..))
 import UmbraVox.App.SessionTrust (markUnverified)
+import UmbraVox.App.RuntimeLog (runtimeLoggingEnabled)
 import UmbraVox.Chat.Contacts (lookupContact)
 import qualified UmbraVox.Network.Transport as TCP
 import UmbraVox.TUI.Handshake (genIdentity)
@@ -103,6 +105,9 @@ runTests = withLoopback $ do
         , testAcceptNoticeOnRequestIgnored
         , testPendingRowPublishesNothing
         , testCardRequestAccepted
+        , testCardRequestName
+        , testCardRequestLateName
+        , testSendAgainName
         , testRequestBlocked
         , testDuplicateRequests
         , testCrossedRequests
@@ -921,6 +926,117 @@ testAcceptanceSharesRelays = do
             onAlice <- waitForStored alice bobIk (not . null . scRelays) 3000
             onBob <- waitForStored bob aliceIk (not . null . scRelays) 3000
             pure (maybe [] scRelays onAlice, maybe [] scRelays onBob)
+
+-- | L22-22: a card request carries the requester's name.  It is a claim
+-- on the request, outside the held messages; the first one wins; only the
+-- name shown at Accept is stored; repeats afterwards write nothing and log
+-- at most once; the name is in no log.
+testCardRequestName :: IO Bool
+testCardRequestName = do
+    (alice, bob, bobIk, port, listenerTid) <- requestPair 19443 RequestsCard
+    (`finally` requestCleanup alice bob listenerTid) $ do
+        tmp <- getProjectTmpDir
+        let logPath = tmp </> "card-name.log"
+        removeFile logPath `catch` ignoreError
+        writeIORef (cfgDisplayName (asConfig alice)) "Robin Unlogged"
+        writeIORef (cfgEphemeral (asConfig bob)) False
+        writeIORef (cfgDebugLogging (asConfig bob)) True
+        writeIORef (cfgDebugLogPath (asConfig bob)) logPath
+        uri <- bobCard bob port
+        dialWithCard alice uri
+        _ <- waitForStatusLine bob "Contact request from" 5000
+        claimed <- waitForClaim bob 5000
+        sendHeld alice 10
+        sendName alice "Somebody Else"
+        threadDelay 500000
+        later <- claimedNow bob
+        held <- requestHistory bob
+        _ <- answerFirst 0 (\cfg -> acceptRequestShown cfg claimed) (asConfig bob)
+        aliceIk <- maybe (ioError (userError "alice has no identity")) pure
+            =<< readIORef (cfgIdentity (asConfig alice))
+        stored <- storedContactFor bob aliceIk
+        _ <- waitForStored alice bobIk (not . BS.null . scCapability) 5000
+        mapM_ (sendName alice) (replicate 20 "Third Name")
+        threadDelay 500000
+        after <- storedContactFor bob aliceIk
+        said <- readIORef (cfgNameNotice (asConfig bob))
+        logging <- runtimeLoggingEnabled (asConfig bob)
+        logged <- doesFileExist logPath >>= \there -> if there then readFile logPath else pure ""
+        a <- assertEq "the first name is the claim; it takes none of the 8 held places"
+            (Just "Robin Unlogged", Just "Robin Unlogged", maxHeldPerRequest) (claimed, later, length held)
+        b <- assertEq "the shown name is stored; repeats change nothing and say nothing"
+            (Just (Just "Robin Unlogged"), Just (Just "Robin Unlogged"), Nothing)
+            (scName <$> stored, scName <$> after, said)
+        c <- assertEq "no name in the log; the repeats decide the row at most once" (False, True)
+            ( any (`isInfixOf` logged) ["Unlogged", "Somebody Else", "Third Name"]
+            , length (filter ("contact.name " `isInfixOf`) (lines logged)) <= 1 )
+        d <- assertEq "the log was written where the build has one (the control for the above)" logging
+            ("request.name.received" `isInfixOf` logged)
+        pure (a && b && c && d)
+
+-- | L22-22: a name that was not on the screen at Accept is not taken by
+-- Accept; their app sends it again once accepted, it is stored where there
+-- is none, and the status line says so.
+testCardRequestLateName :: IO Bool
+testCardRequestLateName = do
+    (alice, bob, _, port, listenerTid) <- requestPair 19444 RequestsCard
+    (`finally` requestCleanup alice bob listenerTid) $ do
+        writeIORef (cfgDisplayName (asConfig alice)) "Robin"
+        uri <- bobCard bob port
+        dialWithCard alice uri
+        _ <- waitForStatusLine bob "Contact request from" 5000
+        _ <- waitForClaim bob 5000
+        _ <- answerFirst 0 (\cfg -> acceptRequestShown cfg Nothing) (asConfig bob)
+        aliceIk <- maybe (ioError (userError "alice has no identity")) pure
+            =<< readIORef (cfgIdentity (asConfig alice))
+        stored <- waitForStored bob aliceIk (isJust . scName) 5000
+        said <- waitForNotice bob 5000
+        a <- assertEq "stored afterwards" (Just (Just "Robin")) (scName <$> stored)
+        b <- assertEq "and said, quoted, as not checked" True
+            (maybe False ("gave the name \"Robin\" (not checked)" `isInfixOf`) said)
+        pure (a && b)
+
+-- | L22-22: Send again carries the name too.
+testSendAgainName :: IO Bool
+testSendAgainName = do
+    (alice, bob, bobIk, port, listenerTid) <- requestPair 19445 RequestsCard
+    (`finally` requestCleanup alice bob listenerTid) $ do
+        writeIORef (cfgDisplayName (asConfig alice)) "Robin"
+        uri <- bobCard bob port
+        dialWithCard alice uri
+        _ <- waitForClaim bob 5000
+        _ <- answerFirst 0 ignoreRequest (asConfig bob)
+        cleanupSessions alice
+        writeIORef (cfgDisplayName (asConfig alice)) "Robin Again"
+        contact <- storedContactFor alice bobIk
+        mapM_ (connectToContact alice . scFingerprint) contact
+        again <- waitForClaim bob 5000
+        assertEq "the request sent again names us" (Just "Robin Again") again
+
+waitForNotice :: AppState -> Int -> IO (Maybe String)
+waitForNotice st ms = readIORef (cfgNameNotice (asConfig st)) >>= \n -> case n of
+    Nothing | ms > 0 -> threadDelay 50000 >> waitForNotice st (ms - 50)
+    _ -> pure n
+
+claimedNow :: AppState -> IO (Maybe String)
+claimedNow st = do
+    rs <- Map.elems <$> readIORef (cfgRequests (asConfig st))
+    pure (case rs of
+        [r] -> prClaimedName r
+        _ -> Nothing)
+
+waitForClaim :: AppState -> Int -> IO (Maybe String)
+waitForClaim st ms = claimedNow st >>= \c -> case c of
+    Nothing | ms > 0 -> threadDelay 50000 >> waitForClaim st (ms - 50)
+    _ -> pure c
+
+-- | A name notice in the first session.
+sendName :: AppState -> String -> IO ()
+sendName st name = do
+    sessions <- Map.toList <$> readIORef (cfgSessions (asConfig st))
+    sId <- localSenderId (asConfig st)
+    forM_ (take 1 sessions) $ \(sid, si) ->
+        mapM_ (sendOrQueue (asConfig st) sid sId si) (encodeNameNotice name)
 
 -- | Blocking closes the request and refuses the key from then on, also
 -- when it comes again with the card.

@@ -43,6 +43,7 @@ import UmbraVox.TUI.RuntimeRelay
 import Control.Concurrent (forkIO)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Data.Bits ((.&.))
+import Data.Maybe (isJust)
 import System.Posix.Files (fileMode, getFileStatus, setFileMode)
 import System.Timeout (timeout)
 import UmbraVox.TUI.Types
@@ -504,6 +505,8 @@ testCardSlot = do
                         -- Accept Alice: her pending row becomes accepted through the circuit.
                         writeIORef (cfgRelayOnly bobCfg) False
                         writeIORef (cfgRelayOnly aliceCfg) False
+                        named <- waitFor 10000
+                            (any (isJust . prClaimedName) . Map.elems <$> readIORef (cfgRequests bobCfg))
                         accepted <- answerFirst 0 acceptRequest bobCfg
                         aliceAccepted <- waitForStoredContact aliceSt bob ((== ContactAccepted) . scState) 10000
                         warned <- waitFor 10000 (saidUnverified aliceSt)
@@ -511,6 +514,7 @@ testCardSlot = do
                         checks <- sequence
                             [ assertEq "a card without an address; requests none: nothing parked for it"
                                 (0, 0) (nAddresses, noneParked)
+                            , assertEq "a card request through a relay carries the name" True named
                             , assertEq "requests card: the card's slot parked, padded to 16, with no contact" (True, 16)
                                 (parked, paddedSlotCount 1)
                             , assertEq "the card's slot is parked at the configured relay (named in the relay hints)"

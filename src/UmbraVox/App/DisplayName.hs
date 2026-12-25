@@ -48,7 +48,8 @@ displayNameIntro =
     [ "  No account or registration is needed."
     , "  Your identity and contacts are kept encrypted on this device."
     , "  Messages are not kept.  A lost passphrase cannot be recovered."
-    , "  Your contacts see your display name; leave it empty for a random one."
+    , "  People you send a request to, and your contacts, see your"
+    , "  display name; leave it empty for a random one."
     ]
 
 -- | How many entries the name prompt takes.

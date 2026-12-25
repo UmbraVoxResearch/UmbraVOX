@@ -8,6 +8,8 @@ module UmbraVox.TUI.Contacts.View
     , plainModal
     , safeText
     , claimedName
+    , nameGoesRows
+    , nameAfterAccept
     , paged
     , pageButtons
     , closeSessionsOf
@@ -19,7 +21,8 @@ import Control.Monad (forM_)
 import Data.IORef (readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
 
-import UmbraVox.Identity.Pin (Fingerprint(..))
+import UmbraVox.App.SessionTrust (quotedName)
+import UmbraVox.Identity.Pin (Fingerprint(..), sanitizeDisplayName)
 import UmbraVox.Network.TransportClass (anyClose)
 import UmbraVox.TUI.IdentityWarning (openPendingWarning)
 import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
@@ -54,7 +57,20 @@ safeText n = take n . map plain . filter (\ch -> ch >= ' ' && ch <= '~')
 
 -- | A name somebody else chose, always quoted.
 claimedName :: Int -> Maybe String -> String
-claimedName n = maybe "(no name)" (\name -> "\"" ++ safeText n name ++ "\"")
+claimedName n = maybe "(no name)" (quotedName n)
+
+-- | What the send screens say of our name (L22-22): the one that goes.
+nameGoesRows :: String -> [String]
+nameGoesRows own = case sanitizeDisplayName own of
+    Nothing -> ["No name goes with this request (none set)."]
+    Just n
+        | length (line n) <= 70 -> [line n]
+        | otherwise -> ["Your name goes with this request:", "  " ++ quotedName 64 n]
+  where
+    line n = "Your name " ++ quotedName 64 n ++ " goes with this request."
+
+nameAfterAccept :: String
+nameAfterAccept = "Your name is sent only if they accept."
 
 -- | The entries of page @page@ (from 0), numbered over the whole list, with
 -- the page actually shown (a shorter list clamps it).

@@ -120,7 +120,7 @@ import UmbraVox.Protocol.Encoding (defaultPorts, parseHostPort, renderHostPort)
 import UmbraVox.TUI.Draft (announceSession, askedNow)
 import UmbraVox.App.Startup (addPendingContact)
 import qualified UmbraVox.Chat.Contacts as Contacts
-import UmbraVox.TUI.Actions.Session (addSessionSince, directDialAllowed, withDirectDial)
+import UmbraVox.TUI.Actions.Session (addSessionSince, directDialAllowed, sendCardName, withDirectDial)
 import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..))
 import UmbraVox.App.KnockKeys (addressOwners, isBlockedFingerprint, knockTargetFor, knockTargetOf)
 import UmbraVox.TUI.IdentityWarning
@@ -480,6 +480,7 @@ cardDirect st asked card fp g mismatches deadline = go Nothing
             ik <- getOrCreateIdentity cfg
             session <- boundedHandshake (handshakeInitiatorTo at ik target)
             sid <- addSessionSince g cfg at session (transportPeerLabel (anyInfo at)) (Just fpb)
+            sendCardName cfg sid
             pure (sid, transportPeerLabel (anyInfo at))
     go lastErr [] = pure (Just (lastErr, []))
     go lastErr (e : es) = do
@@ -540,6 +541,7 @@ cardViaRelays st asked card fp g relays mismatches = do
         joinCardViaRelays st g ik card fp usable (noteMismatch cfg mismatches "a relay"))
     case r of
         Right (Right (lbl, sid)) -> do
+            sendCardName cfg sid
             current <- epochCurrent cfg g
             when current (announceSession st asked sid)
             notice <- mismatchNotice mismatches

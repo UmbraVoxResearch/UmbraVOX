@@ -1,3 +1,10 @@
+A contact request shows a name (2026-12-25; UNRELEASED)
+- A request made with a contact card now carries the sender's display name. It is
+  shown in quotes as a claim that nobody checked, with a warning when another
+  contact, or you, already have that name. The preview shows the name you send.
+- A request from Find Nearby or to a typed address carries no name; it follows
+  after you accept. A name you already stored is never replaced.
+
 Legal notice matches the program (2026-12-25; UNRELEASED)
 - The legal notice no longer describes a token, validators or a chain, which the
   program does not have. Its sections on interception and data retention now

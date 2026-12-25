@@ -307,6 +307,7 @@ registerRequestInbound cfg cbs at session p = do
         mk si = PendingRequest
             { prX25519 = ipX25519 p, prEd25519 = ipEd25519 p, prAddress = addr, prSince = now
             , prByCard = ipKnock p == KnockedWithCard, prByNearby = ipKnock p == KnockedNearby
+            , prClaimedName = Nothing
             , prSession = si }
     r <- try (lcAddRequest cbs cfg at session addr mk)
     case r of

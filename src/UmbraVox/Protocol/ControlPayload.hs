@@ -35,6 +35,12 @@
 --   'UmbraVox.App.Delivery.messageId' of a text the receiver put into the
 --   conversation.  Proposed wire value: T01/T03 review before the wire is
 --   frozen.
+-- * Name notice, @0xFF "UVDN" 0x01 len(1) name(len)@ (L22-22): the sender's
+--   display name, 1 to 64 printable ASCII characters that
+--   'UmbraVox.Identity.Pin.sanitizeDisplayName' leaves unchanged, the length
+--   exactly 7 + len; anything else is dropped whole.  A claim, never an
+--   identity.  Proposed wire value: T01/T03 review before the wire is
+--   frozen.
 module UmbraVox.Protocol.ControlPayload
     ( isControlPayload
     , sessionStartPayload
@@ -50,12 +56,17 @@ module UmbraVox.Protocol.ControlPayload
     , deliveryIdSize
     , encodeDeliveryAck
     , decodeDeliveryAck
+    , isNameNotice
+    , encodeNameNotice
+    , decodeNameNotice
     ) where
 
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
+import qualified Data.ByteString.Char8 as C8
 
-import UmbraVox.Identity.Pin (InvRelay, encodeInvRelays, parseInvRelays)
+import UmbraVox.Identity.Pin
+    (InvRelay, encodeInvRelays, invitationMaxNameLength, parseInvRelays, sanitizeDisplayName)
 
 isControlPayload :: ByteString -> Bool
 isControlPayload bs = BS.take 1 bs == BS.singleton 0xFF
@@ -125,3 +136,25 @@ decodeDeliveryAck bs
   where
     n = fromIntegral (BS.index bs 6) :: Int
     body = BS.drop 7 bs
+
+nameNoticeTag :: ByteString
+nameNoticeTag = BS.pack [0xFF, 0x55, 0x56, 0x44, 0x4E, 0x01]
+
+isNameNotice :: ByteString -> Bool
+isNameNotice = BS.isPrefixOf nameNoticeTag
+
+encodeNameNotice :: String -> Maybe ByteString
+encodeNameNotice name
+    | sanitizeDisplayName name /= Just name = Nothing
+    | otherwise = Just (nameNoticeTag <> BS.singleton (fromIntegral (length name)) <> C8.pack name)
+
+decodeNameNotice :: ByteString -> Maybe String
+decodeNameNotice bs
+    | not (isNameNotice bs) || BS.length bs < 7 = Nothing
+    | n < 1 || n > invitationMaxNameLength || BS.length body /= n = Nothing
+    | sanitizeDisplayName name /= Just name = Nothing
+    | otherwise = Just name
+  where
+    n = fromIntegral (BS.index bs 6) :: Int
+    body = BS.drop 7 bs
+    name = C8.unpack body

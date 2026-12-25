@@ -87,6 +87,7 @@ showCard :: AppState -> String -> [InvEndpoint] -> ContactCard -> Fingerprint ->
          -> Maybe String -> IO ()
 showCard st raw ticked card fp known refusal = do
     routes <- routeLines st ticked (ccEndpoints card)
+    own <- readIORef (cfgDisplayName (asConfig st))
     let send = leaveModal st >> sendRequest st ticked raw
         save = leaveModal st >> addContactFromCard st ticked raw
         toggle e = if e `elem` ticked then filter (/= e) ticked else e : ticked
@@ -103,8 +104,9 @@ showCard st raw ticked card fp known refusal = do
                        , [("Send Request", send), ("Save only", save)])
             Just c | storedAccepted c -> ("Already your contact: nothing to send.", update)
             Just _ -> ("Saved already; they have not accepted you yet.", ("Send Request", send) : update)
+        goes = if "Send Request" `elem` map fst actions then nameGoesRows own else []
     showModal st (plainModal ("card-" ++ shortFingerprint fp) "Contact Card"
-        (identityLines (ccName card) fp ++ routes ++ validityLines card ++ [relation]) (actions ++ ticks))
+        (identityLines (ccName card) fp ++ routes ++ validityLines card ++ [relation] ++ goes) (actions ++ ticks))
 
 isLocal :: InvEndpoint -> Bool
 isLocal = (== HostLocal) . classifyHost . invHost

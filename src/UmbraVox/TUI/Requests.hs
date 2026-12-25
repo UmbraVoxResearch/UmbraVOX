@@ -14,6 +14,7 @@ module UmbraVox.TUI.Requests
     ( registerRequest
     , registerRequestSince
     , acceptRequest
+    , acceptRequestShown
     , blockRequest
     , ignoreRequest
     , closeRequestsFor
@@ -22,7 +23,7 @@ module UmbraVox.TUI.Requests
     ) where
 
 import Control.Concurrent (forkIO, threadDelay)
-import Control.Monad (unless, void, when)
+import Control.Monad (forM_, unless, void, when)
 import qualified Data.ByteString as BS
 import Data.IORef (atomicModifyIORef', readIORef)
 import qualified Data.Map.Strict as Map
@@ -35,12 +36,13 @@ import UmbraVox.App.Shutdown (closeRequestSession, closeRequestsWhere, networkEp
 import UmbraVox.Chat.Session (ChatSession)
 import UmbraVox.Identity.Pin (Fingerprint(..), identityFingerprint)
 import qualified UmbraVox.Identity.Pin as Pin
-import UmbraVox.App.Startup (acceptPersistentContact, syncContactsFromStore)
+import UmbraVox.App.Startup (acceptPersistentContact, adoptContactName, syncContactsFromStore)
 import UmbraVox.Identity.Store
     (BlockedKey(..), ContactState(..), StoredContact(..), identityStoreBlock)
 import UmbraVox.Network.TransportClass (AnyTransport)
 import UmbraVox.App.Delivery (release)
-import UmbraVox.TUI.Actions.Session (addRequestSince, sendAcceptNotice, sendRelayNotice, startAcks)
+import UmbraVox.TUI.Actions.Session
+    (addRequestSince, adoptLabel, sendAcceptNotice, sendRelayNotice, startAcks)
 import UmbraVox.TUI.Types
 
 -- | Register a request and close it when its lifetime ends unanswered.
@@ -76,7 +78,13 @@ takeRequest cfg sid = atomicModifyIORef' (cfgRequests cfg) $ \m -> (Map.delete s
 -- on both sides.  'Left' when there is no such request, the identity is
 -- blocked, or it cannot be stored (the request is closed then).
 acceptRequest :: AppConfig -> SessionId -> IO (Either String String)
-acceptRequest cfg sid = do
+acceptRequest cfg = acceptRequestShown cfg Nothing
+
+-- | 'acceptRequest' from a screen: @shown@ is the claimed name that was on
+-- it when Accept was pressed (L22-22); only that one becomes the contact's
+-- name here.
+acceptRequestShown :: AppConfig -> Maybe String -> SessionId -> IO (Either String String)
+acceptRequestShown cfg shown sid = do
     g <- networkEpoch cfg
     mr <- takeRequest cfg sid
     mfp <- maybe (pure Nothing) (\r -> identityFingerprint (prEd25519 r) (prX25519 r)) mr
@@ -99,6 +107,10 @@ acceptRequest cfg sid = do
                         pure (Left "locked or identity reset meanwhile: the request was closed")
   where
     accepted fp r = do
+        -- A clash is computed again here; a failed write changes nothing
+        -- else of the acceptance.
+        forM_ shown $ \name -> when (prClaimedName r == Just name) $
+            adoptContactName cfg fp name >>= \res -> logEvent cfg "request.name" [("result", adoptLabel res)]
         -- In this order: the requester takes our relays only
         -- once it has read that we accepted it.
         sendAcceptNotice cfg sid

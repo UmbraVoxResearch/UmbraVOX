@@ -18,6 +18,7 @@ module UmbraVox.App.Startup
     , unlockAttempts
     , addPersistentContact
     , addPendingContact
+    , adoptContactName
     , acceptPersistentContact
     , syncContactsFromStore
     , removePersistentContact
@@ -92,7 +93,7 @@ import UmbraVox.Chat.Contacts
     , removeContact, setContactVerified )
 import qualified UmbraVox.Chat.Contacts as Contacts
 import UmbraVox.Identity.Store
-    ( IdentityStore, StoredContact(..), StoreError(..), ContactState(..)
+    ( IdentityStore, StoredContact(..), StoreError(..), ContactState(..), NameRefusal(..), identityStoreAdoptContactName
     , createIdentityStore, identityStoreAddContact, identityStoreContacts
     , identityStoreAcceptContact, identityStoreAddPending
     , identityStoreWithContacts
@@ -257,6 +258,7 @@ newDefaultAppConfig = do
         <*> newIORef False               -- cfgLocked: unlocked (WF-09)
         <*> newIORef 0                   -- cfgLockGeneration: no lock yet
         <*> newIORef emptyLookupCache    -- cfgLookupCache: nothing looked up
+        <*> newIORef Nothing  -- cfgNameNotice
 
 initializeLocalIdentity :: AppConfig -> IO IdentityKey
 initializeLocalIdentity cfg = do
@@ -782,6 +784,20 @@ acceptPersistentContact cfg c =
         Just old -> contactListFromList (old { contactState = ContactAccepted }
                         : filter ((/= contactFingerprint new) . contactFingerprint) (contactListToList cl))
         Nothing -> either (const cl) id (addContact new { contactState = ContactAccepted, contactVerified = False } cl)
+
+-- | Take the name an accepted contact gave
+-- ('identityStoreAdoptContactName'); 'Right Nothing' when it is now the
+-- contact's.  Without a store nothing is taken.
+adoptContactName :: AppConfig -> Fingerprint -> String -> IO (Either StoreError (Maybe NameRefusal))
+adoptContactName cfg fp name = do
+    own <- readIORef (cfgDisplayName cfg)
+    mStore <- readIORef (cfgIdentityStore cfg)
+    case mStore of
+        Nothing -> pure (Left StoreNotFound)
+        Just store -> do
+            r <- identityStoreAdoptContactName store own fp name
+            when (r == Right Nothing) (syncContactsFromStore cfg store)
+            pure r
 
 -- | Add a pending contact (card, first use); an identity
 -- already stored is left as it is ('StoreDuplicateContact').

@@ -134,6 +134,7 @@ shutdownNetworking cfg reason = do
     atomicModifyIORef' (cfgDiscoverySources cfg) (\s -> (Set.delete DiscDHT s, ()))
     stopPresenceRuntime cfg
     clearLookupCache (cfgLookupCache cfg)
+    writeIORef (cfgNameNotice cfg) Nothing
     mdnsOn <- readIORef (cfgMDNSEnabled cfg)
     stopMDNSRuntime cfg
     writeIORef (cfgMDNSEnabled cfg) False
@@ -178,6 +179,7 @@ releaseSecrets cfg = do
     writeIORef (cfgRelayOffers cfg) Map.empty
     writeIORef (cfgContactRelays cfg) Map.empty
     clearLookupCache (cfgLookupCache cfg)
+    writeIORef (cfgNameNotice cfg) Nothing
     writeIORef (cfgRelayDecoys cfg) []
     writeIORef (cfgGroups cfg) Map.empty
     logEvent cfg "secrets.released"

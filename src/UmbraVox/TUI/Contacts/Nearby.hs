@@ -113,7 +113,8 @@ peerView st key@(ident, _) = listed st key >>= maybe (gone st) view
         , "request will fail."
         , ""
         , "Send Request shows your identity to whoever"
-        , "answers there. Compare theirs before you trust." ]
+        , "answers there. Compare theirs before you trust."
+        , nameAfterAccept ]
         [ ("Send Request", send), ("Back", listView st 0) ])
     -- Checked again when pressed: the address is the one announced now.
     send = listed st key >>= maybe (gone st) (\p -> do

@@ -112,6 +112,8 @@ module UmbraVox.Identity.Store
     , identityStoreRemoveContact
     , identityStoreMarkVerified
     , identityStoreSetContactName
+    , identityStoreAdoptContactName
+    , NameRefusal(..)
     , identityStoreAcceptContact
     , identityStoreAddPending
     , identityStoreSetContactRelays
@@ -168,6 +170,7 @@ import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as C8
 import Data.Char (isAsciiLower, isDigit)
+import Data.Maybe (isJust)
 import Control.Concurrent.MVar (MVar, newMVar, withMVar)
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import UmbraVox.Identity.BootstrapStore
@@ -187,7 +190,8 @@ import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..), generateIdentityKey)
 import UmbraVox.Identity.Pin
     ( Fingerprint(..), InvEndpoint(..), InvRelay(..), encodeInvRelays, parseInvRelays
     , invitationMaxRelays, fingerprintFromBytes
-    , fingerprintsEqual, identityFingerprint, sanitizeDisplayName )
+    , fingerprintsEqual, identityFingerprint, sanitizeDisplayName
+    , NameClash, nameClash )
 
 ------------------------------------------------------------------------
 -- Errors
@@ -1377,6 +1381,32 @@ identityStoreSetContactName store fp name
         case lookupContact fp contacts of
             Nothing -> Left (StoreInvalidContact "contact not found")
             Just _ -> Right (map (\x -> if scFingerprint x == fp then x { scName = Just name } else x) contacts)
+
+-- | Why a claimed name was not taken.
+data NameRefusal = NameNotAccepted | NameHeld | NameTaken NameClash
+    deriving stock (Eq, Show)
+
+-- | Take the name an accepted contact gave (L22-22), only where it has none
+-- and the name is nobody else's and not ours (@own@).  Decided and written
+-- under the store lock.  'Right Nothing' when stored.
+identityStoreAdoptContactName
+    :: IdentityStore -> String -> Fingerprint -> String -> IO (Either StoreError (Maybe NameRefusal))
+identityStoreAdoptContactName store own fp name
+    | sanitizeDisplayName name /= Just name = pure (Left (StoreInvalidContact "invalid display name"))
+    | otherwise = withMVar (isLock store) $ \() -> do
+        old <- readIORef (isContacts store)
+        let new = map (\x -> if scFingerprint x == fp then x { scName = Just name } else x) old
+        case refusal old of
+            Just why -> pure (Right (Just why))
+            Nothing -> fmap (const Nothing)
+                <$> commit store (writeIORef (isContacts store) new) (writeIORef (isContacts store) old)
+  where
+    refusal contacts = case lookupContact fp contacts of
+        Just c | not (storedAccepted c) -> Just NameNotAccepted
+               | isJust (scName c) -> Just NameHeld
+               | otherwise -> NameTaken
+                    <$> nameClash own [ (scFingerprint x, scName x) | x <- contacts ] fp name
+        Nothing -> Just NameNotAccepted
 
 -- | Mark a contact verified or unverified.  Only an accepted contact can
 -- be verified (MVP-S06: verification is independent of, and never implies,

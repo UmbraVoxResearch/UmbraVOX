@@ -74,6 +74,33 @@ func (r *tnRun) sendRequest(x, y, card string, fps map[string]string) bool {
 	return r.step(y+" sees the request", tt.WaitText("Contact request from ", 240*time.Second))
 }
 
+// showsRequest: the request details show the fingerprint fp and, for the
+// display name name, what showsClaim expects.
+func showsRequest(t *testnet.Term, fp, name string) error {
+	if err := showsFingerprint(t, "Contact Request", "Fingerprint:", fp); err != nil {
+		return err
+	}
+	return showsClaim(t, name)
+}
+
+// showsClaim waits for the request details to say what L22-22 says: a card
+// request carries the requester's name, quoted and marked as a claim (any
+// quoted name where the run set none); any other request carries none.
+func showsClaim(t *testnet.Term, name string) error {
+	claim := `Claims to be: "` + name
+	if name != "" {
+		claim += `" (not checked)`
+	}
+	return t.WaitFor("the claimed name in the request details", 15*time.Second, func(s string) bool {
+		body, ok := testnet.ModalBody(s, "Contact Request")
+		text := strings.Join(body, "\n")
+		if !ok || strings.Contains(text, "With your contact card: no") {
+			return ok && strings.Contains(text, "No name sent.")
+		}
+		return strings.Contains(text, claim)
+	})
+}
+
 // showsFingerprint waits for the dialog to show the fingerprint want under
 // header.
 func showsFingerprint(t *testnet.Term, title, header, want string) error {
@@ -102,8 +129,8 @@ func (r *tnRun) acceptRequest(x, y string, fps map[string]string) bool {
 	if !r.step(y+" views the request", tt.Press("Contact Requests", "View 1")) {
 		return false
 	}
-	err := showsFingerprint(tt, "Contact Request", "Fingerprint:", fps[x])
-	if !r.step(y+"'s request details show "+x+"'s full fingerprint", err) {
+	err := showsRequest(tt, fps[x], r.names[x])
+	if !r.step(y+"'s request details show "+x+"'s full fingerprint and what it claims to be", err) {
 		return false
 	}
 	if !r.step(y+" accepts "+x+"'s request", tt.Press("Contact Request", "Accept")) {

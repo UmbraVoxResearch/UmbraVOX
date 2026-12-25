@@ -44,6 +44,8 @@ module UmbraVox.Identity.Pin
     , deriveInvitationCapability
       -- * Helpers (exported for tests)
     , sanitizeDisplayName
+    , NameClash(..)
+    , nameClash
     , toHex
     , fromHex
     ) where
@@ -54,6 +56,7 @@ import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as C8
 import Data.Char (intToDigit, isHexDigit, digitToInt, chr, ord)
+import qualified Data.Char as Char
 import Data.List (intercalate)
 import Data.Word (Word8, Word16)
 
@@ -247,6 +250,22 @@ sanitizeDisplayName raw =
             (filter (\c -> ord c >= 0x20 && ord c <= 0x7E) raw)
         trimmed = dropWhile (== ' ') (reverse (dropWhile (== ' ') (reverse cleaned)))
     in if null trimmed then Nothing else Just trimmed
+
+-- | Whose name a claimed name repeats, ignoring case (L22-22): another
+-- contact's, or the user's own.
+data NameClash = ClashContact Fingerprint | ClashOwn
+    deriving stock (Eq, Show)
+
+-- | @nameClash own contacts peer name@: whether @name@, claimed by @peer@,
+-- is already somebody else's.  A contact's clash is told before our own.
+nameClash :: String -> [(Fingerprint, Maybe String)] -> Fingerprint -> String -> Maybe NameClash
+nameClash own contacts peer name =
+    case [ fp | (fp, Just n) <- contacts, fp /= peer, lower n == lower name ] of
+        fp : _ -> Just (ClashContact fp)
+        [] | lower own == lower name -> Just ClashOwn
+           | otherwise -> Nothing
+  where
+    lower = map Char.toLower
 
 -- | Lowercase hexadecimal encoding.
 toHex :: ByteString -> String

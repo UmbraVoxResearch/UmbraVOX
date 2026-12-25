@@ -37,6 +37,7 @@ runTests = do
         , testCapabilityDerivation
         , testRelayCodec
         , testControlPayloads
+        , testNameNotice
         , testAcceptNotice
         ]
     pure (and results)
@@ -147,6 +148,23 @@ testControlPayloads = do
         ( decodeRelayNotice (notice <> BS.singleton 0)
         , decodeRelayNotice (BS.init notice)
         , encodeRelayNotice (replicate 5 relay) )
+    pure (a && b)
+
+-- | The name notice (L22-22): 1 to 64 printable bytes, exact length.
+testNameNotice :: IO Bool
+testNameNotice = do
+    let tag = BS.pack [0xFF, 0x55, 0x56, 0x44, 0x4E, 0x01]
+        raw len body = tag <> BS.singleton len <> BS.pack body
+        a64 = replicate 64 'a'
+    a <- assertEq "1 and 64 round trip; 0 and 65 are not encoded"
+        (Just "a", Just a64, Nothing, Nothing, Just 71)
+        ( encodeNameNotice "a" >>= decodeNameNotice, encodeNameNotice a64 >>= decodeNameNotice
+        , encodeNameNotice "", encodeNameNotice (a64 ++ "a"), BS.length <$> encodeNameNotice a64 )
+    b <- assertEq "refused: len 0 or 65, wrong total, control, non-ASCII, padding, edge space, version"
+        (replicate 10 Nothing)
+        (map decodeNameNotice
+            [ raw 0 [], raw 65 (replicate 65 97), raw 2 [97], raw 1 [97, 98], raw 1 [27], raw 1 [0xE9]
+            , raw 2 [97, 32], raw 1 [10], BS.pack [0xFF, 0x55, 0x56, 0x44, 0x4E, 0x02, 1, 97], tag ])
     pure (a && b)
 
 -- | The acceptance notice (MVP-S05; wire value pending T01/T03 review):

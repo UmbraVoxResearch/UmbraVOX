@@ -20,6 +20,7 @@ module UmbraVox.App.SessionTrust
     , sessionShownName
     , nameSessions
     , clipShownName
+    , quotedName
     ) where
 
 import Data.IORef (readIORef)
@@ -123,3 +124,14 @@ clipShownName width shown
     (name, suffix) = splitAt (length rest - 9) rest
     room = max 0 (width - length mark)
     keep = min room (max 3 (room - 9))
+
+-- | A name somebody else chose (L22-22): printable ASCII, at most @n@
+-- characters, always quoted; nothing in it can close the quotes or draw a
+-- button.
+quotedName :: Int -> String -> String
+quotedName n name = "\"" ++ map plain (take n (filter (\ch -> ch >= ' ' && ch <= '~') name)) ++ "\""
+  where
+    plain '"' = '\''
+    plain '[' = '('
+    plain ']' = ')'
+    plain ch = ch

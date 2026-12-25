@@ -52,8 +52,8 @@ On the first start you are asked for two things.
 
 ### 3.1 Display name
 
-Your contacts see it, and your contact card carries it. Use plain ASCII, at
-most 64 characters. Leave it empty to get a random name. You can change it
+Your contacts see it, your contact card carries it, and it goes with every
+request you send with somebody's card. Use plain ASCII, at most 64 characters. Leave it empty to get a random name. You can change it
 later (F2, Settings, 2). It is not proof of who you are: anyone can use any
 name.
 
@@ -306,6 +306,7 @@ your contacts can connect.
    on that network with them.
 5. Choose **Send Request** (saves them and asks) or **Save only** (saves them
    and sends nothing). Saved people are **pending** until they accept.
+   Your display name goes with the request; the preview shows it.
 
 For a request to arrive, they must be running, with Requests set to CARD, and
 you must be able to reach them (section 5). The request is not kept for later:
@@ -322,11 +323,18 @@ F4, **Contact Requests** (or F5, **r**). Requests wait at most **10 minutes**,
 at most 16 at once; their messages are held unseen (at most 8). Choose
 **View**, then:
 
-- **Accept**: they become your contact, shown as **unverified**.
+- **Accept**: they become your contact, shown as **unverified**. The name on
+  the screen is stored with them, unless somebody else has it already.
 - **Decline**: the request closes. Nothing is kept.
 - **Block**: it closes and that identity cannot ask or connect again.
 
 Nothing is ever accepted for you.
+
+A request made with your card shows the name the sender **claims**. Anyone can
+claim any name: only the fingerprint tells you who it is. You get a warning if
+the name is that of another contact, or your own. A request from Find Nearby
+or to a typed address says **No name sent**; the name follows after you accept.
+If a name arrives only then, the status line says so.
 
 After you accept, the contact shows **Waiting for their app to confirm** until
 their app has answered. Nothing is sent before that and your draft is kept. If

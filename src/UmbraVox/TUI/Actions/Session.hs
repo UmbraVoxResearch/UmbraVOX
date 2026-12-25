@@ -1,6 +1,8 @@
 -- SPDX-License-Identifier: Apache-2.0
 module UmbraVox.TUI.Actions.Session
-    ( addSession, addSessionFor, addSessionSince, addRequestSession, addRequestSince, sendRelayNotice, sendAcceptNotice
+    ( addSession, addSessionFor, addSessionSince, addRequestSession, addRequestSince, sendRelayNotice
+    , sendAcceptNotice, sendCardName
+    , adoptLabel
     , addLoopbackSession, recvLoopTUI
     , directDialAllowed, refuseDirectInPenumbra
     , withDirectDial, abortDirectDials, DirectDialAborted(..)
@@ -11,7 +13,7 @@ module UmbraVox.TUI.Actions.Session
     , addSecureNotes
     ) where
 
-import UmbraVox.App.SessionTrust (sessionShownName)
+import UmbraVox.App.SessionTrust (quotedName, sessionShownName)
 import Control.Concurrent (forkIO, killThread, myThreadId, threadDelay)
 import Control.Concurrent.MVar (MVar, modifyMVar, newMVar, withMVar)
 import Control.Exception (IOException, bracket_, catch, onException, SomeException, throwIO, try)
@@ -47,16 +49,20 @@ import UmbraVox.Protocol.CBOR (encodeMessage)
 import UmbraVox.Protocol.ControlPayload
     ( decodeAcceptNotice, decodeRelayNotice, encodeAcceptNotice, encodeRelayNotice, isAcceptNotice
     , isControlPayload, isRelayNotice, isSessionStart, sessionStartPayload
-    , decodeDeliveryAck, encodeDeliveryAck, isDeliveryAck )
+    , decodeDeliveryAck, encodeDeliveryAck, isDeliveryAck, decodeNameNotice, encodeNameNotice, isNameNotice )
 import UmbraVox.App.Delivery
-import UmbraVox.App.Startup (acceptPersistentContact)
+import UmbraVox.App.Startup (acceptPersistentContact, adoptContactName)
+import qualified UmbraVox.Chat.Contacts as Contacts
+import UmbraVox.Chat.Contacts (contactState)
 import UmbraVox.Crypto.Signal.DoubleRatchet (RatchetError(..), RatchetState(..))
 import UmbraVox.Identity.Pin
-    (Fingerprint(..), InvRelay(..), deriveInvitationCapability, invitationMaxRelays)
+    (Fingerprint(..), InvRelay(..), deriveInvitationCapability, invitationMaxRelays, sanitizeDisplayName)
+import qualified UmbraVox.Identity.Pin as Pin
 import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Identity.Store
     ( ContactState(..), IdentityStore, StoredContact(..), identityStoreContacts, identityStoreSetContactRelays
-    , identityStoreIdentity, identityStoreSetContactCapability, lookupContact, storedAccepted )
+    , identityStoreIdentity, identityStoreSetContactCapability, lookupContact, storedAccepted
+    , NameRefusal(..), StoreError )
 import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..))
 import UmbraVox.Protocol.UTF8 (encodeStringUtf8, decodeUtf8String)
 import UmbraVox.Storage.Anthony (saveMessage, saveConversation)
@@ -500,6 +506,30 @@ receiveRelayNotice cfg sid payload = do
         (_, _, Nothing) -> logEvent cfg "relay.notice.refused" [("reason", "malformed")]
         _ -> logEvent cfg "relay.notice.refused" [("reason", "no pinned contact")]
 
+-- | Send our display name in a session (L22-22); nothing without one.
+sendNameNotice :: AppConfig -> SessionId -> SessionInfo -> IO ()
+sendNameNotice cfg sid si = do
+    own <- readIORef (cfgDisplayName cfg)
+    forM_ (sanitizeDisplayName own >>= encodeNameNotice) $ \notice -> do
+        sId <- localSenderId cfg
+        r <- sendOrQueue cfg sid sId si notice `catch` \(_ :: SomeException) -> pure SendUnavailable
+        logEvent cfg "name.sent" [("session_id", show sid), ("result", sendResultLabel r)]
+
+-- | Our name goes with a request made with a contact card (L22-22): only
+-- while the peer's row is pending and holds the card's token.  A request
+-- from Find Nearby or to a typed address has none and carries no name.
+sendCardName :: AppConfig -> SessionId -> IO ()
+sendCardName cfg sid = do
+    peers <- readIORef (cfgSessionPeers cfg)
+    sessions <- readIORef (cfgSessions cfg)
+    mStore <- readIORef (cfgIdentityStore cfg)
+    case (Map.lookup sid peers, Map.lookup sid sessions, mStore) of
+        (Just fpb, Just si, Just store) | isJust (siTransport si) -> do
+            row <- lookupContact (Fingerprint fpb) <$> identityStoreContacts store
+            let byCard c = scState c == ContactPending && not (BS.null (scCardToken c))
+            when (maybe False byCard row) (sendNameNotice cfg sid si)
+        _ -> pure ()
+
 -- | Tell the contact of a pinned session that we have accepted it (MVP-S04;
 -- 'UmbraVox.Protocol.ControlPayload.acceptNoticePayload').  Sent only in a
 -- session pinned to an accepted contact: at every session start (so an
@@ -522,6 +552,8 @@ sendAcceptNotice cfg sid = do
                         `catch` \(_ :: SomeException) -> pure SendUnavailable
                     logEvent cfg "relationship.accept.sent"
                         [("session_id", show sid), ("result", sendResultLabel r)]
+                    -- After it: their row is accepted when the name arrives.
+                    sendNameNotice cfg sid si
                 _ -> pure ()
         _ -> pure ()
 
@@ -709,15 +741,18 @@ recvLoopTUI
     -> IORef [HistoryEntry]
     -> Tracker
     -> IO ()
-recvLoopTUI cfg sid peerName t ref lock histRef tracker = go `catch` handler where
-    go = do
+recvLoopTUI cfg sid peerName t ref lock histRef tracker = do
+    names <- newIORef (NameSeen False False)
+    go names `catch` handler
+  where
+    go names = do
         lenBs <- anyRecv t 4
         if BS.length lenBs < 4
             then markDisconnected "transport.peer_disconnected" "  [Peer disconnected]"
             else do
                 -- The length is the peer's: checked before anything is read.
-                maybe refuseFrame receive (frameLength lenBs)
-    receive len = do
+                maybe refuseFrame (receive names) (frameLength lenBs)
+    receive names len = do
                 payload <- anyRecv t len
                 result <- withMVar lock $ \_ -> do
                     session <- readIORef ref
@@ -729,11 +764,11 @@ recvLoopTUI cfg sid peerName t ref lock histRef tracker = go `catch` handler whe
                             writeIORef ref session'
                             pure (Just plaintext)
                 case result of
-                    Nothing -> addHistory histRef [noteEntry "  [Decryption failed]"] >> go
+                    Nothing -> addHistory histRef [noteEntry "  [Decryption failed]"] >> go names
                     Just plaintext | isControlPayload plaintext -> do
-                        receiveControl cfg sid histRef tracker plaintext
+                        receiveControl cfg sid histRef tracker names plaintext
                         flushPending cfg sid
-                        go
+                        go names
                     Just plaintext -> do
                         now <- timestamp
                         let content = either (const "[invalid UTF-8 message]") id (payloadHistoryText plaintext)
@@ -745,7 +780,7 @@ recvLoopTUI cfg sid peerName t ref lock histRef tracker = go `catch` handler whe
                         when (shown && visibleText plaintext) $ do
                             mid <- messageId payload
                             noteReceived tracker mid >>= (`when` startAcks cfg sid tracker)
-                        go
+                        go names
     -- A placeholder or an invalid or blank text is not acknowledged.
     visibleText plaintext = case payloadHistoryText plaintext of
         Right s -> ackable s && not (encodeStringUtf8 "/file:" `BS.isPrefixOf` plaintext)
@@ -770,8 +805,10 @@ recvLoopTUI cfg sid peerName t ref lock histRef tracker = go `catch` handler whe
         addHistory histRef [noteEntry banner]
 
 -- | A control payload: never shown; an unknown one is logged and dropped.
-receiveControl :: AppConfig -> SessionId -> IORef [HistoryEntry] -> Tracker -> BS.ByteString -> IO ()
-receiveControl cfg sid histRef tracker plaintext
+receiveControl :: AppConfig -> SessionId -> IORef [HistoryEntry] -> Tracker -> IORef NameSeen
+               -> BS.ByteString -> IO ()
+receiveControl cfg sid histRef tracker names plaintext
+    | isNameNotice plaintext = receiveNameNotice cfg sid names plaintext
     | isRelayNotice plaintext = receiveRelayNotice cfg sid plaintext
     | isAcceptNotice plaintext = receiveAcceptNotice cfg sid histRef plaintext
     | isDeliveryAck plaintext = case decodeDeliveryAck plaintext of
@@ -779,6 +816,54 @@ receiveControl cfg sid histRef tracker plaintext
         Just ids -> acknowledged tracker ids >>= \ns -> setState histRef ns Delivered
     | otherwise = unless (isSessionStart plaintext) $
         logEvent cfg "session.control.unknown" [("session_id", show sid)]
+
+-- | What a session has already done about name notices, so that repeats
+-- write no store and no log line.
+data NameSeen = NameSeen
+    { nsMalformed :: !Bool   -- ^ a malformed one was logged
+    , nsSettled   :: !Bool   -- ^ the accepted contact's row was decided
+    }
+
+-- | A name notice (L22-22).  On a pending request the first name is kept
+-- with the request; it is no held message.  On an accepted contact it is
+-- taken only where the contact has none ('adoptContactName'), and the
+-- status line says so: no screen showed it.  The name is never logged.
+receiveNameNotice :: AppConfig -> SessionId -> IORef NameSeen -> BS.ByteString -> IO ()
+receiveNameNotice cfg sid names payload = case decodeNameNotice payload of
+    Nothing -> do
+        first <- atomicModifyIORef' names (\s -> (s { nsMalformed = True }, not (nsMalformed s)))
+        when first $ logEvent cfg "name.refused" [("session_id", show sid), ("reason", "malformed")]
+    Just name -> do
+        claimed <- atomicModifyIORef' (cfgRequests cfg) $ \m -> case Map.lookup sid m of
+            Just r | isNothing (prClaimedName r) ->
+                (Map.insert sid r { prClaimedName = Just name } m, Just True)
+            Just _ -> (m, Just False)
+            Nothing -> (m, Nothing)
+        case claimed of
+            Just fresh -> when fresh $ logEvent cfg "request.name.received" [("session_id", show sid)]
+            Nothing -> settled <$> readIORef names >>= \done -> unless done (contactName name)
+  where
+    settled = nsSettled
+    contactName name = do
+        peers <- readIORef (cfgSessionPeers cfg)
+        cl <- readIORef (cfgContacts cfg)
+        forM_ (Fingerprint <$> Map.lookup sid peers) $ \fp ->
+            when (maybe False ((== ContactAccepted) . contactState) (Contacts.lookupContact fp cl)) $ do
+                atomicModifyIORef' names (\s -> (s { nsSettled = True }, ()))
+                res <- adoptContactName cfg fp name
+                logEvent cfg "contact.name" [("session_id", show sid), ("result", adoptLabel res)]
+                when (res == Right Nothing) $ writeIORef (cfgNameNotice cfg)
+                    (Just (Pin.shortFingerprint fp ++ " gave the name " ++ quotedName 64 name
+                        ++ " (not checked)"))
+
+-- | What the log says of 'adoptContactName': never the name.
+adoptLabel :: Either StoreError (Maybe NameRefusal) -> String
+adoptLabel r = case r of
+    Right Nothing -> "stored"
+    Right (Just NameNotAccepted) -> "not accepted"
+    Right (Just NameHeld) -> "has a name"
+    Right (Just (NameTaken _)) -> "clash"
+    Left _ -> "not saved"
 
 -- | The acknowledging thread of a session: after a random 0.2 to 1.0 s,
 -- up to 'maxAckIds' ids at a time, until none is left.  A failed send

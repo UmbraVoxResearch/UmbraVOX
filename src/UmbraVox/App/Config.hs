@@ -112,6 +112,9 @@ data PendingRequest = PendingRequest
       -- ^ came with our contact card's knock
     , prByNearby :: !Bool
       -- ^ came from a nearby user (our announced ID)
+    , prClaimedName :: !(Maybe String)
+      -- ^ the display name the requester sent (L22-22): a claim, the first
+      -- one wins, never logged
     , prSession :: !SessionInfo
     }
 
@@ -289,4 +292,7 @@ data AppConfig = AppConfig
     , cfgLookupCache         :: IORef LookupCache
       -- ^ N3: what recent lookups found (memory only; cleared at lock,
       -- offline, discovery off and relay-only).
+    , cfgNameNotice          :: IORef (Maybe String)
+      -- ^ A status line waiting to be shown: a contact's name was taken
+      -- that no screen had shown (L22-22).  Cleared at lock.
     }

@@ -24,12 +24,14 @@ import Data.Time.Clock.POSIX (getPOSIXTime)
 import UmbraVox.App.Startup (removePersistentContact)
 import UmbraVox.Chat.Contacts
     (Contact(..), contactListToList, lookupContact)
-import UmbraVox.Identity.Pin (Fingerprint(..), identityFingerprint, shortFingerprint)
+import UmbraVox.App.SessionTrust (quotedName)
+import UmbraVox.Identity.Pin
+    (Fingerprint(..), NameClash(..), identityFingerprint, nameClash, shortFingerprint)
 import qualified UmbraVox.Identity.Store as Store
 import UmbraVox.Identity.Store (ContactState(..))
 import UmbraVox.TUI.Contacts.View
 import UmbraVox.TUI.IdentityWarning (fingerprintRows)
-import UmbraVox.TUI.Requests (acceptRequest, blockRequest, ignoreRequest)
+import UmbraVox.TUI.Requests (acceptRequestShown, blockRequest, ignoreRequest)
 import UmbraVox.TUI.RuntimeNetwork (connectToContact)
 import UmbraVox.TUI.Types
 
@@ -66,8 +68,10 @@ entryLine :: AppState -> (Int, Entry) -> IO String
 entryLine _ (n, Incoming _ r) = do
     fp <- requestFingerprint r
     age <- minutesSince (prSince r)
-    pure (show n ++ ". IN  " ++ maybe "????????" shortFingerprint fp ++ " from "
-        ++ safeText 21 (prAddress r) ++ ", " ++ age ++ (if prByNearby r then ", nearby" else ""))
+    let who = maybe (" from " ++ safeText 21 (prAddress r))
+            (\name -> " claims " ++ claimedName 24 (Just name)) (prClaimedName r)
+    pure (show n ++ ". IN  " ++ maybe "????????" shortFingerprint fp ++ who
+        ++ ", " ++ age ++ (if prByNearby r then ", nearby" else ""))
 entryLine _ (n, Outgoing c) =
     pure (show n ++ ". OUT " ++ shortFingerprint (contactFingerprint c) ++ " "
         ++ claimedName 24 (contactDisplayName c))
@@ -99,6 +103,7 @@ incomingView st sid = do
             fp <- requestFingerprint r
             held <- length <$> readIORef (siHistory (prSession r))
             age <- minutesSince (prSince r)
+            claim <- claimRows st fp (prClaimedName r)
             let answer act = do
                     leaveModal st
                     done <- act (asConfig st) sid
@@ -106,6 +111,7 @@ incomingView st sid = do
                 body =
                     [ "Somebody asks to become your contact."
                     , "Fingerprint:" ] ++ map ("  " ++) (maybe ["(malformed)"] fingerprintRows fp) ++
+                    claim ++
                     [ "From: " ++ safeText 40 (prAddress r)
                     , "With your contact card: " ++ (if prByCard r then "yes" else "no")
                         ++ (if prByNearby r then " (nearby user)" else "")
@@ -114,8 +120,30 @@ incomingView st sid = do
                     , "NOT verified: compare the fingerprint over"
                     , "another channel before you trust it." ]
             showModal st (plainModal ("request-" ++ show sid) "Contact Request" body
-                [ ("Accept", answer acceptRequest), ("Decline", answer ignoreRequest)
+                [ ("Accept", answer (\cfg -> acceptRequestShown cfg (prClaimedName r)))
+                , ("Decline", answer ignoreRequest)
                 , ("Block", answer blockRequest), ("Back", listView st 0) ])
+
+-- | What the request details say of the claimed name, with the warning
+-- when it is somebody else's (L22-22).
+claimRows :: AppState -> Maybe Fingerprint -> Maybe String -> IO [String]
+claimRows _ _ Nothing = pure ["No name sent."]
+claimRows st fp (Just name) = do
+    own <- readIORef (cfgDisplayName (asConfig st))
+    contacts <- contactListToList <$> readIORef (cfgContacts (asConfig st))
+    let rows = [ (contactFingerprint c, contactDisplayName c) | c <- contacts ]
+        clash = fp >>= \peer -> nameClash own rows peer name
+        shown = "Claims to be: " ++ quotedName 64 name ++ " (not checked)"
+        claim
+            | length shown <= 70 = [shown]
+            | otherwise = ["Claims to be (not checked):", "  " ++ quotedName 64 name]
+    pure (claim ++ maybe [] warning clash)
+  where
+    warning ClashOwn = ["WARNING: that is your own name.", "This request has a DIFFERENT identity."]
+    warning (ClashContact other) =
+        [ "WARNING: you already have a contact named"
+        , quotedName 40 name ++ " (" ++ shortFingerprint other ++ ")."
+        , "This request has a DIFFERENT identity." ]
 
 -- | The pending contact @fp@, if it still is one.
 stillPending :: AppState -> Fingerprint -> IO (Maybe Contact)
@@ -131,11 +159,12 @@ whilePending st fp act =
 outgoingView :: AppState -> Fingerprint -> IO ()
 outgoingView st fp = whilePending st fp $ \c -> do
     sendable <- hasRoute st fp
+    nameRows <- if sendable then routedByCard st fp >>= goingName st else pure []
     let body =
             [ "Claimed name (untrusted): " ++ claimedName 24 (contactDisplayName c)
             , "Fingerprint:" ] ++ map ("  " ++) (fingerprintRows fp) ++
             "" : if sendable
-                then ["Not accepted yet. You can send the request again."]
+                then "Not accepted yet. You can send the request again." : nameRows
                 else ["No contact card or address is stored, so no", "request can be sent: add their contact card."]
         resend = whilePending st fp (\_ -> leaveModal st >> connectToContact st fp)
     showModal st (plainModal ("outgoing-" ++ shortFingerprint fp) "Outgoing Request" body
@@ -146,12 +175,25 @@ outgoingView st fp = whilePending st fp $ \c -> do
 -- address request) to the stored address.
 hasRoute :: AppState -> Fingerprint -> IO Bool
 hasRoute st fp = do
-    mStore <- readIORef (cfgIdentityStore (asConfig st))
-    rows <- maybe (pure []) Store.identityStoreContacts mStore
-    pure (maybe False routed (Store.lookupContact fp rows))
-
+    row <- storedRow st fp
+    pure (maybe False routed row)
   where
     routed c = not (BS.null (Store.scCardToken c)) || not (null (Store.scEndpoints c))
+
+-- | The request goes by their card.
+routedByCard :: AppState -> Fingerprint -> IO Bool
+routedByCard st fp = maybe False (not . BS.null . Store.scCardToken) <$> storedRow st fp
+
+storedRow :: AppState -> Fingerprint -> IO (Maybe Store.StoredContact)
+storedRow st fp = do
+    mStore <- readIORef (cfgIdentityStore (asConfig st))
+    rows <- maybe (pure []) Store.identityStoreContacts mStore
+    pure (Store.lookupContact fp rows)
+
+-- | What goes with it: with a card our name, else nothing before they accept.
+goingName :: AppState -> Bool -> IO [String]
+goingName st True = nameGoesRows <$> readIORef (cfgDisplayName (asConfig st))
+goingName _ False = pure [nameAfterAccept]
 
 confirmCancel :: AppState -> Fingerprint -> IO ()
 confirmCancel st fp = whilePending st fp $ \_ ->
