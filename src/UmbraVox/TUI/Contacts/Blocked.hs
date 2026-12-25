@@ -69,8 +69,8 @@ confirmUnblock :: AppState -> Fingerprint -> IO ()
 confirmUnblock st fp = whileBlocked st fp $ \_ ->
     showModal st (plainModal ("unblock-" ++ shortFingerprint fp) "Unblock"
         [ "Unblock " ++ shortFingerprint fp ++ "?"
-        , "They can send a request again. They do not"
-        , "become your contact and are not verified." ]
+        , "Unblocking lets them ask again; it does not"
+        , "make them a contact." ]
         [ ("Unblock now", unblock st fp), ("Back", detailView st fp) ])
 
 unblock :: AppState -> Fingerprint -> IO ()

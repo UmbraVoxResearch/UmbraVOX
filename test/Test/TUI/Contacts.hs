@@ -438,6 +438,8 @@ testClaimRows = do
     claim sid2 "owner"
     ownWarned <- open own
     _ <- press (pSt me) "Decline"
+    declined <- status (pSt me)
+    e <- assertEq "Decline says they can ask again" "Declined. They can ask again." declined
     second <- mkIdentity
     sid3 <- addRequest me (fst second) "192.0.2.3"
     claim sid3 (replicate 64 'W')
@@ -454,7 +456,7 @@ testClaimRows = do
     z <- adoptContactName cfg (snd first) "Other"
     d <- assertEq "the second of one name is refused; a stored name is never replaced"
         (Right Nothing, Right (Just (NameTaken (ClashContact (snd first)))), Right (Just NameHeld)) (x, y, z)
-    pure (a && b && c && d)
+    pure (a && b && c && d && e)
 
 -- | Offer a request of the identity to @cfg@, as a finished handshake
 -- does: 'True' when admitted.

@@ -1,3 +1,16 @@
+Findings of the second usability session (2026-12-25; UNRELEASED)
+- When a contact cannot be reached while a chat or your notes are open, a box
+  says so and what to do, with "Try again".
+- After a lock and at the start the app names the contacts it has kept.
+- Typing while the chat list has the keyboard says "Press Tab to write a
+  message"; a dialog shows its keys in its border.
+- Clearer texts: new request, confirmation ("Confirmed, not verified: Sam"),
+  generated passphrase on a line of its own, blocking, declining, a safety
+  number that does not match, and what a reset means for your contacts.
+- Fixed: when the other side closes the connection, for instance because your
+  request is already waiting there, the app no longer speaks of a possible
+  attack. A wrong confirmation is still reported as one.
+
 Finding a contact's address (2026-12-25; UNRELEASED)
 - Fixed: a contact's current address is found even when the nearest node of the
   discovery network holds an old or a forged record and another node has the

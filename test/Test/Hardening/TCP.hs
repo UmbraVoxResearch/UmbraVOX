@@ -824,7 +824,7 @@ testCardRequestAccepted = do
     (`finally` requestCleanup alice bob listenerTid) $ do
         uri <- bobCard bob port
         dialWithCard alice uri
-        st <- waitForStatusLine bob "Contact request from" 5000
+        st <- waitForStatusLine bob "New request:" 5000
         _ <- waitForSessionCount alice 1 5000
         bobIk <- maybe (ioError (userError "bob has no identity")) pure =<< readIORef (cfgIdentity (asConfig bob))
         aliceIk <- maybe (ioError (userError "alice has no identity")) pure =<< readIORef (cfgIdentity (asConfig alice))
@@ -847,7 +847,7 @@ testCardRequestAccepted = do
         pending <- Map.size <$> readIORef (cfgRequests (asConfig bob))
         bobContact <- storedContactFor bob aliceIk
         a <- assertEq "requests card: a holder of the card is a request, not in the session list" (True, 0)
-            ("Contact request from" `isInfixOf` st, listed)
+            ("New request:" `isInfixOf` st, listed)
         b <- assertEq "the dialer's row is PENDING with the card's token; the session is marked [?]; \
 \                       \no file goes to it; a pending contact cannot be verified"
             (Just (ContactPending, False, 16), True, True, Left StoreNotAccepted)
@@ -919,7 +919,7 @@ testAcceptanceSharesRelays = do
                     dialWithCard alice uri
                 Just answer -> do
                     dialWithCard alice uri
-                    _ <- waitForStatusLine bob "Contact request from" 5000
+                    _ <- waitForStatusLine bob "New request:" 5000
                     _ <- waitForSessionCount alice 1 5000
                     threadDelay 500000
                     void (answerFirst 0 answer (asConfig bob))
@@ -944,7 +944,7 @@ testCardRequestName = do
         writeIORef (cfgDebugLogPath (asConfig bob)) logPath
         uri <- bobCard bob port
         dialWithCard alice uri
-        _ <- waitForStatusLine bob "Contact request from" 5000
+        _ <- waitForStatusLine bob "New request:" 5000
         claimed <- waitForClaim bob 5000
         sendHeld alice 10
         sendName alice "Somebody Else"
@@ -984,7 +984,7 @@ testCardRequestLateName = do
         writeIORef (cfgDisplayName (asConfig alice)) "Robin"
         uri <- bobCard bob port
         dialWithCard alice uri
-        _ <- waitForStatusLine bob "Contact request from" 5000
+        _ <- waitForStatusLine bob "New request:" 5000
         _ <- waitForClaim bob 5000
         _ <- answerFirst 0 (\cfg -> acceptRequestShown cfg Nothing) (asConfig bob)
         aliceIk <- maybe (ioError (userError "alice has no identity")) pure
@@ -1046,7 +1046,7 @@ testRequestBlocked = do
     (`finally` requestCleanup alice bob listenerTid) $ do
         uri <- bobCard bob port
         dialWithCard alice uri
-        _ <- waitForStatusLine bob "Contact request from" 5000
+        _ <- waitForStatusLine bob "New request:" 5000
         answer <- answerFirst 0 blockRequest (asConfig bob)
         cleanupSessions alice
         writeIORef (asStatusMsg bob) ""
@@ -1173,7 +1173,7 @@ testCardRequestInTwilight = do
         writeIORef (asDialogMode alice) (Just DlgNewConn)
         handleNewConnDlg alice (KeyChar '2')
         feedPrompt alice uri
-        st <- waitForStatusLine bob "Contact request from" 5000
+        st <- waitForStatusLine bob "New request:" 5000
         _ <- waitForSessionCount alice 1 5000
         threadDelay 200000
         byCard <- map prByCard . Map.elems <$> readIORef (cfgRequests (asConfig bob))
@@ -1182,7 +1182,7 @@ testCardRequestInTwilight = do
         left <- Map.size <$> readIORef (cfgRequests (asConfig bob))
         a <- assertEq "requests card refuses a stranger; a card holder is a request (by card)"
             (True, True, [True])
-            ("without a contact's knock" `isInfixOf` stranger, "Contact request from" `isInfixOf` st, byCard)
+            ("without a contact's knock" `isInfixOf` stranger, "New request:" `isInfixOf` st, byCard)
         b <- assertEq "the card holder stores the card's identity PENDING with the card's token, UNVERIFIED"
             (Just (ContactPending, False, 16))
             ((\x -> (scState x, scVerified x, BS.length (scCardToken x))) <$> bobOnAlice)
@@ -1201,14 +1201,14 @@ testCardRequestInTwilight = do
         d <- assertEq "Add contact with a card stores it pending with its token; importing sends nothing (UAT-04)"
             (Just (ContactPending, False, 16), False)
             ( (\x -> (scState x, scVerified x, BS.length (scCardToken x))) <$> imported
-            , "Contact request from" `isInfixOf` silent )
+            , "New request:" `isInfixOf` silent )
         -- Finding WF-01 (UAT-06): connecting to the pending contact sends the
         -- card request (it used to take the contact path, which refused it).
         writeIORef (cfgRequestPolicy (asConfig bob)) RequestsCard
         mapM_ (connectToContact carol . scFingerprint) imported
-        viaPending <- waitForStatusLine bob "Contact request from" 5000
+        viaPending <- waitForStatusLine bob "New request:" 5000
         e <- assertEq "a pending card contact connects by sending its card request" True
-            ("Contact request from" `isInfixOf` viaPending)
+            ("New request:" `isInfixOf` viaPending)
         cleanupSessions carol
         pure (a && b && c && d && e)
 
@@ -1284,7 +1284,7 @@ testCardRequestViaReachRecord = do
                     -- if that time had passed.
                     clearLookupCache (cfgLookupCache (asConfig alice))
                     dialWithCard alice uri
-                    arrived <- waitForStatusLine bob "Contact request from" 15000
+                    arrived <- waitForStatusLine bob "New request:" 15000
                     connected <- waitForSessionCount alice 1 5000
                     sent <- waitForStatusLine alice "Request sent #" 5000
                     a <- assertEq "nothing published: the dial says so, and no request reaches Bob" (True, True)
@@ -1293,7 +1293,7 @@ testCardRequestViaReachRecord = do
                         (True, 0) ("Internet discovery is off" `isInfixOf` offline, carolSessions)
                     c <- assertEq "both DHT nodes up; published under the card's slot; the request arrives"
                         (True, True, True, True, True)
-                        (isRight rBob, isRight rAlice, pub, "Contact request from" `isInfixOf` arrived, connected)
+                        (isRight rBob, isRight rAlice, pub, "New request:" `isInfixOf` arrived, connected)
                     d <- assertEq "the dialer's status says the request was sent" True
                         ("Request sent #" `isInfixOf` sent)
                     pure (a && b && c && d)
@@ -1415,12 +1415,12 @@ testLearnedAddressPublished = do
                             threadDelay 300000
                             writeIORef (asStatusMsg bob) ""
                             dialWithCard alice uri
-                            arrived <- waitForStatusLine bob "Contact request from" 15000
+                            arrived <- waitForStatusLine bob "New request:" 15000
                             sent <- waitForStatusLine alice "Request sent #" 5000
                             d <- assertEq "the record names the learned address; published; both DHT nodes up; \
     \the request arrives through it"
                                 (True, True, True, True, True)
-                                (named, pub, isRight rAlice, "Contact request from" `isInfixOf` arrived
+                                (named, pub, isRight rAlice, "New request:" `isInfixOf` arrived
                                 , "Request sent #" `isInfixOf` sent)
                             pure (a && b && b2 && c && c2 && d)
             stopDHTService dsv
@@ -1551,7 +1551,7 @@ testAcceptNoticeOnRequestIgnored = do
             , scState = ContactPending, scCardToken = BS.empty }
         uri <- bobCard bob port
         dialWithCard alice uri
-        st <- waitForStatusLine bob "Contact request from" 5000
+        st <- waitForStatusLine bob "New request:" 5000
         up <- waitForSessionCount alice 1 5000
         aliceRow <- storedContactFor alice bobIk
         accepted <- maybe (pure (Left StoreNotAccepted)) (acceptPersistentContact (asConfig alice)) aliceRow
@@ -1562,7 +1562,7 @@ testAcceptNoticeOnRequestIgnored = do
         pending <- Map.size <$> readIORef (cfgRequests (asConfig bob))
         a <- assertEq "a notice on a request session: Bob's row stays pending, the request stays open"
             (Right (), True, True, Right (), 1, Just (ContactPending, BS.empty), 1)
-            ( pend, "Contact request from" `isInfixOf` st, up, accepted, length sids
+            ( pend, "New request:" `isInfixOf` st, up, accepted, length sids
             , (\x -> (scState x, scCapability x)) <$> row, pending )
         _ <- answerFirst 0 acceptRequest (asConfig bob)
         row2 <- waitForStored bob aliceIk ((== ContactAccepted) . scState) 5000

@@ -5,7 +5,7 @@ module Test.TUI.Ascii (runTests) where
 import Control.Exception (bracket)
 import Control.Monad (forM)
 import Data.Char (ord)
-import Data.IORef (readIORef, writeIORef)
+import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (isInfixOf)
 import GHC.IO.Handle (hDuplicate, hDuplicateTo)
 import System.Directory (removeFile)
@@ -102,12 +102,16 @@ testQuestion = do
             writeIORef (cfgRequestPolicy cfg) RequestsNone
             writeIORef (cfgAdvertisedEndpoints cfg) []
             open <- inboundPathOpen cfg
-            firstStartQuestion (pure answer) (const (pure ())) st
+            said <- newIORef []
+            firstStartQuestion (pure answer) (\l -> modifyIORef' said (++ [l])) st
+            first <- take 1 <$> readIORef said
             now <- readIORef (cfgRequestPolicy cfg)
             later <- inboundPathOpen cfg
             listener <- readIORef (cfgListenerThread cfg)
             assertEq ("answer " ++ show answer ++ ": the setting; nothing started")
                 (expected, False, False, True) (now, open, later, null listener)
+                >>= \ok -> (&& ok) <$> assertEq "first: what the card is"
+                    ["  Your contact card is what you give to people so that they can reach you."] first
     pure (and results)
 
 -- | With an endpoint in the configuration the path is open whatever is

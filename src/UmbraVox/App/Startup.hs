@@ -425,11 +425,10 @@ passphraseOrStoreFatal e = storeFatal e
 identityStorePassphraseGuidance :: [String]
 identityStorePassphraseGuidance =
     [ "  Creating a new encrypted identity store."
-    , "  Its key is derived from the passphrase by a single fast hash (no slow"
-    , "  key stretching until a later release), so anyone who copies the store"
-    , "  file can try passphrases offline very quickly. A weak passphrase is"
-    , "  refused: use the generated one (leave the entry empty) or at least six"
-    , "  random diceware words, never a phrase you have read or used."
+    , "  Its key is derived from the passphrase by a fast method, so anyone who"
+    , "  copies the store file can try passphrases offline very quickly. A weak"
+    , "  passphrase is refused: use the generated one (leave the entry empty) or"
+    , "  at least six random words, never a phrase you have read or used."
     , "  It cannot be recovered: losing it loses this identity."
     ]
 
@@ -483,7 +482,7 @@ confirmGenerated pw attempts prompt say
     | attempts <= 0 = Nothing <$ zeroAndFree pw
     | otherwise = do
         phrase <- C8.unpack <$> toByteString pw
-        say (generatedPassphraseLine phrase)
+        mapM_ say (generatedPassphraseLines phrase)
         say "  Type it to confirm (no echo)."
         same <- entryEquals pw =<< prompt
         if same
@@ -492,10 +491,13 @@ confirmGenerated pw attempts prompt say
                 say "  That is not the generated passphrase; here it is again."
                 confirmGenerated pw (attempts - 1) prompt say
 
-generatedPassphraseLine :: String -> String
-generatedPassphraseLine phrase =
-    "  Generated passphrase (shown once; write it down, a terminal keeps a"
-    ++ " scrollback): " ++ phrase
+-- | The phrase on a line of its own, so that no word of it is cut at 80
+-- columns.
+generatedPassphraseLines :: String -> [String]
+generatedPassphraseLines phrase =
+    [ "  Generated passphrase (shown once; write it down):"
+    , "    " ++ phrase
+    , "  A terminal keeps a scrollback." ]
 
 -- | Whether a prompt answer is a typed passphrase equal to @pw@.
 entryEquals :: SecureBytes -> Maybe PassphraseEntry -> IO Bool

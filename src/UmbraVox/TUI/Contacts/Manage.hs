@@ -186,7 +186,10 @@ mismatch st fp = withAccepted st fp $ \_ -> do
         , either (const "The old verified mark could NOT be removed.")
                  (const "This contact is not marked verified.") r
         , "Do not send anything private until you know"
-        , "why. Remove or Block are on the contact." ]
+        , "why. Remove or Block are on the contact."
+        , "Ask them again over another channel and compare"
+        , "once more; if it still differs, someone may be"
+        , "in between." ]
         [ ("Back", detailView st fp) ])
 
 -- Remove and Block ------------------------------------------------------------

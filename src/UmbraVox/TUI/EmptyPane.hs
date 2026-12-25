@@ -8,9 +8,11 @@ module UmbraVox.TUI.EmptyPane
     ) where
 
 import Data.IORef (readIORef)
+import Data.List (intercalate)
 import Data.Maybe (fromMaybe, isJust)
 
 import UmbraVox.App.Config (AppConfig(..))
+import UmbraVox.App.SessionTrust (contactShownName)
 import UmbraVox.Chat.Contacts (Contact(..), ContactList, contactListToList, lookupContact)
 import UmbraVox.Identity.Pin (Fingerprint, shortFingerprint)
 
@@ -26,13 +28,25 @@ emptyPaneLines cfg = do
 openLines :: Bool -> Bool -> ContactList -> [String]
 openLines closed saved contacts
     | closed = ["No open chats. Locking closed them."]
-        ++ ["Messages were not saved." | not saved] ++ next
+        ++ ["Messages were not saved." | not saved] ++ next ++ keptLines contacts
     | null (contactListToList contacts) = next
-    | otherwise = "No open chats." : next
+    | otherwise = "No open chats." : next ++ keptLines contacts
   where
     next
         | null (contactListToList contacts) = ["No contacts yet.", "Press F4 to add one."]
         | otherwise = ["Press Ctrl+N to open a chat with a contact."]
+
+-- | That the contacts are still there: at most five names, then a count.
+keptLines :: ContactList -> [String]
+keptLines contacts
+    | null names = []
+    | otherwise = ["Your contacts are kept: " ++ intercalate ", " (take shownNames names) ++ more]
+  where
+    names = [ contactShownName contacts (contactFingerprint c) | c <- contactListToList contacts ]
+    shownNames = 5
+    more
+        | length names > shownNames = " and " ++ show (length names - shownNames) ++ " more"
+        | otherwise = ""
 
 -- | 'Nothing' when @fp@ is no longer a contact.  Only for a contact that
 -- could not be reached: another identity, a block and relay-only have

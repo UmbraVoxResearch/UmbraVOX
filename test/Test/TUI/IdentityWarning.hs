@@ -11,6 +11,7 @@ import Control.Monad (forever, void, when)
 import qualified Data.ByteString as BS
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (find, isInfixOf, isPrefixOf)
+import Data.Maybe (isNothing)
 import qualified Data.Map.Strict as Map
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import System.Directory (createDirectoryIfMissing, removeFile)
@@ -23,7 +24,7 @@ import UmbraVox.App.Startup (addPendingContact, addPersistentContact, syncContac
 import UmbraVox.Crypto.SecureBytes (fromByteString, toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Identity.Pin
-    (Fingerprint(..), InvEndpoint(..), deriveInvitationCapability, identityFingerprint)
+    (Fingerprint(..), InvEndpoint(..), deriveInvitationCapability, identityFingerprint, shortFingerprint)
 import UmbraVox.Identity.Store
     ( BlockedKey(..), ContactState(..), IdentityStore, StoredContact(..), createIdentityStore
     , identityStoreBlock, identityStoreContacts )
@@ -44,7 +45,8 @@ import UmbraVox.TUI.Input (closeDialog, handleDialog, handleNormal)
 import UmbraVox.TUI.Layout (calcLayout)
 import UmbraVox.TUI.Modal (modalLines)
 import UmbraVox.TUI.RuntimeNetwork
-    (connectGroupPeers, connectToContact, connectToPeer, connectWithCard, startListenerIfNeeded)
+    ( connectGroupPeers, connectToContact, connectToPeer, connectWithCard, redialContact
+    , startListenerIfNeeded )
 import UmbraVox.TUI.Text (displayWidth)
 import UmbraVox.TUI.Types
 
@@ -54,7 +56,8 @@ runTests = withLoopback $ do
     and <$> sequence
         [ testTypedMismatch, testTypedUnknownStillLearns, testGoodRouteAfterBad, testOnlyBadRoute
         , testContactRelay, testCardDirect, testCardRelay, testGroupPeer, testBlockedNeverDialled
-        , testBlockDuringDial, testUnreachable, testClosedDialNoLookup, testWarningDialog, testWarningWaitsAndLock
+        , testBlockDuringDial, testUnreachable, testUnreachableBesideChat, testClosedDialNoLookup, testWarningDialog
+        , testWarningWaitsAndLock
         , testSafetyNumberAgrees ]
 
 -- Peers -------------------------------------------------------------------
@@ -506,6 +509,62 @@ testUnreachable = do
         assertEq "another identity: the warning, not the pane text" (True, Nothing) (came, said)
     pure (a && b)
 
+-- | Beside an open chat the pane cannot say it: a dialog does, after a
+-- dial the user asked for, and never over a dialog or a menu.
+testUnreachableBesideChat :: IO Bool
+testUnreachableBesideChat = do
+    me <- mkPeer "beside-me"
+    bob <- mkPeer "beside-bob"
+    let st = pSt me
+        cfg = asConfig st
+        short = shortFingerprint (pFp bob)
+        failedStatus = "Endpoints of Dana did not connect"
+        dial how = writeIORef (asStatusMsg st) "" >> how st (pFp bob) >> statusSoon me "did not connect"
+    addPersistentContact cfg (row bob ContactAccepted [local 19696]) { scName = Just "Dana" }
+        >>= either (ioError . userError . show) pure
+    _ <- addTestSession cfg "Private Notes"
+    writeIORef (asLayout st) lay80
+    said <- dial connectToContact
+    status0 <- status me
+    opened <- waitFor 5000 (viewIs me "unreachable-")
+    a <- assertEq "status names the contact; the dialog opens" (True, True, True)
+        (said, failedStatus `isInfixOf` status0, opened)
+    b <- if not opened then pure False else do
+        Just m <- openModal me
+        whole <- fits m
+        mapM_ (handleDialog st) [KeyChar 't', KeyChar ' ', KeyEnter]
+        still <- viewIs me "unreachable-"
+        text <- body me
+        x <- assertEq "nothing selected; letters and Enter do nothing" (Nothing, ["Try again"], True)
+            (mdSelected m, map fst (mdActions m), still)
+        y <- assertEq "who and what to do" (True, True, True)
+            ( ("Dana (" ++ short ++ ") cannot be reached.") `isInfixOf` text
+            , "Update addresses" `isInfixOf` text, "in person" `isInfixOf` text )
+        -- Try again: Close is the first Tab, "Try again" the second.
+        writeIORef (asStatusMsg st) ""
+        mapM_ (handleDialog st) [KeyTab, KeyTab, KeyEnter]
+        again <- statusSoon me "did not connect"
+        back <- waitFor 5000 (viewIs me "unreachable-")
+        z <- assertEq "Try again dials the same contact again" (True, True) (again, back)
+        pure (and [whole, x, y, z])
+    closeDialog st
+    redialled <- dial redialContact
+    threadDelay 300000
+    none <- openModal me
+    c <- assertEq "an automatic redial opens nothing" (True, True) (redialled, isNothing none)
+    writeIORef (asMenuOpen st) (Just MenuHelp)
+    menuSaid <- dial connectToContact
+    threadDelay 300000
+    overMenu <- openModal me
+    writeIORef (asMenuOpen st) Nothing
+    writeIORef (asDialogMode st) (Just DlgHelp)
+    dialogSaid <- dial connectToContact
+    threadDelay 300000
+    kept <- readIORef (asDialogMode st)
+    d <- assertEq "never over a menu or a dialog: the status only" (True, True, True, True)
+        (menuSaid, isNothing overMenu, dialogSaid, kept == Just DlgHelp)
+    pure (and [a, b, c, d])
+
 -- The dialog ------------------------------------------------------------------
 
 lay80 :: Layout
@@ -568,9 +627,9 @@ testWarningDialog = do
     d <- assertEq "details: the claimed fingerprint, said to be unproven, no way to accept it"
         (True, True, True, ["Back"])
         (marked, "CLAIMED" `isInfixOf` text, "NOT proven" `isInfixOf` text, map fst (mdActions details))
-    -- Mouse: Back, then View pinned, then Remove asks first.
+    -- Mouse: Back, then Saved identity, then Remove asks first.
     click me "Back"
-    click me "View pinned"
+    click me "Saved identity"
     Just pinned <- openModal me
     e <- fits pinned
     click me "Back"
@@ -581,7 +640,7 @@ testWarningDialog = do
     click me "Back"
     offered <- maybe [] (map fst . mdActions) <$> openModal me
     h <- assertEq "remove asks first; the summary offers no accept, trust or copy"
-        (1, ["Details", "View pinned", "Remove"]) (kept, offered)
+        (1, ["Details", "Saved identity", "Remove"]) (kept, offered)
     click me "Close"
     closed <- (,) <$> (null <$> warnings me) <*> readIORef (asInputBuf st)
     i <- assertEq "Close dismisses; the draft stays" (True, "half a message") closed

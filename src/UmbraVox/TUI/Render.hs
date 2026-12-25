@@ -35,7 +35,8 @@ import UmbraVox.TUI.Types
 import UmbraVox.TUI.EmptyPane (emptyPaneLines)
 import UmbraVox.TUI.Draft (syncComposer)
 import UmbraVox.App.SessionTrust
-    (clipShownName, contactLabelNow, isMarkedUnverified, markUnverified, nameSessions, sessionShownName)
+    ( clipShownName, contactLabelNow, contactShownName, isMarkedUnverified, markUnverified, nameSessions
+    , sessionShownName )
 import UmbraVox.TUI.Terminal (csi, goto, clearScreen, hideCursor, showCursor,
     setFg, resetSGR, bold, padR, getTermSize, withRawMode)
 import UmbraVox.TUI.Layout (clampSize, sizeValid, calcLayout)
@@ -57,7 +58,7 @@ import UmbraVox.TUI.Dialog (privacySettingLabel, showOverlay, renderHelpOverlay,
     helpOverlayLines, aboutOverlayLines, newConnOverlayLines, keysOverlayLines,
     verifyOverlayLines, promptOverlayLines, settingsOverlayLines,
     regenKeyOverlayLines, exportWarnOverlayLines, exportKeysOverlayLines,
-    privacyOverlayLines, showOverlayScrolled, showOverlayColoredScrolled,
+    privacyOverlayLines, showOverlayScrolled, showOverlayColoredScrolled, showModalOverlay,
     announcedRelaysOverlayLines,
     insertLinkOverlayLines, renderInsertLinkOverlay,
     emojiPickerOverlayLines, renderEmojiPickerOverlay,
@@ -953,10 +954,13 @@ settledAccept cfg short = do
     waiting <- unconfirmedContacts cfg
     let theirs = [ c | c <- rows, scState c == ContactAccepted
                  , Pin.shortFingerprint (scFingerprint c) == short ]
-        word = if all scVerified theirs then "now contacts" else "UNVERIFIED"
+        -- The safety words first: a long name cannot cut them.
+        word = if all scVerified theirs then "Now contacts: " else "Confirmed, not verified: "
+    names <- readIORef (cfgContacts cfg)
+    let who = maybe short (contactShownName names . scFingerprint) (listToMaybe theirs)
     pure $ if null theirs || any ((`elem` waiting) . scFingerprint) theirs
         then Nothing
-        else Just (short ++ " confirmed: " ++ word)
+        else Just (word ++ who)
 
 -- | "Request sent #N ...: pending until accepted" is replaced once the
 -- contact of session N has accepted.
@@ -1270,8 +1274,8 @@ renderOpenDialog st lay dlgBuf dlgScroll regenCb dlg =
         Just DlgVerify   -> renderVerifyOverlay lay st dlgScroll
         -- Red for the identity warning only.
         Just (DlgModal m)
-            | "identity-" `isPrefixOf` mdId m -> showOverlayColoredScrolled lay (mdTitle m) (modalLines m) dlgScroll 31
-            | otherwise -> showOverlayScrolled lay (mdTitle m) (modalLines m) dlgScroll
+            | "identity-" `isPrefixOf` mdId m -> showModalOverlay lay (mdTitle m) (modalLines m) dlgScroll 31
+            | otherwise -> showModalOverlay lay (mdTitle m) (modalLines m) dlgScroll 35
         Just DlgRegenKey -> renderRegenKeyOverlay lay st dlgScroll
         Just DlgExportWarn ->
             showOverlayColoredScrolled lay "Export Warning" (exportWarnOverlayLines regenCb) dlgScroll 31

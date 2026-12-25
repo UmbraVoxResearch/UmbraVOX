@@ -42,7 +42,9 @@ module UmbraVox.TUI.RuntimeNetwork
     , listAnnouncedRelays
     ) where
 
-import UmbraVox.App.SessionTrust (contactLabelNow)
+import UmbraVox.App.SessionTrust (contactLabelNow, contactShownName)
+import UmbraVox.TUI.Contacts.View (leaveModal, plainModal)
+import UmbraVox.TUI.EmptyPane (unreachableLines)
 import Control.Concurrent (forkIO, killThread, threadDelay)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (SomeException, catch, displayException, finally, fromException, throwIO, try)
@@ -54,7 +56,7 @@ import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Data.List (intercalate, nub, stripPrefix, (\\))
 import UmbraVox.App.Defaults (inboundHandshakeTimeoutUs)
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, isJust, isNothing)
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word64)
 import GHC.Clock (getMonotonicTimeNSec)
@@ -1455,10 +1457,11 @@ connectToContactPrivate st asked fp c = do
                 else "Relay-only: " ++ shortFingerprint fp
                     ++ " waits only at relays you have not configured; add one of them to reach it"
             else do
-                emitStatus st ("Connecting to " ++ shortFingerprint fp ++ " through a relay...")
+                name <- dialName cfg fp
+                emitStatus st ("Connecting to " ++ name ++ " through a relay...")
                 void $ forkIO (contactDialThread st
                     (newMismatchLog >>= \mismatches -> void (joinContactRelays st asked g fp known
-                        ("Relays of " ++ shortFingerprint fp ++ " did not connect") mismatches)))
+                        ("Relays of " ++ name ++ " did not connect") mismatches)))
 
 -- | Fast, route order D22-37: the known addresses (cached, then stored), a
 -- lookup only when none of them connected, then the relays.
@@ -1477,12 +1480,13 @@ connectToContactFast st asked fp c = do
     path <- readIORef (cfgPathMode cfg)
     relays <- if path == DirectOnly then pure [] else knownContactRelays cfg c
     available <- lookupAvailable st
+    name <- dialName cfg fp
     case known of
-        (h : _) -> emitStatus st ("Connecting to " ++ shortFingerprint fp ++ " via "
+        (h : _) -> emitStatus st ("Connecting to " ++ name ++ " via "
             ++ renderHostPort (invHost h) (fromIntegral (invPort h)) ++ "...")
         [] | not available && null relays && null cached -> emitStatus st
                 ("No presence transport enabled and no stored address for " ++ shortFingerprint fp)
-           | otherwise -> emitStatus st ("Looking for " ++ shortFingerprint fp ++ "...")
+           | otherwise -> emitStatus st ("Looking for " ++ name ++ "...")
     -- Each dial runs in its own thread under the lock generation now; once
     -- a lock happened, it says nothing more and its connection is refused
     -- where it registers (WF-09).
@@ -1498,6 +1502,7 @@ contactRoutes st asked fp c g mismatches cachedDirect known = do
         Fingerprint fpBytes = fp
         key = ContactLookup fpBytes
     deadline <- knownPassDeadline
+    name <- dialName cfg fp
     first <- dialContact st asked mismatches g fp (Just deadline) known
     forM_ first $ \waiting -> do
         unless (null cachedDirect) $ dropLookup cfg key
@@ -1517,20 +1522,20 @@ contactRoutes st asked fp c g mismatches cachedDirect known = do
             relays <- if path == DirectOnly then pure [] else knownContactRelays cfg c
             if not (null relays)
                 then do
-                    emitStatusIfCurrent st g ("Connecting to " ++ shortFingerprint fp ++ " through a relay...")
+                    emitStatusIfCurrent st g ("Connecting to " ++ name ++ " through a relay...")
                     failed <- joinContactRelays st asked g fp relays
-                        ("Endpoints and relays of " ++ shortFingerprint fp ++ " did not connect") mismatches
-                    when failed (notReached st g fp mismatches)
+                        ("Endpoints and relays of " ++ name ++ " did not connect") mismatches
+                    when failed (notReached st asked g fp mismatches)
                 else if not (null known && null new)
                     then do
-                        notReached st g fp mismatches
+                        notReached st asked g fp mismatches
                         dialFailed st g fp mismatches
-                            ("Endpoints of " ++ shortFingerprint fp ++ " did not connect" ++ notLooked mHints)
+                            ("Endpoints of " ++ name ++ " did not connect" ++ notLooked mHints)
                     else do
                       case mHints of
                         Nothing -> pure ()
                         Just (NotLooked _) -> pure ()
-                        Just _ -> notReached st g fp mismatches
+                        Just _ -> notReached st asked g fp mismatches
                       emitStatusIfCurrent st g $ case mHints of
                         Nothing -> "No presence transport enabled and no stored address for "
                             ++ shortFingerprint fp
@@ -1541,13 +1546,43 @@ contactRoutes st asked fp c g mismatches cachedDirect known = do
 
 -- | The empty pane says that @fp@ could not be reached (L22-24), unless
 -- another identity answered (its warning comes first) or the dial is from
--- before a lock.  It shows only while no chat is open.
-notReached :: AppState -> Int -> Fingerprint -> MismatchLog -> IO ()
-notReached st g fp mismatches = do
+-- before a lock.  It shows only while no chat is open; beside a chat a
+-- dialog says it, after a dial the user asked for.
+notReached :: AppState -> Maybe Int -> Int -> Fingerprint -> MismatchLog -> IO ()
+notReached st asked g fp mismatches = do
     let cfg = asConfig st
     current <- epochCurrent cfg g
     clean <- (== "") <$> mismatchNotice mismatches
-    when (current && clean) $ writeIORef (cfgUnreachable cfg) (Just fp)
+    when (current && clean) $ do
+        writeIORef (cfgUnreachable cfg) (Just fp)
+        when (isJust asked) $ showUnreachable st g fp
+
+-- | The same lines as a dialog, where the chat pane is in use.  It never
+-- replaces a dialog or a menu, and does not stay past a lock.
+showUnreachable :: AppState -> Int -> Fingerprint -> IO ()
+showUnreachable st g fp = do
+    let cfg = asConfig st
+    chats <- not . Map.null <$> readIORef (cfgSessions cfg)
+    free <- isNothing <$> readIORef (asMenuOpen st)
+    contacts <- readIORef (cfgContacts cfg)
+    let ident = "unreachable-" ++ shortFingerprint fp
+        again = leaveModal st >> connectToContact st fp
+        ours d = case d of
+            Just (DlgModal m) -> mdId m == ident
+            _ -> False
+    forM_ (unreachableLines contacts fp) $ \lns -> when (chats && free) $ do
+        let modal = plainModal ident "Contact cannot be reached" lns [("Try again", again)]
+        opened <- atomicModifyIORef' (asDialogMode st) $ \d ->
+            if isNothing d then (Just (DlgModal modal), True) else (d, False)
+        when opened $ writeIORef (asDialogScroll st) 0
+        -- A lock while this ran closed the dialogs before ours was there.
+        still <- epochCurrent cfg g
+        unless still $ atomicModifyIORef' (asDialogMode st) $ \d ->
+            (if ours d then Nothing else d, ())
+
+-- | A stored contact by its name, else its short fingerprint.
+dialName :: AppConfig -> Fingerprint -> IO String
+dialName cfg fp = (`contactShownName` fp) <$> readIORef (cfgContacts cfg)
 
 -- | Dial a contact's addresses in turn, each pinned to its identity;
 -- 'Nothing' when the dial is over (a session, or a lock), else the addresses

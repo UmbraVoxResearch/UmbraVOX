@@ -16,14 +16,14 @@ import System.FilePath ((</>))
 import System.Timeout (timeout)
 
 import Test.TUI.Contacts (Peer(..), addContactRow, addRequest, contactsOf, mkIdentity, mkPeer, row, storeOf)
-import Test.TUI.Screens (shot)
+import Test.TUI.Screens (screenLines, shot)
 import Test.TUI.Sim.Util (addTestSession)
 import Test.Util (assertEq, getProjectTmpDir, withLoopback)
-import UmbraVox.App.Startup (acceptPersistentContact, markPersistentContactVerified)
+import UmbraVox.App.Startup (acceptPersistentContact, markPersistentContactVerified, syncContactsFromStore)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Identity.Pin (Fingerprint(..), identityFingerprint, shortFingerprint)
 import UmbraVox.Identity.Store
-    (ContactState(..), StoredContact(..), identityStoreSetContactCapability)
+    (ContactState(..), StoredContact(..), identityStoreSetContactCapability, identityStoreSetContactName)
 import UmbraVox.Network.Listener (requestNotice)
 import UmbraVox.Network.Transport.Loopback (newLoopbackPair)
 import UmbraVox.Network.TransportClass (AnyTransport(..))
@@ -40,7 +40,7 @@ runTests = withLoopback $ do
     putStrLn "[two-sided-accept] nothing is sent before their app confirms"
     and <$> sequence
         [testAcceptWaits, testRepairedByNewSession, testFailedSaveSaid, testStatusSettles, testRequestNotice
-        , testAcceptStatusNames, testHeldStatusClears]
+        , testAcceptStatusNames, testHeldStatusClears, testStatusRows]
 
 waiting :: Maybe String
 waiting = Just "Waiting for their app to confirm"
@@ -97,16 +97,21 @@ testAcceptStatusNames = do
     done <- statusAfterDraw st
     writeIORef (asStatusMsg st) "Saved"
     else' <- statusAfterDraw st
-    a <- assertEq "names whom it waits for, then says confirmed and UNVERIFIED; else alone"
-        ("Waiting for " ++ short ++ " to confirm", short ++ " confirmed: UNVERIFIED", "Saved")
+    a <- assertEq "names whom it waits for, then says confirmed and not verified; else alone"
+        ("Waiting for " ++ short ++ " to confirm", "Confirmed, not verified: " ++ short, "Saved")
         (waits, done, else')
     markPersistentContactVerified cfg (snd them) True >>= either (ioError . userError . show) pure
     writeIORef (asStatusMsg st) answer
     verified <- statusAfterDraw st
-    b <- assertEq "already verified" (short ++ " confirmed: now contacts") verified
+    b <- assertEq "already verified" ("Now contacts: " ++ short) verified
+    identityStoreSetContactName store (snd them) "Sam" >>= either (ioError . userError . show) pure
+    syncContactsFromStore cfg store
+    writeIORef (asStatusMsg st) answer
+    named <- statusAfterDraw st
+    n <- assertEq "a stored contact is named" "Now contacts: Sam" named
     c <- assertEq "whole at 80 columns beside the privacy tag" []
-        [ m | m <- [waits, done, verified], not (wholeAt80 m) ]
-    pure (and [a, b, c])
+        [ m | m <- [waits, done, verified, named], not (wholeAt80 m) ]
+    pure (and [a, b, n, c])
 
 -- | What the composer said about the selected chat goes once it no longer
 -- waits.
@@ -139,6 +144,31 @@ wholeAt80 msg = (' ' : msg) `isInfixOf` line && privacy `isInfixOf` line
   where
     privacy = "REQUESTS: CARD \x00B7 DHT OFF \x00B7 LAN OFF \x00B7 IN OFF"
     line = statusBarText 80 (' ' : msg) (statusBarTags True False True privacy 1 0)
+
+-- | The status row as drawn at 80x24 with the listener on.
+drawnRow :: AppState -> String -> IO String
+drawnRow st msg = do
+    writeIORef (asStatusMsg st) msg
+    last . screenLines (24, 80) <$> shot st (24, 80)
+
+-- | The status texts of usability session 2 on the drawn row.
+testStatusRows :: IO Bool
+testStatusRows = do
+    me <- mkPeer "status-rows"
+    let st = pSt me
+    writeIORef (cfgRequestPolicy (asConfig st)) RequestsCard
+    writeIORef (cfgListenerThread (asConfig st)) . Just =<< forkIO (pure ())
+    let tag = "REQUESTS: CARD \x00B7 DHT OFF \x00B7 LAN OFF \x00B7 IN ON"
+        whole = [ "Press Tab to write a message", "Declined. They can ask again.", requestNotice
+                , "Confirmed, not verified: Sam", "Now contacts: Sam" ]
+        long = [ "Confirmed, not verified: ", "Now contacts: " ]
+    rows <- mapM (drawnRow st) whole
+    a <- assertEq "whole beside the tag" []
+        [ row' | (m, row') <- zip whole rows, not ((' ' : m) `isInfixOf` row' && tag `isInfixOf` row') ]
+    cut <- mapM (\w -> drawnRow st (w ++ replicate 64 'w')) long
+    b <- assertEq "a long name never cuts the safety words" []
+        [ row' | (w, row') <- zip long cut, not ((' ' : w) `isInfixOf` row' && tag `isInfixOf` row') ]
+    pure (a && b)
 
 identityOf :: Peer -> IO (IdentityKey, Fingerprint)
 identityOf p = do
@@ -244,8 +274,5 @@ testStatusSettles = do
 -- Contact Requests does, and sent the user to the Privacy panel.
 testRequestNotice :: IO Bool
 testRequestNotice = do
-    (ik, fp) <- mkIdentity
-    said <- requestNotice (ikEd25519Public ik) (ikX25519Public ik)
-    assertEq "the same identity fingerprint, and the path to answer"
-        ("Contact request from " ++ shortFingerprint fp
-            ++ ": accept, decline or block it in F4 Contacts > Contact Requests") said
+    assertEq "no code and no claimed name, only the way to the request"
+        "New request: F4, Contact Requests" requestNotice

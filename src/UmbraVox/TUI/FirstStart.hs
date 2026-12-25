@@ -15,7 +15,8 @@ import UmbraVox.TUI.Types
 
 questionLines :: [String]
 questionLines =
-    [ "  May people who have your contact card ask to be your contact? Anyone who"
+    [ "  Your contact card is what you give to people so that they can reach you."
+    , "  May people who have your contact card ask to be your contact? Anyone who"
     , "  gets a copy of the card can ask; nobody is added until you accept. You can"
     , "  change this later (F5). [y/N]" ]
 

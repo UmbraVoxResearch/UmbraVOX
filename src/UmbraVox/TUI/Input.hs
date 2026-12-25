@@ -993,6 +993,9 @@ menuTabAtColumn totalW col =
 
 -- Contact key handling ----------------------------------------------------
 
+keyboardOnList :: String
+keyboardOnList = "Press Tab to write a message"
+
 handleContact :: AppState -> InputEvent -> IO ()
 handleContact st key = do
     touched st
@@ -1014,6 +1017,8 @@ handleContact st key = do
             moveSelection st (\i -> min (max 0 (n-1)) (i + max 1 visRows))
             adjustContactScroll st visRows
         KeyEnter -> writeIORef (asFocus st) ChatPane >> writeIORef (asChatScroll st) 0
+        -- Typed for a message: nothing is inserted, and it is said.
+        KeyChar c | not (isControl c) -> writeIORef (asStatusMsg st) keyboardOnList
         _ -> pure ()
     _ <- syncComposer st
     pure ()

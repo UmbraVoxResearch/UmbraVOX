@@ -115,7 +115,7 @@ Keys on the main screen:
 
 | Key | What it does |
 |---|---|
-| Tab | Move between conversations, messages and the identity panel. |
+| Tab | Move between conversations, messages and the identity panel. If typing does nothing, press Tab. |
 | Up, Down | Choose a conversation, or scroll. |
 | Page Up, Page Down | Scroll a page. |
 | Enter | In the list: go to the message box. In the box: send. |
@@ -327,7 +327,7 @@ at most 16 at once; their messages are held unseen (at most 8). Choose
 
 - **Accept**: they become your contact, shown as **unverified**. The name on
   the screen is stored with them, unless somebody else has it already.
-- **Decline**: the request closes. Nothing is kept.
+- **Decline**: the request closes. Nothing is kept, and they can ask again; Block stops that.
 - **Block**: it closes and that identity cannot ask or connect again.
 
 Nothing is ever accepted for you.
@@ -426,7 +426,7 @@ reads it again.
 - **Lock** (Ctrl+L, F3 **Lock**, or F5 **x**): closes every session, stops all
   network activity and clears the keys as far as the program can. Press Enter
   or **u** and give your passphrase to unlock. Pending requests and messages
-  are lost.
+  are lost. Your contacts are kept: Ctrl+N opens a chat again.
 - **Offline** (F5, **o**): stops the network only. Your identity stays
   unlocked.
 - **Quit** (Ctrl+Q or Ctrl+D, or click **Quit**): ends the program. If it asks,
@@ -458,7 +458,7 @@ saved identity, you get a notice instead.
 
 **Reset Identity** (F3) makes a new identity in place of your old one. It asks
 for your passphrase first, then for a tick that you understand it cannot be
-undone.
+undone. Your contacts then see a different identity and must add you again.
 
 - **Removed:** all conversations and their messages, Private Notes, unsent
   drafts, requests waiting for your answer, and the starting nodes you entered
@@ -608,7 +608,7 @@ firewall or provider may keep records of their own.
 | "Session offline: reconnect first" | Open the chat again (F4, Manage Contacts, Open Chat). |
 | "Request pending: not accepted yet" | They have not accepted you. Wait or send again. |
 | "Not confirmed yet by their app. They may be offline." and a half dot | Nothing came back for 30 seconds after your message. Wait, or ask them another way. You can keep writing. |
-| "... cannot be reached" | Their app may be closed or locked, or their address or identity changed. Try again later. A new card from the same identity offers **Update addresses**; if it does not, check with them by voice or in person. |
+| "... cannot be reached" (in the empty chat pane, or as a box with **Try again**) | Their app may be closed or locked, or their address or identity changed. Try again later. A new card from the same identity offers **Update addresses**; if it does not, check with them by voice or in person. |
 | "Refused a connection: no chat (blocked or not allowed)." | Somebody you blocked, or whom your request setting does not allow, tried to connect. There is nothing to do. |
 | "You are offline" / "Offline: go online first" | F5, then **o**. |
 | "Queued until ...'s first message" | The message waits for the other side's first message. |

@@ -18,7 +18,7 @@ module UmbraVox.TUI.Dialog
     , settingsTabLabels
     , showOverlay
     , showWarningOverlay
-    , showOverlayScrolled, showOverlayColoredScrolled
+    , showOverlayScrolled, showOverlayColoredScrolled, showModalOverlay
     , DialogView(..), dialogView, viewLineAt, viewRowAt, viewButtonAt, viewFooterAt
     , helpOverlayLines, aboutOverlayLines, newConnOverlayLines
     , renderHelpOverlay, renderAboutOverlay, renderNewConnOverlay, renderVerifyOverlay
@@ -329,7 +329,24 @@ showOverlayScrolled :: Layout -> String -> [String] -> Int -> IO ()
 showOverlayScrolled lay title lns scrollOff = showOverlayColoredScrolled lay title lns scrollOff 35
 
 showOverlayColoredScrolled :: Layout -> String -> [String] -> Int -> Int -> IO ()
-showOverlayColoredScrolled lay title lns scrollOff color = do
+showOverlayColoredScrolled = showOverlayHinted ""
+
+-- | A 'Modal': its keys stand in the bottom border, since nothing is
+-- selected when it opens.
+showModalOverlay :: Layout -> String -> [String] -> Int -> Int -> IO ()
+showModalOverlay = showOverlayHinted "Tab: choose  Enter: press  Esc: close"
+
+-- | The bottom border, @w@ columns between the corners: the hint where it
+-- fits beside the position label.
+overlayFooter :: Int -> String -> String -> String
+overlayFooter w hint pos = left ++ replicate (max 0 (w - displayWidth left - displayWidth pos)) '\x2500' ++ pos
+  where
+    left
+        | null hint || displayWidth hint + 3 + displayWidth pos > w = ""
+        | otherwise = "\x2500 " ++ hint ++ " "
+
+showOverlayHinted :: String -> Layout -> String -> [String] -> Int -> Int -> IO ()
+showOverlayHinted hint lay title lns scrollOff color = do
     let view = dialogView lay lns scrollOff
         wrapped = map snd (dvRows view)
         totalLines = length wrapped
@@ -359,13 +376,12 @@ showOverlayColoredScrolled lay title lns scrollOff color = do
               ++ replicate fillLen '\x2500'
               ++ closeText ++ "\x2510"
         -- Bottom border: show position label when content exceeds dialog height
-        bot = if totalLines > contentH
-                then let posLabel = " Lines " ++ show (off + 1) ++ "-"
-                                    ++ show (min totalLines (off + contentH))
-                                    ++ " of " ++ show totalLines ++ " "
-                         botFill  = max 0 (innerW - displayWidth posLabel)
-                     in "\x2514" ++ replicate botFill '\x2500' ++ posLabel ++ "\x2518"
-                else "\x2514" ++ replicate innerW '\x2500' ++ "\x2518"
+        posLabel
+            | totalLines > contentH = " Lines " ++ show (off + 1) ++ "-"
+                                      ++ show (min totalLines (off + contentH))
+                                      ++ " of " ++ show totalLines ++ " "
+            | otherwise = ""
+        bot = "\x2514" ++ overlayFooter innerW hint posLabel ++ "\x2518"
         -- Content rows: indicator + text + scrollbar placeholder + right border
         mkRow i l =
             let indicator
@@ -1432,6 +1448,8 @@ regenKeyOverlayLines checked =
         [ "WARNING: This will generate a new identity key."
         , "All conversations and Private Notes are removed."
         , "Your contacts are kept."
+        , "Your contacts will see a different identity"
+        , "and must add you again."
         , ""
         , checkboxLine
         , ""

@@ -49,7 +49,7 @@ import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.App.State (CoreState(..))
 import UmbraVox.Crypto.ConstantTime (constantEq)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
-import UmbraVox.Identity.Pin (Fingerprint(..), identityFingerprint, shortFingerprint)
+import UmbraVox.Identity.Pin (Fingerprint(..))
 import UmbraVox.Identity.Store
     (StoredContact(..), identityStoreAcceptedContacts, identityStoreIdentity, identityStoreIsBlocked)
 import UmbraVox.Network.ProviderCatalog (TransportProviderId, providerIdLabel)
@@ -290,13 +290,10 @@ withNearby cfg source policy act = do
     act policy { kpNearby = fmap gate <$> nearbyGate cfg source } noRequest
         `finally` (readIORef heldRef >>= (`when` releaseNearby cfg))
 
--- | What a new request says: the same short identity fingerprint Contact
--- Requests shows, and the way there.
-requestNotice :: ByteString -> ByteString -> IO String
-requestNotice ed x = do
-    who <- maybe "?" shortFingerprint <$> identityFingerprint ed x
-    pure ("Contact request from " ++ who
-        ++ ": accept, decline or block it in F4 Contacts > Contact Requests")
+-- | What a new request says: the way to it.  No code and no claimed name:
+-- the details show both (L22-22).
+requestNotice :: String
+requestNotice = "New request: F4, Contact Requests"
 
 -- | Register a contact request: out of the session list, shown in Contact
 -- Requests for the user to accept, decline or block.
@@ -319,7 +316,7 @@ registerRequestInbound cfg cbs at session p = do
             -- handshake ran (A8).  The ten minutes running out closes nothing.
             open <- nearbyAllowed cfg
             unless open $ void (closeRequestsWhere cfg prByNearby)
-            requestNotice (ipEd25519 p) (ipX25519 p) >>= lcOnStatus cbs
+            lcOnStatus cbs requestNotice
 
 -- | Register an authenticated inbound session.
 registerInbound

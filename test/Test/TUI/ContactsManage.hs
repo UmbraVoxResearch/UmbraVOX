@@ -215,7 +215,12 @@ testVerify = withContactOf "m-verify" ContactAccepted $ \me them -> do
     t <- titleOf (pSt me)
     differ <- verifiedOf me
     v2 <- assertEq "a mismatch removes the mark" ("Not Verified", [False]) (t, differ)
-    pure (n && f && v0 && v1 && v2)
+    said <- bodyOf (pSt me)
+    v3 <- assertEq "and says what to do next" True
+        (("Ask them again over another channel and compare once more; if it still differs, "
+            ++ "someone may be in between.") `isInfixOf` unwords (lines said))
+    v4 <- screenFits "Not Verified" (pSt me)
+    pure (n && f && v0 && v1 && v2 && v3 && v4)
   where
     fingerprintOf ik = do
         m <- identityFingerprint (ikEd25519Public ik) (ikX25519Public ik)
@@ -384,6 +389,9 @@ testUnblock = do
     b <- assertEq "details show the whole fingerprint" True
         (fpHex (snd them) `isInfixOf` filter (`notElem` (" :\n" :: String)) body)
     _ <- press (pSt me) "Unblock"
+    asks <- bodyOf (pSt me)
+    u <- assertEq "what unblocking does" True
+        ("Unblocking lets them ask again; it does not make them a contact." `isInfixOf` unwords (lines asks))
     early <- length <$> (storeOf me >>= identityStoreBlocked)
     _ <- press (pSt me) "Unblock now"
     blocked <- length <$> (storeOf me >>= identityStoreBlocked)
@@ -399,7 +407,7 @@ testUnblock = do
     _ <- press (pSt me) "Unblock now"
     st <- status (pSt me)
     d <- assertEq "an entry gone meanwhile is reported" True ("not blocked" `isInfixOf` st)
-    pure (a && b && c && d)
+    pure (a && b && u && c && d)
 
 -- | The link as the pages of Share My Card show it.
 shownLink :: AppState -> IO String

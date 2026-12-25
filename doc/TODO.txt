@@ -33,6 +33,11 @@ Known limits and small faults
 [ ] Exported files and the output of `config init` are not synced to disk after writing.
 [ ] Protocol/MessageFormat.hs is not on the live path (only its tests import it): use it or remove it.
 [ ] The complexity check does not count guards.
+[ ] Which part of the screen has the keyboard shows by colour and bold only; a heavy border would show it without colour.
+[ ] The list of people nearby does not say when it is old: use Refresh.
+[ ] Blocked Contacts shows a request that was blocked by its code only, not by the name it claimed.
+[ ] At 80 columns "(not saved)" is missing beside Private Notes in the list.
+[ ] The screen emulator of the lab counts the lock sign as one column (tools/pkg/testnet/vt.go).
 
 Proofs and test data
 --------------------

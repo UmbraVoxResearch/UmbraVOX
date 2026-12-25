@@ -8,7 +8,8 @@ import Control.Exception (SomeException, catch)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BC
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
-import Data.IORef (newIORef, writeIORef)
+import Data.IORef (newIORef, readIORef, writeIORef)
+import qualified Data.Map.Strict as Map
 import System.Directory (removeFile)
 import System.FilePath ((</>))
 import Data.Word (Word8)
@@ -39,7 +40,7 @@ import UmbraVox.Storage.Anthony
     )
 import UmbraVox.TUI.Actions.Session (addSession)
 import UmbraVox.TUI.Handshake (genIdentity, getW32BE, handshakeInitiator, handshakeResponderOpen)
-import UmbraVox.TUI.Types (AppConfig(..))
+import UmbraVox.TUI.Types (AppConfig(..), ContactStatus(..), SessionInfo(..))
 
 runTests :: IO Bool
 runTests = do
@@ -200,8 +201,12 @@ testInboundMessagesPersistToAnthony = withDB "umbravox-recovery-inbound.db" $ \d
     persisted <- waitForPersistedMessages db sid
     anyClose aliceHandle
     anyClose bobHandle
+    -- The row is visible before the receiver has finalized its statement,
+    -- and SQLite refuses to close under one (error 5): wait for its end.
+    ended <- receiverEnded cfg sid
     closeDB db
 
+    ok0 <- assertEq "the receiver ends with the connection" True ended
     ok1 <- assertEq "inbound autosave persists one message" 1 (length persisted)
     ok2 <- case persisted of
         [(sender, content, _ts)] -> do
@@ -209,7 +214,7 @@ testInboundMessagesPersistToAnthony = withDB "umbravox-recovery-inbound.db" $ \d
             b <- assertEq "inbound autosave content" "persisted inbound" content
             pure (a && b)
         _ -> pure False
-    pure (ok1 && ok2)
+    pure (ok0 && ok1 && ok2)
 
 testAnthonyTrustedKeyRecovery :: IO Bool
 testAnthonyTrustedKeyRecovery = withDB "umbravox-recovery-trusted.db" $ \dbPath -> do
@@ -278,6 +283,17 @@ hasAnthony = do
 
 cleanup :: FilePath -> IO ()
 cleanup path = removeFile path `catch` \(_ :: SomeException) -> pure ()
+
+-- | The receive loop marks its session offline after its last message.
+receiverEnded :: AppConfig -> Int -> IO Bool
+receiverEnded cfg sid = go (100 :: Int)
+  where
+    go n = do
+        row <- Map.lookup sid <$> readIORef (cfgSessions cfg)
+        status <- traverse (readIORef . siStatus) row
+        if status == Just Offline || n == 0
+            then pure (status == Just Offline)
+            else threadDelay 50000 >> go (n - 1)
 
 waitForPersistedMessages :: AnthonyDB -> Int -> IO [(String, String, Int)]
 waitForPersistedMessages db convId = do

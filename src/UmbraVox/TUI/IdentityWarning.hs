@@ -137,7 +137,7 @@ view st w v = do
                   , "Their key changed, or someone else answers."
                   , "Ask the contact over another channel." ]
                 , ("Details", go Details) : [ a | Just _ <- [contact]
-                    , a <- [("View pinned", go Pinned), ("Remove", go ConfirmRemove)] ] )
+                    , a <- [("Saved identity", go Pinned), ("Remove", go ConfirmRemove)] ] )
             Details ->
                 ( claimedLines (iwClaimed w), [("Back", go Summary)] )
             Pinned ->

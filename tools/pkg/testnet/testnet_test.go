@@ -754,7 +754,10 @@ func checkNetworkTexts(t *testing.T) {
 		t.Error("Session.hs: the acceptance line changed")
 	}
 	listener := source(t, "src/UmbraVox/Network/Listener.hs")
-	for _, want := range []string{`pure ("Contact request from " ++ who`, `"Refused a connection without a contact's knock"`} {
+	for _, want := range []string{
+		`requestNotice = "New request: F4, Contact Requests"`,
+		`"Refused a connection without a contact's knock"`,
+	} {
 		if !strings.Contains(listener, want) {
 			t.Errorf("Listener.hs lacks %q", want)
 		}

@@ -110,7 +110,7 @@ func (r *tnRun) nearbyPairAndChat() bool {
 	fps, ok := r.fingerprints("a1", "a2")
 	return ok && r.nearbyOffRefuses() && r.nearbyRequestsOn() &&
 		r.step("a1 sends a2 a request from Find Nearby", sendNearby(r.terms["a1"])) &&
-		r.step("a2 sees the nearby request", r.terms["a2"].WaitText("Contact request from ", 4*time.Minute)) &&
+		r.step("a2 sees the nearby request", r.terms["a2"].WaitText("New request: ", 4*time.Minute)) &&
 		r.acceptRequest("a1", "a2", fps) && r.connectAndChat("a1", "a2", fps["a2"])
 }
 

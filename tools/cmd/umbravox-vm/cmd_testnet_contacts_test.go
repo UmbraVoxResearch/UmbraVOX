@@ -17,25 +17,29 @@ func TestConfirmedNote(t *testing.T) {
 
 func TestToldConfirmed(t *testing.T) {
 	note := "│ side │ [Confirmed by their app: you are now contacts (UNVERIFIED until you compare fingerprints)] │\n"
-	told := toldConfirmed("3dcd13aa")
+	told := toldConfirmed("3dcd13aa", "Sam")
 	if !told(note) {
 		t.Error("the note alone is not taken")
 	}
-	if !told(" 3dcd13aa confirmed: UNVERIFIED    REQUESTS: CARD\n") {
+	if !told(" Confirmed, not verified: 3dcd13aa    REQUESTS: CARD\n") {
 		t.Error("the status alone is not taken")
+	}
+	if !told(" Confirmed, not verified: Sam    REQUESTS: CARD\n") {
+		t.Error("the status by name is not taken")
 	}
 	for _, s := range []string{
 		" Waiting for 3dcd13aa to confirm\n",
-		" 0badc0de confirmed: UNVERIFIED\n",
+		" Confirmed, not verified: 0badc0de\n",
+		" Confirmed, not verified: Dana\n",
 	} {
 		if told(s) {
 			t.Errorf("%q passes", s)
 		}
 	}
-	if !acceptedStatus("3dcd13aa")(" Waiting for 3dcd13aa to confirm\n") {
+	if !acceptedStatus("3dcd13aa", "Sam")(" Waiting for 3dcd13aa to confirm\n") {
 		t.Error("the waiting status is not taken after Accept")
 	}
-	if acceptedStatus("3dcd13aa")(" Waiting for 0badc0de to confirm\n") {
+	if acceptedStatus("3dcd13aa", "Sam")(" Waiting for 0badc0de to confirm\n") {
 		t.Error("another contact's waiting status passes")
 	}
 }

@@ -71,7 +71,7 @@ func (r *tnRun) sendRequest(x, y, card string, fps map[string]string) bool {
 	if !r.step(x+" reports the request sent", tf.WaitText("Request sent #", 240*time.Second)) {
 		return false
 	}
-	return r.step(y+" sees the request", tt.WaitText("Contact request from ", 240*time.Second))
+	return r.step(y+" sees the request", tt.WaitText("New request: ", 240*time.Second))
 }
 
 // showsRequest: the request details show the fingerprint fp and, for the
@@ -140,13 +140,13 @@ func (r *tnRun) acceptRequest(x, y string, fps map[string]string) bool {
 	// so already, which also shows the acceptance.
 	short := shortOf(fps[x])
 	if !r.step(y+" reports waiting for "+x+"'s app", tt.WaitFor("the acceptance status", 30*time.Second,
-		acceptedStatus(short))) {
+		acceptedStatus(short, r.names[x]))) {
 		return false
 	}
 	return r.step(x+" is told its request was accepted",
 		tf.WaitText("Your request was accepted: you are now contacts", 90*time.Second)) &&
-		r.step(y+" is told that "+x+"'s app confirmed: UNVERIFIED, compare the fingerprints",
-			tt.WaitFor("the confirmation note or status", 90*time.Second, toldConfirmed(short)))
+		r.step(y+" is told that "+x+"'s app confirmed, not verified: compare the fingerprints",
+			tt.WaitFor("the confirmation note or status", 90*time.Second, toldConfirmed(short, r.names[x])))
 }
 
 // tnWaiting is what the message box of the accepted chat says.
@@ -156,17 +156,23 @@ const tnWaiting = "Waiting for their app to confirm"
 func tnSaysWaiting(short string) string { return "Waiting for " + short + " to confirm" }
 
 // toldConfirmed: the accepting side shows the confirmation note (in the
-// requester's chat) or, with another chat selected, the status naming them.
-func toldConfirmed(short string) func(string) bool {
+// requester's chat) or, with another chat selected, the status naming them:
+// by the stored name, or by short where none is stored.
+func toldConfirmed(short, name string) func(string) bool {
 	return func(screen string) bool {
-		return confirmedNote(screen) || strings.Contains(screen, short+" confirmed: UNVERIFIED")
+		return confirmedNote(screen) || statusConfirms(screen, short) ||
+			(name != "" && statusConfirms(screen, name))
 	}
 }
 
+func statusConfirms(screen, who string) bool {
+	return strings.Contains(screen, "Confirmed, not verified: "+who)
+}
+
 // acceptedStatus: waiting for the requester, or their app already confirmed.
-func acceptedStatus(short string) func(string) bool {
+func acceptedStatus(short, name string) func(string) bool {
 	return func(screen string) bool {
-		return strings.Contains(screen, tnSaysWaiting(short)) || toldConfirmed(short)(screen)
+		return strings.Contains(screen, tnSaysWaiting(short)) || toldConfirmed(short, name)(screen)
 	}
 }
 

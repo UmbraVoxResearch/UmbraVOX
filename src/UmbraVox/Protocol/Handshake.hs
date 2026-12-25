@@ -23,7 +23,7 @@ import Data.Bits (shiftL, shiftR, (.&.))
 import Data.Word (Word8, Word32)
 import Data.Time.Clock (getCurrentTime)
 import Data.Time.Format (formatTime, defaultTimeLocale)
-import Control.Exception (Exception (..), SomeException, fromException, throwIO, try)
+import Control.Exception (Exception (..), IOException, SomeException, fromException, throwIO, try)
 import Control.Monad (unless, when)
 import Data.ByteString (ByteString)
 import Data.Maybe (isNothing)
@@ -346,8 +346,8 @@ initiatorV3Keys t ik mPin mTarget mNearby = do
     !transcriptHash <- handshakeTranscriptHash msg1 (orMsg2 opened) payload3
     !ourMAC <- keyConfirmMAC (pqxdhSharedSecret result) "initiator" transcriptHash
     anySend t . encodeMessage $ ourMAC
-    peerMACMsg <- anyRecv t 36  -- 4-byte length + 32-byte MAC
-    ok1 <- verifyKeyConfirmation (pqxdhSharedSecret result) "responder" transcriptHash (BS.drop 4 peerMACMsg)
+    peerMAC <- recvResponderMAC t
+    ok1 <- verifyKeyConfirmation (pqxdhSharedSecret result) "responder" transcriptHash peerMAC
     unless ok1 $ fail "PQXDH: key confirmation failed (possible MitM detected)"
     xSecretBS <- toByteString (ikX25519Secret ik)
     mSession <- initChatSession (pqxdhSharedSecret result) xSecretBS (pqpkbSignedPreKey (orBundle opened))
@@ -386,8 +386,8 @@ handshakeProbe t ik target = do
         !transcriptHash <- handshakeTranscriptHash msg1 (orMsg2 opened) payload3
         !ourMAC <- keyConfirmMAC (pqxdhSharedSecret result) "initiator" transcriptHash
         anySend t . encodeMessage $ ourMAC
-        peerMACMsg <- anyRecv t 36  -- 4-byte length + 32-byte MAC
-        ok <- verifyKeyConfirmation (pqxdhSharedSecret result) "responder" transcriptHash (BS.drop 4 peerMACMsg)
+        peerMAC <- recvResponderMAC t
+        ok <- verifyKeyConfirmation (pqxdhSharedSecret result) "responder" transcriptHash peerMAC
         unless ok $ fail "PQXDH: key confirmation failed (possible MitM detected)"
     probeError e = case fromException e of
         Just ioErr | isUserError ioErr -> ioeGetErrorString ioErr
@@ -607,6 +607,16 @@ handshakeTranscriptHash msg1 msg2 payload3 =
 -- | One length-prefixed frame of at most @limit@ bytes, exactly.
 recvFrameLimited :: AnyTransport -> Int -> String -> IO ByteString
 recvFrameLimited t limit what = recvFrameOr t limit what ("handshake: connection closed before " ++ what)
+
+-- | The MAC of the responder's confirmation frame (4-byte length, 32-byte
+-- MAC).  A connection that ends before the whole frame is what a responder
+-- that refuses does: said as that, not as a wrong MAC.
+recvResponderMAC :: AnyTransport -> IO ByteString
+recvResponderMAC t = do
+    r <- try (anyRecv t 36) :: IO (Either IOException ByteString)
+    case r of
+        Right frame | BS.length frame == 36 -> pure (BS.drop 4 frame)
+        _ -> fail "the other side closed the connection before confirming (it may already have your request)"
 
 -- | 'recvFrameLimited' failing with @closed@ when the connection ends (or
 -- fails) before the length prefix.

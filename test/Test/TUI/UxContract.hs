@@ -24,7 +24,8 @@ import UmbraVox.TUI.Input (handleEvent)
 import UmbraVox.TUI.RuntimeCommand (runRuntimeCommand)
 import UmbraVox.TUI.RuntimeNetwork (cardRelayOnlyRefused)
 import UmbraVox.TUI.Render (sizeWarningLines, smallScreenNow)
-import UmbraVox.TUI.Dialog (promptOverlayLines)
+import UmbraVox.TUI.Dialog (promptOverlayLines, regenKeyOverlayLines)
+import UmbraVox.TUI.EmptyPane (emptyPaneLines)
 import UmbraVox.TUI.Contacts.View (nameAfterAccept)
 import UmbraVox.TUI.RuntimeRelay (relayRefusedStatus)
 import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
@@ -53,6 +54,7 @@ runTests = do
         , testNewButton, testTakeRequests, testBootstrapState, testConversationFacts, testRetryOnce
         , testPathLabelChanges, testSmallHelp, testEmptyPane, testToolbarWhole, testOwnPanel
         , testTypedAddressName, testRefusalWords, testRegisteredClearsNotes
+        , testKeptContacts, testKeysOnList, testDialogKeys, testResetWords
         , EntryPoints.runTests ]
 
 running :: AppState -> IO Bool
@@ -526,10 +528,12 @@ testEmptyPane = do
     locked <- screenText (24, 80) (pSt me)
     writeIORef (cfgUnreachable mine) (Just fp)
     gone <- screenText (24, 80) (pSt me)
-    b <- assertEq "after a start" (True, True, False)
-        ("No open chats." `isInfixOf` start, "Press Ctrl+N" `isInfixOf` start, "Locking" `isInfixOf` start)
-    c <- assertEq "after a lock that closed chats" (True, True)
-        ("Locking closed them." `isInfixOf` locked, "Messages were not saved." `isInfixOf` locked)
+    b <- assertEq "after a start" (True, True, False, True)
+        ("No open chats." `isInfixOf` start, "Press Ctrl+N" `isInfixOf` start, "Locking" `isInfixOf` start
+        , "Your contacts are kept: Dana" `isInfixOf` start)
+    c <- assertEq "after a lock that closed chats" (True, True, True)
+        ( "Locking closed them." `isInfixOf` locked, "Messages were not saved." `isInfixOf` locked
+        , "Your contacts are kept: Dana" `isInfixOf` locked )
     d <- assertEq "unreachable: who, why, what to do" (True, True, True)
         ( ("Dana (" ++ shortFingerprint fp ++ ") cannot be reached.") `isInfixOf` gone
         , "Update addresses" `isInfixOf` gone, "in person" `isInfixOf` gone )
@@ -598,3 +602,44 @@ testRegisteredClearsNotes = do
     added <- registerSession cfg g (sid + 2) si
     b <- assertEq "a registered session clears both" (True, (False, Nothing)) . (,) added =<< notes
     pure (a && b)
+
+-- | At most five names, then how many more.
+testKeptContacts :: IO Bool
+testKeptContacts = do
+    me <- mkPeer "kept-many"
+    mapM_ (\n -> mkIdentity >>= \them -> addContactRow me (row them (Just n) ContactAccepted))
+        ["Ann", "Ben", "Cat", "Dan", "Eve", "Fay", "Gus"]
+    said <- emptyPaneLines (asConfig (pSt me))
+    let kept = concat (filter ("Your contacts are kept: " `isPrefixOf`) said)
+    assertEq "five names and the rest counted" (True, 4)
+        ("and 2 more" `isSuffixOf` kept, length (filter (== ',') kept))
+
+-- | A key typed for a message while the chat list has the keyboard.
+testKeysOnList :: IO Bool
+testKeysOnList = do
+    st <- mkTestState
+    _ <- session st "Ann" Online
+    _ <- syncComposer st
+    writeIORef (asFocus st) ContactPane
+    handleEvent st (KeyChar 'h')
+    said <- readIORef (asStatusMsg st)
+    buf <- readIORef (asInputBuf st)
+    assertEq "said, and nothing is inserted" ("Press Tab to write a message", "")
+        (said, buf)
+
+-- | A dialog opens with nothing selected; its border says the keys.
+testDialogKeys :: IO Bool
+testDialogKeys = do
+    st <- mkTestState
+    _ <- session st "Ann" Online
+    typeDraft st "half"
+    pressQuit st
+    text <- screenText (24, 80) st
+    assertEq "the keys stand in the dialog's border" True
+        ("Tab: choose  Enter: press  Esc: close" `isInfixOf` text)
+
+testResetWords :: IO Bool
+testResetWords = do
+    said <- unwords <$> regenKeyOverlayLines False
+    assertEq "what contacts will see" True
+        ("Your contacts will see a different identity and must add you again." `isInfixOf` said)

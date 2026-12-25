@@ -246,7 +246,7 @@ testPassphraseGuidance = do
     let text = unwords (words (unlines identityStorePassphraseGuidance))
         has sub = sub `isInfixOf` text
     assertEq "passphrase guidance states weakness, choice and loss" True
-        (has "offline" && has "copies the store file" && has "six random diceware words"
+        (has "offline" && has "copies the store file" && has "six random words"
             && has "cannot be recovered")
 
 -- | A prompt that returns scripted answers in order ('Nothing' once they
@@ -284,9 +284,9 @@ isNothingV = maybe True (const False)
 
 -- | The phrase of the generated-passphrase line that was said.
 generatedPhrase :: [String] -> String
-generatedPhrase said = case filter ("Generated passphrase" `isInfixOf`) said of
-    (line : _) -> drop 2 (dropWhile (/= ':') line)
-    [] -> ""
+generatedPhrase said = case dropWhile (not . ("Generated passphrase" `isInfixOf`)) said of
+    (_ : line : _) -> dropWhile (== ' ') line
+    _ -> ""
 
 -- | REV-D2: the estimate refuses what an offline attacker tries first (a
 -- common password, a repeated byte, a sequence, four words, one long
@@ -398,7 +398,10 @@ testChooseNewPassphrase = do
     n5 <- readIORef count5
     f <- assertEq "three wrong confirmations of a generated passphrase give nothing" (True, 4, 3)
         (isNothingV r5, n5, length (filter ("Generated passphrase" `isInfixOf`) l5))
-    pure (and [a, b, c, d, e, f])
+    g <- assertEq "the phrase has a line of its own and no line passes 80 columns" (True, [])
+        ( any (\l -> dropWhile (== ' ') l == generatedPhrase l4) l4
+        , filter ((> 80) . length) (l4 ++ identityStorePassphraseGuidance) )
+    pure (and [a, b, c, d, e, f, g])
 
 -- | REV-D2 on the file route: a weak passphrase in the passphrase file
 -- does not create a store; the start exits instead.

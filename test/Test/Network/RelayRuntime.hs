@@ -487,7 +487,7 @@ testCardSlot = do
                         writeIORef (cfgRelayOnly bobCfg) True
                         writeIORef (asStatusMsg bobSt) ""
                         connectWithCard aliceSt [] uri
-                        arrived <- waitForStatus bobSt "Contact request from" 15000
+                        arrived <- waitForStatus bobSt "New request:" 15000
                         sent <- waitForStatus aliceSt "Request sent #" 5000
                         reqs <- Map.elems <$> readIORef (cfgRequests bobCfg)
                         bobSessions <- sessionCount bobSt
@@ -496,7 +496,7 @@ testCardSlot = do
                         -- Block: Carol's card request is blocked, and she does not get in again.
                         writeIORef (asStatusMsg bobSt) ""
                         connectWithCard carolSt [] uri
-                        _ <- waitForStatus bobSt "Contact request from" 15000
+                        _ <- waitForStatus bobSt "New request:" 15000
                         answer <- answerFirst 1 blockRequest bobCfg
                         writeIORef (asStatusMsg bobSt) ""
                         connectWithCard carolSt [] uri
@@ -526,7 +526,7 @@ testCardSlot = do
                                     `isInfixOf` refused)
                             , assertEq "relay-only on both sides: a request by card, out of the session list"
                                 (True, True, 1, 0, [True])
-                                ( "Contact request from" `isInfixOf` arrived, "Request sent #" `isInfixOf` sent
+                                ( "New request:" `isInfixOf` arrived, "Request sent #" `isInfixOf` sent
                                 , length reqs, bobSessions, map prByCard reqs )
                             , assertEq "the holder's row is PENDING with the card's token, UNVERIFIED"
                                 (Just (ContactPending, False, 16))

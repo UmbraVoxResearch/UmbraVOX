@@ -29,7 +29,8 @@ import qualified UmbraVox.Crypto.Generated.FFI.Ed25519Extended as Ed25519FFI
 import qualified UmbraVox.Crypto.Generated.FFI.SHA256 as SHA256FFI
 import qualified UmbraVox.Crypto.Generated.FFI.X25519 as X25519FFI
 import UmbraVox.Crypto.Random (randomBytes)
-import UmbraVox.Protocol.Handshake (aeadOpen, aeadSeal, bundleVersion, hs3Keys)
+import UmbraVox.Protocol.Handshake
+    (KnockTarget(..), aeadOpen, aeadSeal, bundleVersion, handshakeProbe, hs3Keys)
 import UmbraVox.TUI.Handshake
     ( serializeBundle, deserializeBundle, putW32BE
     , genIdentity, genSignedPreKey, genPQPreKey
@@ -46,6 +47,8 @@ runTests = do
         , testResponderSendsGarbage
         , testInitiatorSendsGarbage
         , testTransportClosedAfterBundle
+        , testShortConfirmation
+        , testWrongConfirmation
         , testSerializeDeserializeRoundTrip
         , propDeserializeRandomNeverCrashes
         , testRecvBundleHugeLengthPrefix
@@ -165,17 +168,63 @@ testInitiatorSendsGarbage = do
 ------------------------------------------------------------------------
 
 testTransportClosedAfterBundle :: IO Bool
-testTransportClosedAfterBundle = do
-    (a, b) <- newLoopbackPair "close-after-bundle"
-    let tA = AnyTransport a
-        tB = AnyTransport b
+testTransportClosedAfterBundle =
+    unconfirmed "closed before the confirmation" closedUnconfirmed (\t -> anySend t BS.empty)
+
+-- | A frame cut short is a connection that ended, not a wrong MAC.
+testShortConfirmation :: IO Bool
+testShortConfirmation = unconfirmed "a short confirmation" closedUnconfirmed $ \t ->
+    anySend t (BS.replicate 20 0) >> anySend t BS.empty
+
+-- | A whole frame with a wrong MAC is still reported as before.
+testWrongConfirmation :: IO Bool
+testWrongConfirmation = unconfirmed "a wrong MAC"
+    "PQXDH: key confirmation failed (possible MitM detected)"
+    (\t -> anySend t (encodeMessage (BS.replicate 32 0)) >> anySend t BS.empty)
+
+closedUnconfirmed :: String
+closedUnconfirmed = "the other side closed the connection before confirming (it may already have your request)"
+
+-- | The initiator and the probe against a responder that does @ending@
+-- where its confirmation belongs: both fail with @said@, and send nothing
+-- after their own confirmation.
+unconfirmed :: String -> String -> (AnyTransport -> IO ()) -> IO Bool
+unconfirmed what said ending = do
+    (tA, _, tB) <- responderUpTo what ending
+    aliceIK <- genIdentity
+    r <- withTimeout (try (handshakeInitiator tA aliceIK) :: IO (Either SomeException ChatSession))
+    a <- case r of
+        Nothing        -> putStrLn ("  FAIL: initiator hung: " ++ what) >> pure False
+        Just (Left e)  -> expectHandshakeError ("initiator, " ++ what) said e
+        Just (Right _) -> putStrLn ("  FAIL: initiator completed: " ++ what) >> pure False
+    b <- sentNothingMore tA tB
+    (pA, probedIK, pB) <- responderUpTo what ending
+    fp <- identityFingerprint (ikEd25519Public probedIK) (ikX25519Public probedIK)
+        >>= maybe (ioError (userError "no fingerprint")) pure
+    let target = KnockTarget { ktFingerprint = fp, ktX25519 = ikX25519Public probedIK
+                             , ktSalt = BS.empty, ktCardToken = BS.empty }
+    probed <- withTimeout (handshakeProbe pA aliceIK target)
+    c <- assertEq ("probe, " ++ what) (Just (Left said)) probed
+    d <- sentNothingMore pA pB
+    pure (a && b && c && d)
+
+-- | After the initiator's identity and confirmation: the end of the stream.
+sentNothingMore :: AnyTransport -> AnyTransport -> IO Bool
+sentNothingMore mine theirs = do
+    anyClose mine
+    frames <- withTimeout ((,,) <$> frameOf theirs <*> frameOf theirs <*> anyRecv theirs 1)
+    assertEq "nothing is sent after the confirmation" (Just True) (fmap (\(_, _, rest) -> BS.null rest) frames)
+
+-- | Bob's side by hand: a valid encrypted reply to the first message, then
+-- @ending@.
+responderUpTo :: String -> (AnyTransport -> IO ()) -> IO (AnyTransport, IdentityKey, AnyTransport)
+responderUpTo what ending = do
+    (a, b) <- newLoopbackPair what
+    let tB = AnyTransport b
     bobIK <- genIdentity
     (spk, spkSig) <- genSignedPreKey bobIK
     (pqEK, _pqDK) <- genPQPreKey
     bundleBS <- serializeBundle bobIK (kpPublic spk) spkSig pqEK Nothing
-
-    -- Bob's side by hand: a valid encrypted reply to Alice's first message,
-    -- then end of stream.
     _ <- forkIO $ do
         msg1 <- frameOf tB
         eSec <- randomBytes 32
@@ -183,17 +232,8 @@ testTransportClosedAfterBundle = do
         Just ee <- X25519FFI.x25519 eSec (BS.take 32 (BS.drop 5 msg1))
         (h1, k2, _k3) <- hs3Keys msg1 ee
         anySend tB (encodeMessage (ePub <> aeadSeal k2 h1 bundleBS))
-        anySend tB BS.empty
-
-    aliceIK <- genIdentity
-    r <- withTimeout (try (handshakeInitiator tA aliceIK) :: IO (Either SomeException ChatSession))
-    case r of
-        Nothing        -> putStrLn "  FAIL: initiator hung after transport closed" >> pure False
-        -- The bundle is valid, so Alice sends her messages and then reads
-        -- Bob's key confirmation, which the closed transport cannot give.
-        Just (Left e)  -> expectHandshakeError "initiator fails after transport closed"
-                              "PQXDH: key confirmation failed (possible MitM detected)" e
-        Just (Right _) -> putStrLn "  FAIL: initiator completed without the responder's key confirmation" >> pure False
+        ending tB
+    pure (AnyTransport a, bobIK, tB)
 
 ------------------------------------------------------------------------
 -- 7. serializeBundle/deserializeBundle round-trip preserves all fields

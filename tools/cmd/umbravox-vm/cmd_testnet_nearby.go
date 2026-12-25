@@ -495,7 +495,7 @@ func (n *nbRun) insideAccepted() bool {
 		"ip route del " + n.a.addr + `/32 dev "$i"`, "ip addr del " + nbOutside + `/32 dev "$i"`}, "\n")
 	return n.ctl("a2", "h: a2 dials from inside again", inside) &&
 		n.step("h: a2 sends the same request from inside", sendNearby(t2)) &&
-		n.step("h: a1 sees it (control)", t1.WaitText("Contact request from ", 4*time.Minute)) &&
+		n.step("h: a1 sees it (control)", t1.WaitText("New request: ", 4*time.Minute)) &&
 		n.acceptRequest("a2", "a1", n.fps)
 }
 
