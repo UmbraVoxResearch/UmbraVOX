@@ -1,7 +1,18 @@
-# Recovery evidence and handoff — owner-approved
+# Working records
 
-The first production MVP is Linux x86-64 terminal, live one-to-one text, locally generated identity, accepted/pinned contacts with separate optional independent verification, unified signed card/QR/link and explicit requests, reciprocal discovery, opt-in LAN/DHT, automatic permitted direct/relay, simple settings, replaceable signed bootstrap and no central registry. Normal product builds must generate validated distributables for every supported target in repository-root `dist/`, without automatically publishing. The later decisions supersede conflicting earlier first-MVP UX/authorization instructions; D06-C, prior technical/assurance rules, deferred scope and all original charter goals remain.  Start with [FINISH-PRODUCTION-MVP.md](FINISH-PRODUCTION-MVP.md) and [agent-prompt.md](agent-prompt.md). Older wording below is historical and superseded where inconsistent; specifically D06-C, S1/S2 and MVP-S01–S12/MVP-BUILD-01 govern R3.
+These documents record how the first release is specified, decided and tested.
+They are written for the people working on it. The
+[documentation index](../README.md) is the better place to start.
 
-Start with [../SECURE-MVP.md](../SECURE-MVP.md), [OWNER-DECISIONS.md](OWNER-DECISIONS.md), [USABLE-MVP.md](USABLE-MVP.md), [EXECUTION-AND-ACCEPTANCE.md](EXECUTION-AND-ACCEPTANCE.md). Then [CRYPTO-EXTRACTION.md](CRYPTO-EXTRACTION.md), [NETWORK-AND-GROUP.md](NETWORK-AND-GROUP.md), [POST-MVP.md](POST-MVP.md). D01–D11 approved. D06-C governs first MVP cryptography; own AES/SHA-256 before R3, HACL*/mlkem-native approved runtime, all twelve own after R3. First MVP requires DHT, encrypted durable local identity/accepted pinned contact store and live one-to-one text; groups and optional private/project rendezvous follow after R3. No mandatory project service. Continue original goals after MVP. T01–T08 remain technical design decisions, not permission to re-open scope.
+| Subject | Documents |
+|---|---|
+| Scope and decisions | [Scope](../SECURE-MVP.md), [execution plan](FINISH-PRODUCTION-MVP.md), [decisions](OWNER-DECISIONS.md), [product design](USABLE-MVP.md), [work orders](EXECUTION-AND-ACCEPTANCE.md), [review of v0.7.0](REVIEW-2026-12-18-v0.7.0.md) |
+| Security | [Threat model](MVP-00-THREAT-MODEL.md), [T01/T03 review record](T01-T03-REVIEW-UVRA-STORE-V8.md), [relay options](T04-RELAY-OPTIONS.md) |
+| Protocols | [Handshake](HANDSHAKE-V3.md), [cards](CONTACT-CARD.md), [session control](SESSION-CONTROL.md), [delivery status](DELIVERY-STATUS.md), [presence](PRESENCE-V2.md), [node exchange](NODE-EXCHANGE.md), [relay](LIVE-RELAY.md), [network and groups](NETWORK-AND-GROUP.md) |
+| Cryptography | [Own extraction](CRYPTO-EXTRACTION.md), [choice of ML-KEM code](ML-KEM-PROVIDER-EVALUATION.md), [Lean models](lean-plan.md) |
+| Testing | [Acceptance register](UAT-REGISTER.md), [earlier register](MVP-09-ACCEPTANCE-REGISTER.md), [test network](TESTNET.md), [evidence template](EVIDENCE-TEMPLATE.md) |
+| Usability | [Study protocol](UX-STUDY.md), [lab](UX-STUDY-LAB.md), [session material](usability-run/) |
+| Progress | [Handoff](HANDOFF.md), [how the work is run](AGENT-PIPELINE.md) |
+| Later | [After the first release](POST-MVP.md) |
 
-[agent-prompt.md](agent-prompt.md) is the complete team handoff. BACKLOG-SNAPSHOT.tsv records historical task entries; reconcile and preserve all. [APPROVED-PLAN-VALIDATION.md](APPROVED-PLAN-VALIDATION.md) documents this planning update. Previous UPDATE-VALIDATION and SECOND-PASS-VALIDATION describe source changes and compatibility tests, not current app/proof evidence. Historical recovery evaluation, detailed interim plans, external roadmap and Lean prototype retained, clearly superseded where scope differs. No secure MVP delivered or independently audited; Lean models uncompiled. Release remains blocked.
+Superseded records are in [attic/doc/recovery/](../../attic/doc/recovery/).

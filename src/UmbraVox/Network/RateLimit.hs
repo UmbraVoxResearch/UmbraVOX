@@ -6,7 +6,7 @@
 -- the configured cap within the window, subsequent messages are
 -- dropped until the window slides forward.
 --
--- See: doc/ENCRYPTED-ENVELOPE-DESIGN.md (DoS mitigations)
+-- See: attic/doc/ENCRYPTED-ENVELOPE-DESIGN.md (DoS mitigations)
 module UmbraVox.Network.RateLimit
     ( -- * Rate limiter state
       RateLimiter

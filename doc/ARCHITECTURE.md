@@ -1,194 +1,106 @@
-# UmbraVOX Active Architecture
+# Architecture
 
-> **Owner amendment 2026-12-18 — MVP-S01–S12 and MVP-BUILD-01:** The first production MVP is Linux x86-64 terminal, live one-to-one text, locally generated identity, accepted/pinned contacts with separate optional independent verification, unified signed card/QR/link and explicit requests, reciprocal discovery, opt-in LAN/DHT, automatic permitted direct/relay, simple settings, replaceable signed bootstrap and no central registry. Normal product builds must generate validated distributables for every supported target in repository-root `dist/`, without automatically publishing. The later decisions supersede conflicting earlier first-MVP UX/authorization instructions; D06-C, prior technical/assurance rules, deferred scope and all original charter goals remain.  [Binding execution plan](recovery/FINISH-PRODUCTION-MVP.md). Existing technical/historical content below is retained; it is not evidence of new implementation.
+UmbraVOX is a Haskell program with a small amount of C for cryptography. This
+page describes the release build (the `mvp-profile` cabal flag, called
+*strict*). Development builds contain more modules; the last section names
+them.
 
-## Runtime Stack
-
-```text
-TUI (interactive surface)
-  -> Runtime.Headless (terminal-independent runtime core)
-  -> Chat session and contact flows
-  -> Signal protocol state
-  -> PQ wrapper
-  -> Noise_IK transport
-  -> TCP sockets
-  -> Temporary sqlite3-backed persistence
-```
-
-## UI/Runtime Separation
-
-- `UmbraVox.Runtime.Headless` owns runtime bootstrap and non-interactive
-  execution paths.
-- `UmbraVox.TUI.*` owns rendering, input handling, and menu/dialog interaction.
-- Shared behavior (network, chat flow, identity/session plumbing) remains below
-  the UI boundary so integration tests and VM orchestration can run without a
-  terminal UI.
-
-This boundary is intentional: feature behavior should be implemented in shared
-runtime/application layers, while TUI code stays focused on presentation.
-
-## Responsive Grid Architecture (TUI)
-
-The active TUI uses a responsive grid layout strategy:
-
-- Wide viewports present multi-pane composition for concurrent context (contacts,
-  conversation, and status).
-- Reduced viewports rebalance panes into compact/stacked layouts while
-  preserving keyboard navigation.
-- Modal overlays and menu flows remain consistent across breakpoints.
-
-Responsive behavior is UI-only. Runtime, wire behavior, and assurance boundaries
-are unchanged by layout mode.
-
-## VM-First Development Model
-
-All standard `./uv` commands (`build`, `test`, `verify`, `check`, etc.)
-route through an isolated NixOS QEMU VM by default.  The host only needs
-orchestration tools (QEMU, git, `./uv`) provided by `shell-minimal.nix`.
-The full development toolchain (GHC 9.14, Cabal, F*, Z3, Coq, AFL++, etc.)
-lives inside the VM image built from `nix/vm-image.nix`.
-
-Host-local compile bypass is disabled. See `doc/VM-DEVELOPMENT.md` for
-details.
-
-## Release Orchestration
-
-- Build and release orchestration uses `./uv` (a Go binary) plus shell scripts
-  as a bridge layer.
-- That bridge exists to keep release and readiness commands runnable while the
-  long-term Haskell entrypoints are introduced.
-- The migration target is phased: first mirror the current shell behavior in
-  Haskell, then route wrappers through Haskell entrypoints, and only then
-  retire shell-specific logic after logs, exit codes, and coverage match.
-- Current docs and TODOs should be read as bridge mode, not as a completed
-  Haskell orchestration migration.
-
-## Active Modules
-
-- `App/` -- application configuration, startup, and runtime support:
-  - `App.Config` -- `AppConfig` with plugin registry, storage handles, ephemeral mode.
-  - `App.Options` -- launch options: the strict configuration file (`DATA/config` or `--config`) and command switches, never environment variables (S2, 2026-12-18; replaced `App.ConfigFile` and its hash pin).
-  - `App.Startup` -- identity resolution, persistence preference, disk-write guards.
-  - `App.SwapCheck` -- Linux swap detection for ephemeral mode warnings.
-  - `App.RuntimeLog` -- redacted runtime logging (15 sensitive fields filtered).
-  - `App.Capabilities` -- the one capability table of the strict surface: what the active profile refuses (identity export/import, chat export/import, bridge, storage and plugin settings, DNS SRV, groups, rendezvous, `--ephemeral`); read by rendering and by dispatch (A2, 2026-12-19).
-  - `App.Cli` -- the command line: `--data`, `--config`, `--no-config`, the option switches; refuses a flag the profile refuses when parsed; the usage and version lines.
-  - `App.KnockKeys` -- the knock entries of the store's accepted contacts and the responder's knock policy: a contact's knock is required in every setting since MVP-S08 (handshake version 3, doc/recovery/HANDSHAKE-V3.md).
-- `Identity/` -- the encrypted identity store and contact pins:
-  - `Identity.Store` -- identity keys, contacts, DHT node secret, settings, blocked keys and the contact-card token (payload version 7).
-  - `Identity.Pin` -- fingerprints and invitations.
-  - `Identity.Card` -- contact cards: signed, strict, `umbravox://card#<base64url>` (doc/recovery/CONTACT-CARD.md).
-- `Crypto/` and `Crypto/Signal/` implement the messaging cryptography:
-  - `Crypto.SecureBytes` -- pinned, zeroed, mlock'd key buffers with C FFI.
-  - `Crypto.StealthAddress` -- stealth addressing for unlinkable recipient IDs.
-  - `Crypto.KeyStore` -- encrypted identity key persistence.
-  - `Crypto.VRF` -- ECVRF-ED25519-SHA512 after RFC 9381; not in the MVP, and `Spec.VRF` is no proof of it.
-  - `Crypto.PQWrapper` -- ML-KEM-768 + AES-256-GCM outer encryption layer.
-  - `Crypto.Signal.Session` -- persistent session state serialization.
-- `Network/` implements transport and discovery:
-  - `Network.Transport` -- TCP transport with TLS-style framing.
-  - `Network.Transport.UDP` -- UDP with sequence-number reliability.
-  - `Network.Noise` -- Noise_IK authenticated key exchange.
-  - `Network.MDNS` -- mDNS LAN peer discovery.
-  - `Network.PeerManager` -- peer scoring and banning.
-  - `Network.Dandelion` -- Dandelion++ stem/fluff privacy routing.
-  - `Network.Discovery` -- unified discovery manager (mDNS, DNS SRV, the peers option, DHT; the chat-peer PEX was removed 2026-12-18, NODE-EXCHANGE.md).
-  - `Network.DHT` -- Kademlia-style DHT network (6 modules):
-    - `DHT.Types` -- NodeId, DHTNode, DHTMessage, DHTConfig.
-    - `DHT.RoutingTable` -- k-bucket routing table with XOR distance.
-    - `DHT.Store` -- distributed key-value store.
-    - `DHT.Lookup` -- iterative node/value lookup.
-    - `DHT.RPC` -- DHT message serialization and dispatch.
-    - `DHT` (top-level) -- DHT node lifecycle and API.
-  - `Network.Gossip` -- gossip protocol for presence and state sync.
-  - `Network.Sync` -- state synchronization primitives.
-  - `Network.Presence` -- online presence tracking.
-  - `Network.RateLimit` -- per-IP rate limiting.
-  - `Network.Protocol` -- P2P wire message types (handshake, data, ack, ping/pong).
-- `Chat/` implements session and application messaging behavior:
-  - `Chat.API` -- JSON-RPC 2.0 server for headless/programmatic access.
-- `Protocol/` -- encoding and wire format:
-  - `Protocol.Encoding` -- CBOR framing.
-  - `Protocol.CBOR` -- CBOR serialization.
-  - `Protocol.MessageFormat` -- fixed 1024-byte blocks with PKCS7 padding.
-  - `Protocol.WireFormat` -- v1 wire envelope with stealth addressing and route tokens.
-  - `Protocol.QRCode` -- QR code generation.
-- `Plugin/` -- ephemeral-by-default plugin framework (M17):
-  - `Plugin.Types` -- `PluginDef`, `PluginType`, `PluginRegistry`.
-  - `Plugin.Registry` -- dependency resolution, enable/disable API, 8 persistence plugins.
-- `Bridge/` -- external messaging platform bridges:
-  - `Bridge.Signal/` -- Signal-compatible bridge plugin (M19).
-  - `Bridge.UmbraClaw/` -- UmbraClaw bridge plugin (M25):
-    - `UmbraClaw.Main` -- IPC subprocess entry.
-    - `UmbraClaw.Session` -- session management.
-- `Storage/` -- pluggable persistence backends:
-  - `Storage.Class` -- abstract `StorageHandle` interface (15 function fields).
-  - `Storage.InMemory` -- IORef-based in-memory backend (zero disk writes, ephemeral mode).
-  - `Storage.Anthony` -- SQLite-backed persistence.
-  - `Storage.Encryption` -- app-layer AEAD encryption for at-rest fields.
-- `TUI/` provides the terminal application surface (rich text editor, markdown
-  rendering, emoji picker).
-- `Runtime/Headless` -- terminal-independent runtime for VM/integration testing.
-- `Tools/` contains quality-gate helpers including F* verification, release
-  orchestration, and VM smoke testing.
-- `Economics/` -- token model stubs (deferred).
-- `Consensus/` -- Ouroboros Praos adaptation stubs (deferred).
-- `Version.hs` -- build version information.
-
-## Codegen Pipeline
-
-The codegen pipeline generates Haskell wrappers, C implementations, and FFI
-bridge modules from `.spec` files:
+## Layers
 
 ```text
-app/codegen/Specs/*.spec
-  -> app/codegen/CodeGen.hs
-  -> src/UmbraVox/Crypto/Generated/*.hs   (Haskell wrappers)
-  -> csrc/generated/*.c                    (C implementations)
-  -> src/UmbraVox/Crypto/Generated/FFI/*.hs (FFI bridge)
+TUI            screens, menus, dialogs, input
+App            settings, start, lock and quit, delivery status, connection rules
+Chat           sessions, contacts, message framing
+Protocol       handshake, knock, control payloads, encodings, QR codes
+Crypto.Signal  X3DH/PQXDH key agreement and the Double Ratchet
+Network        Noise transport, listener, discovery, DHT, relay
+Crypto, csrc   primitives (verified C behind Haskell bindings)
 ```
 
-18 `.spec` files cover all supported primitives. Generated C implementations
-contain real algorithmic code (NIST constants, round functions, helper macros).
-Generated FFI wrappers delegate to C link probes and then to the handwritten
-Haskell reference implementations. Differential testing validates parity.
+Behaviour lives below the TUI, so that tests and `umbravox-headless` can use
+it without a terminal.
 
-## Encrypted Envelope and Stealth Addressing
+## How two people connect
 
-The v1 wire format (M23.1.1) replaces cleartext source/destination IDs with
-stealth addressing and HKDF-derived route tokens:
+1. Each side has a **contact card**: a signed statement of name, public keys
+   and optional addresses (`Identity.Card`, `Identity.Link`).
+2. The person who has a card sends a **request**. Its first message carries a
+   *knock*, which proves that the sender holds the card or is a contact.
+   Without a valid knock the listener closes the connection before it shows
+   its identity (`Protocol.Knock`, `App.KnockKeys`).
+3. The **handshake** (`Protocol.Handshake`, version 3) combines X25519 and
+   ML-KEM-768 and is checked against the pinned identity. An address or a
+   discovery result never authenticates anybody.
+4. The other person **accepts, declines or blocks** the request. Only after
+   acceptance can messages flow; the acceptance travels as a control payload
+   inside the session (`Protocol.ControlPayload`, `App.SessionTrust`).
+5. Messages go through the Double Ratchet, with padding and delivery
+   confirmation (`Chat.Wire`, `App.Delivery`).
 
-- Sender identity is inside the encrypted payload.
-- Route tokens are opaque session routing identifiers with channel + identity binding.
-- Dandelion++ relays swap tokens without decrypting the inner envelope.
-- Envelope AEAD uses ChaCha20-Poly1305 for data messages and HMAC for handshake.
+Verification of the safety number is a separate, optional step.
 
-See `doc/ENCRYPTED-ENVELOPE-DESIGN.md` for the full design.
+## Being found
 
-## Differential Testing
+All of these are off until the user turns them on.
 
-Multi-oracle differential testing validates that the active Haskell crypto
-implementations produce correct output for all supported primitives:
+- **Local network:** multicast DNS, allowed once per network
+  (`Network.MDNS`, `Network.LocalNet`, `App.LanConsent`).
+- **Internet:** a Kademlia-style distributed hash table (`Network.DHT` and
+  `Network/DHT/`). Records are encrypted for each contact and kept under
+  changing keys (`Network.Presence`). They travel over several nodes before
+  they are stored, following Dandelion++.
+- **Relay:** forwards encrypted traffic between two clients that cannot reach
+  each other directly (`Network/LiveRelay/`, `Runtime.RelayNode`).
 
-- 10 primitive suites test against RFC/NIST vectors (SHA-256, SHA-512, SHA-3,
-  HMAC, HKDF, X25519, Ed25519, AES-GCM, ChaCha20-Poly1305, Poly1305).
-- 4 negative suites verify fail-closed rejection (wrong key, bitflip,
-  truncated ciphertext, Ed25519 malleability).
-- 8 metamorphic suites check self-consistency properties (AEAD roundtrip,
-  sign-verify, commutativity, determinism, avalanche).
+Signed lists of starting nodes and relays can be imported
+(`Identity.Bootstrap`, `Identity.BootstrapStore`).
 
-These suites are the `differential-oracle` group. All but `differential-kyber`
-(red until the trace generator is corrected, M13) are part of the required
-test group (`test/shards.txt`).
+## What is stored
 
-## Test Architecture
+Only the **identity store** is written to disk: identity keys, contacts,
+blocked identities, settings, relays and starting nodes, encrypted under a key
+derived from the passphrase (`Identity.Store`). Messages, sessions and drafts
+are kept in memory. Files the user saves on purpose, such as a card's picture,
+go to `shared/` in the data directory.
 
-- `test/Main.hs` exposes tiered suite entrypoints.
-- `required` is the fast messaging gate.
-- `deferred` keeps preserved blockchain/economics/storage suites explicit but separate.
-- `soak` is intentionally outside the fast gate.
+Locking ends every session, stops the network and clears key buffers as far as
+the program controls them (`App.Shutdown`, `Crypto.SecureBytes`).
 
-## Legacy Design Archive
+## Release profile
 
-The broader long-term design and hardening documents now live in
-`attic/doc-legacy-2026-04-28/`.
+`BuildProfile`, `App.MVPGate` and `App.Capabilities` decide what the strict
+build offers. A refused feature is missing from the menus and is also refused
+at the command line and in the options file.
+`./uv check mvp-reachability` fails if a released program imports an excluded
+module.
+
+## Cryptographic code
+
+Each primitive runs one C implementation: our own code extracted from verified
+F* (`csrc/extracted/`), HACL* (`csrc/hacl/`) or mlkem-native
+(`csrc/mlkem-native/`). [VERIFIED-C.md](VERIFIED-C.md) lists which one runs for
+each primitive and what is proved about it. The Haskell versions in `Crypto/`
+are references for tests and never run in a release.
+
+The Haskell bindings are generated from `app/codegen/Specs/*.spec` by
+`app/codegen/CryptoGen.hs`. Generated and extracted files are never edited by
+hand: change the generator or the F* source and regenerate.
+
+## Programs
+
+| Program | Purpose |
+|---|---|
+| `umbravox` | the terminal client; also `umbravox relay`, `bootstrap` and `config init` |
+| `umbravox-headless` | a client without a screen, for tests and automation |
+
+## Build tooling
+
+`./uv` is a Go program (`tools/cmd/umbravox-vm`) that runs every build, test
+and proof inside a virtual machine. See [BUILD-PATHS.md](BUILD-PATHS.md) and
+[VM-DEVELOPMENT.md](VM-DEVELOPMENT.md).
+
+## Only in development builds
+
+Group chat, the rendezvous service, message storage, the JSON-RPC chat API,
+plugins and the Signal and UmbraClaw bridges. They are not reviewed for
+release.

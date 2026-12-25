@@ -257,7 +257,7 @@ evidence is named; **open** items are carried in section 8 or section 10.
   `liboqs-PATCHES.md`); the filing itself is the owner's action.
 - Original issue reporter credited — **done** (header and section 5).
 - Authoritative project plan updated — **done** (`doc/TODO.txt`,
-  `doc/recovery/MVP-IMPLEMENTATION-STATUS.md` M40.88, `CHANGELOG.md`).
+  `attic/doc/recovery/MVP-IMPLEMENTATION-STATUS.md` M40.88, `CHANGELOG.md`).
 - No previous approved architectural decisions silently superseded —
   **none is** (the remediation changes no architecture, dependency,
   algorithm or platform decision; D01 to D11 and T09 stand).

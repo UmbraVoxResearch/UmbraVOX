@@ -28,7 +28,7 @@
 -- > 0x0E ListRelaysReply   (NodeId + count(1) + [len(2) + raw record]; at most
 --                          'maxRelayReply' records of at most 'recordMaxSize' bytes)
 --
--- See: doc/DHT-NETWORK-PLAN.md section 1.3
+-- See: attic/doc/DHT-NETWORK-PLAN.md section 1.3
 module UmbraVox.Network.DHT.RPC
     ( encodeDHTMessage
     , decodeDHTMessage

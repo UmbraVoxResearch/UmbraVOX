@@ -1,7 +1,6 @@
 # UmbraVOX links
 
-The one written form of every `umbravox://` link (owner decisions D22-03 and
-D22-20). Codec: `src/UmbraVox/Identity/Link.hs`; test suite `uri-link`.
+The one written form of every `umbravox://` link. Codec: `src/UmbraVox/Identity/Link.hs`; test suite `uri-link`.
 
 ## Syntax
 

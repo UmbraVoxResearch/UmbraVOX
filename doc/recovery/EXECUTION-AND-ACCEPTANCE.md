@@ -1,7 +1,5 @@
 # Owner-approved work orders and release acceptance
 
-> **Owner amendment 2026-12-18 — MVP-S01–S12 and MVP-BUILD-01:** The first production MVP is Linux x86-64 terminal, live one-to-one text, locally generated identity, accepted/pinned contacts with separate optional independent verification, unified signed card/QR/link and explicit requests, reciprocal discovery, opt-in LAN/DHT, automatic permitted direct/relay, simple settings, replaceable signed bootstrap and no central registry. Normal product builds must generate validated distributables for every supported target in repository-root `dist/`, without automatically publishing. The later decisions supersede conflicting earlier first-MVP UX/authorization instructions; D06-C, prior technical/assurance rules, deferred scope and all original charter goals remain.  [Binding execution plan](FINISH-PRODUCTION-MVP.md). Existing technical/historical content below is retained; it is not evidence of new implementation.
-
 All work OPEN unless exact candidate evidence recorded. Read `../SECURE-MVP.md`, OWNER-DECISIONS.md, USABLE-MVP.md, NETWORK-AND-GROUP.md, CRYPTO-EXTRACTION.md, POST-MVP.md. Decisions D01–D11 approved; technical T01–T08 remain open. Owners below are roles, not staffing commitments. Design/research/test drafting parallel; implementation and acceptance follow dependency gates. No unapproved scope cuts.
 
 | ID | Owner role | Dependencies (acceptance) | Deliverables / exit evidence |

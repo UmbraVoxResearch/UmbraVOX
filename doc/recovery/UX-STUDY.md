@@ -1,15 +1,9 @@
 # Usability study protocol — strict MVP terminal UX (REV-D1 release gate)
 
-Status (2026-12-19): **PROPOSED — protocol and materials only. No study has been run; this page records
-no measurement and no result.** It is review queue item A12 of
-[REVIEW-2026-12-18-v0.7.0.md](REVIEW-2026-12-18-v0.7.0.md), done by lane B as package B7, for owner
-decision REV-D1 in [OWNER-DECISIONS.md](OWNER-DECISIONS.md): the study is a release gate, running it is
-the owner's, and "the owner confirms the numbers with the study protocol" — the numbers are proposed in
-section 5 for that confirmation. Nothing here approves a build, a release or a number. The page was
-written by an agent from the repository's documents, against the contract's target behaviour (section
-1); no human-factors professional has reviewed
-it, and the independent UX/accessibility reviewer of the review's section 5 should review it before the
-first counted round (section 12).
+Status: **protocol for the study with people, which is required before the full release. That study has not
+taken place.** Agents run the same tasks beforehand to find wording and navigation problems
+([UX-STUDY-LAB.md](UX-STUDY-LAB.md)); that is no substitute. The numbers in section 5 are confirmed
+(OWNER-DECISIONS.md). No human-factors professional has reviewed the protocol yet.
 
 ## 1. Purpose, scope and authority
 
@@ -50,8 +44,7 @@ journey) and the locked screen of UAT-23; it is not their instrumented half. It 
 (flow 7's operator part has its own documents). It does not change the UX contract: a task is written
 against the contract as it stands, and a build that lacks a contract item is reported, not accommodated.
 
-Build under test. The study runs on the release candidate, after lane A has completed queue items A5-A10
-of the review (section 5 of [REVIEW-2026-12-18-v0.7.0.md](REVIEW-2026-12-18-v0.7.0.md)): the strict
+Build under test. The study runs on the release candidate: the strict
 package from `dist/` named by its SHA-256 in `dist/SHA256SUMS`, its source commit and dirty flag from
 `dist/BUILD-MANIFEST.json`, installed in the approved VM (section 4). No round runs before A5-A10 are
 in the build: a pilot or a formative round may run on a development build of the strict profile that
@@ -397,7 +390,7 @@ none is proposed.
 
 A round **passes** when: every scored task was run (no N in A, B, C6 and C1), both numbers are met, and there is
 no Critical finding. A round **does not pass** otherwise; every Critical finding goes to the work queue
-(the lead assigns it; lane A fixes; the fix is reviewed like any other) and the round is repeated in
+(the fix is reviewed like any other) and the round is repeated in
 full on the fixed build — "repeated until no critical blocker remains". Major findings go to the queue
 and do not block the round. A lab failure that prevents a scored task invalidates that participant's
 session (re-invited), not the finding list. A formative pass is not the gate: the release-gate round
@@ -669,9 +662,9 @@ monochrome, what a screen reader reaches); the precondition of 4.3 applies to th
 | Release gate | n ≥ 8 first-time participants, all four profiles, both modes | the exact candidate (4.1) | The gate of REV-D1: passes only as in 5.5, with the owner's confirmed numbers written into the report |
 
 A fix that changes what a task's path looks like makes that task's set due again in the next round
-(the lead lists the tasks touched by each fix in the queue item); the release-gate round is always
+(the list of tasks touched is kept with each fix); the release-gate round is always
 complete. The round report (M14) is filed by the owner with the release evidence and names every
-evidence file by digest; the acceptance rows UAT-27 and UAT-29 of `MVP-S-WORK-REGISTER.tsv` are changed
+evidence file by digest; the acceptance rows UAT-27 and UAT-29 of `attic/doc/recovery/MVP-S-WORK-REGISTER.tsv` are changed
 from it only with a report that exists and says PASS. A passed study authorizes nothing: the packages
 stay UNSIGNED-DEVELOPMENT-NOT-PRODUCTION until every other condition of the review's section 6 holds.
 
@@ -1029,7 +1022,7 @@ the round report (M14).
 
 ### M13 Findings log
 
-| ID | Round | Task | Participant code, profile, mode, variant | Severity | What happened (evidence: capture time, quotation) | Contract item | REV / UAT | Proposed to (lane A, owner, reviewer) | Disposition |
+| ID | Round | Task | Participant code, profile, mode, variant | Severity | What happened (evidence: capture time, quotation) | Contract item | REV / UAT | Proposed to (owner, reviewer) | Disposition |
 |---|---|---|---|---|---|---|---|---|---|
 
 ### M14 Round report
@@ -1088,51 +1081,8 @@ the moderator. The roster never contains a passphrase, a card link or a fingerpr
 
 ## 11. Checks performed for this document
 
-Documentation only: no source file, test, build or package was changed, and no study, build or test was
-run for it. On the host, read-only: every relative link resolves; the two quoted passages match
-REVIEW-2026-12-18-v0.7.0.md section 3 and OWNER-DECISIONS.md REV-D1 word for word; every REV and UAT
-number used exists (REV-01..12 in the review's section 4; UAT-12, 14, 16, 19, 21, 23, 25, 27, 28, 29
-in FINISH-PRODUCTION-MVP.md); `dist/SHA256SUMS`, `dist/BUILD-MANIFEST.json`,
-`./uv release secure-mvp`, `scripts/vm-record-session.sh`, `TESTNET.md` (its scenarios `lan` and
-`nat`, its status line of 2026-12-17) and `MVP-S-WORK-REGISTER.tsv` exist in the tree; the status
-wording quoted in A1 is `src/UmbraVox/TUI/Render.hs` ("identity stored on this device", "messages not
-saved"); the first-run passphrase behaviour expected in A1 is the policy of doc/QUICKSTART.md
-(REV-D2). Prose lines are at most 120 characters; no trailing whitespace, no tab.
-
-History of the earlier revisions (a dated note; nothing in the protocol rests on these readings, see
-the third revision below). Revised the same day after lane B's review of the package (two blocking
-findings, eight others; `build/test-tmp/goose/pkg-report.md`). Every fact that revision stated was read
-in the then-current tree: the default
-`RequestsNone` and what it refuses (`src/UmbraVox/App/Config.hs`); the run-only `requests` option,
-applied after the stored settings at the start and again at every unlock and never stored
-(`src/UmbraVox/TUI/StartupPrivacy.hs`, `applyStartupPrivacy`; `src/UmbraVox/TUI/RuntimeLock.hs`); the
-configuration file `DATA/config`, its `key = value` lines and its owner and permission check
-(`src/UmbraVox/App/Options.hs`); `advertised_endpoint`, `relays` and `requests` in `doc/QUICKSTART.md`;
-a card's fixed addresses and that it carries no relay (`doc/recovery/CONTACT-CARD.md`); the size warning
-(`src/UmbraVox/TUI/Render.hs`, `renderSizeWarning`) and the key-change refusal
-(`src/UmbraVox/TUI/RuntimeNetwork.hs`, `keyChanged`); the contract's wording below 80x24 and the queue
-(REVIEW-2026-12-18-v0.7.0.md, section 3 and section 5: A7, A9 and A10 open). At that revision no text
-of the then-current build asked for the request policy at the first run (the first-run modal was queue
-item A9). Still nothing was run in a VM, and no study was run.
-
-Revised again the same day after the second review of the package (one blocking finding, three others;
-`build/test-tmp/goose/pkg-report.md`, section 10). Read for it in the then-current tree: a card has no time field
-and a new card revokes the old one (`doc/recovery/CONTACT-CARD.md`, section 3); a request from a
-nearby user who is not a contact needs a card's knock and is refused otherwise in every setting
-(`doc/QUICKSTART.md`, `requests`); the session plan gives C6 and C1 to every participant (3.3). Still
-nothing was run in a VM, and no study was run.
-
-Revised a third time the same day (from 11:20 UTC) under the lead's direction of 11:20 UTC, after the
-third review of the package (two blocking findings, one other; `build/test-tmp/goose/pkg-report.md`,
-section 11). The page is now written against the contract's target behaviour as the candidate behaves
-once A5-A10 are in the build (section 1). The earlier revisions had read the then-current code for
-their statements about the request policy, the route and the size warning (`Config.hs`,
-`StartupPrivacy.hs`, `Options.hs`, `RuntimeNetwork.hs`, `Render.hs`, `QUICKSTART.md`,
-`CONTACT-CARD.md`); those statements are removed from the protocol, and nothing in it rests on them —
-this paragraph and section 13 keep the fact that they were read, as history only. Checked for this
-revision: every task of section 7 and of M7 has its queue items and the precondition; every queue item
-named is one of the review's section 5; the two handoff lines of `HANDOFF-LANE-B.md` that repeated the
-removed statements are corrected. Still nothing was run in a VM, and no study was run.
+The checks of 2026-12-19 and the revision record are in
+[the attic](../../attic/doc/recovery/UX-STUDY-2026-12-25.md).
 
 ## 12. Owner items and open points
 
@@ -1161,33 +1111,3 @@ removed statements are corrected. Still nothing was run in a VM, and no study wa
    names the queue item per task (M11 records which is absent); the exit warning of C3 is A3's open
    part; B5 is the "usability study of the locked screen" of HANDOFF.md; the Contact Identity Changed
    modal on every dial path (B6) is A7.
-
-## 13. Record
-
-Written 2026-12-19 by lane B (package B7) in the lane B worktree (`build/worktrees/lane-b` of the
-main checkout, branch `lane-b`), from
-REVIEW-2026-12-18-v0.7.0.md (sections 3-6), OWNER-DECISIONS.md (REV-D1..D4), FINISH-PRODUCTION-MVP.md
-(UAT-12, 14, 16, 19, 21, 23, 25, 27, 28, 29 and the UAT-29 target paragraph), USABLE-MVP.md section 2,
-QUICKSTART.md (passphrase policy, lock), TESTNET.md (status, topology), MVP-S-WORK-REGISTER.tsv and the
-TUI's Help, status and passphrase code of the worktree's tree (`814ccbee`). No study was run, no
-participant was recruited, no measurement was taken, and nothing in this page is evidence for any
-gate. The study and its results are the owner's.
-
-Revised 2026-12-19 (the same day) after lane B's review of the package: the incoming request policy and
-the lab's pre-set options (4.3, 4.4, A1, B3, M6, M11, M12, M14, sections 10-12); B6's identity-change
-path (4.3, 4.4, 5.3, B6, M6, M11, M15); C1's criterion (4.3, C1); B5's card (B5); the mode quota (6.3);
-the session length (3.3); the two missing rows of M10. Section 11 lists what was read for it.
-
-Revised again 2026-12-19 after the second review of the package: D3 — a screen-reader participant runs
-every task and nothing is skipped for that participant (7.4; the owner's question in section 12, item
-4); Jo's station among those that take a request (4.4); the card of `from-dana.txt` (M6, A2).
-
-Revised a third time 2026-12-19 (from 11:20 UTC) under the lead's direction, after the third review of
-the package: the page is written against the target contract (section 1); no round runs before A5-A10
-are in the build (1, 4.5, 8); every task names its queue items and the precondition (4.3, M7, M11,
-7.5); the first-run scoped consent is the participant's own act in A1, with a decline rule (4.4, A1);
-the lab pre-sets nothing the candidate asks the user for (4.4, M6, M12); B6 is the Contact Identity
-Changed path on every dial path (4.3, 5.3, B6, M6, M11); C1 states the contract's two behaviours and
-C3 takes the exit warning as present; a missing feature is a blocking finding for every task (4.5,
-5.1, 5.5); C6's belief is in 5.5's Critical row; sections 10-12 say that REV-04 binds the first run.
-

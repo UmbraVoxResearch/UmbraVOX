@@ -22,8 +22,8 @@ Install (no root needed; nothing is written outside the chosen directory)
     @NAME@/bin/umbravox --version
 
 The package carries its own glibc loader and libraries; it needs a Linux
-x86-64 kernel and a CPU with SSE4.2. It reads no environment variables
-(owner decision S2): options come from DATA/config or --config FILE and
+x86-64 kernel and a CPU with SSE4.2. It reads no environment variables:
+options come from DATA/config or --config FILE and
 command switches (bin/umbravox --help).
 
 The programs in bin/ are small launchers (POSIX sh plus readlink). Each finds
@@ -31,7 +31,7 @@ the package through its own real location, following symbolic links, so you
 may link bin/umbravox or bin/umbravox-headless into any directory on your
 PATH and move the extracted package anywhere; and each removes every LD_*
 variable (LD_PRELOAD, LD_LIBRARY_PATH, LD_AUDIT, ...) from the environment
-before starting the bundled loader and the program (owner decision REV-D4).
+before starting the bundled loader and the program.
 The rest of the environment is passed on unchanged. One limit of a shell
 launcher: the system's loader starts the launcher's own /bin/sh with your
 environment before it can clear anything. LD_TRACE_LOADED_OBJECTS=1 therefore
@@ -40,7 +40,7 @@ running UmbraVOX), and LD_PRELOAD or LD_DEBUG reach that interpreter, as for
 any shell script on the system -- never the bundled loader or UmbraVOX.
 The two executables are built with full RELRO (BIND_NOW) and a
 non-executable stack; they are not position-independent (PIE), a
-documented exception -- see HARDENING.txt (owner decision REV-D4).
+documented exception -- see HARDENING.txt.
 
 Run
 ---

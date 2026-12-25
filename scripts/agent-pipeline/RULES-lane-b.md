@@ -14,8 +14,8 @@ the main checkout, on branch lane-b. Your VM size is `UMBRAVOX_VM_MEM_MB=8192 UM
   F* files its brief names. Do not edit src/, app/, test/Test/, UmbraVox.cabal or test/shards.txt
   unless the package cannot be done otherwise; then say why in the report.
 - Docs: do NOT edit doc/recovery/HANDOFF.md, doc/CHANGELOG.txt, doc/TODO.txt,
-  doc/recovery/MVP-IMPLEMENTATION-STATUS.md, doc/recovery/MVP-00-THREAT-MODEL.md or doc/QUICKSTART.md
-  (lane A owns them). Keep doc/recovery/HANDOFF-LANE-B.md current in every commit instead: a dated
+  attic/doc/recovery/MVP-IMPLEMENTATION-STATUS.md, doc/recovery/MVP-00-THREAT-MODEL.md or doc/QUICKSTART.md
+  (lane A owns them). Keep attic/doc/recovery/HANDOFF-LANE-B.md current in every commit instead: a dated
   State entry per package (what you ran, the results), lane B's Next, and the CHANGELOG/TODO/status
   lines that belong in the shared docs (folded in when the lanes end). Docs of your own area
   (doc/BUILD-PATHS.md, doc/VERIFIED-C.md, the F* ledger, doc/recovery/TESTNET.md,

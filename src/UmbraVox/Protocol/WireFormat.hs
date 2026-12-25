@@ -7,7 +7,7 @@
 -- The trailing 32-byte HMAC-SHA-256 tag covers the entire preceding content
 -- (version through payload).  Verification uses constant-time comparison.
 --
--- See: doc/ENCRYPTED-ENVELOPE-DESIGN.md
+-- See: attic/doc/ENCRYPTED-ENVELOPE-DESIGN.md
 module UmbraVox.Protocol.WireFormat
   ( Envelope(..)
   , wrapEnvelope
@@ -219,7 +219,7 @@ minAEADSize = 1 + 44 + poly1305TagSize
 -- Uses HKDF-SHA-256 with a 32-byte zero salt and the info string
 -- @"UmbraVox_EnvelopeKey_v1"@.
 --
--- See: doc/ENCRYPTED-ENVELOPE-DESIGN.md Section 4.5
+-- See: attic/doc/ENCRYPTED-ENVELOPE-DESIGN.md Section 4.5
 deriveEnvelopeKey :: ByteString -> IO ByteString
 deriveEnvelopeKey transportKey =
     HKDFFFI.hkdfSHA256 (BS.replicate 32 0) transportKey "UmbraVox_EnvelopeKey_v1" 32

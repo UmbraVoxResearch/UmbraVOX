@@ -13,8 +13,8 @@
 -- Record layout (serialized):
 --   [stealthPubKey:32][contactInfo:var][timestamp:8][signature:64][ttl:4]
 --
--- See: doc/ENCRYPTED-ENVELOPE-DESIGN.md Section 7.7
---      doc/DHT-NETWORK-PLAN.md
+-- See: attic/doc/ENCRYPTED-ENVELOPE-DESIGN.md Section 7.7
+--      attic/doc/DHT-NETWORK-PLAN.md
 module UmbraVox.Network.Presence
     ( PresenceRecord(..)
     , derivePresenceKey

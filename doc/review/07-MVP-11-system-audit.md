@@ -24,7 +24,7 @@ rendezvous code only as far as the strict profile must not reach it.
 
 - `doc/recovery/EXECUTION-AND-ACCEPTANCE.md` — MVP-11, AT-01 to AT-16
 - `doc/recovery/MVP-00-THREAT-MODEL.md`
-- `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`
+- `attic/doc/recovery/MVP-IMPLEMENTATION-STATUS.md`
 - `doc/recovery/OWNER-DECISIONS.md` — D06-C, T13, T14, T15
 - `doc/VERIFIED-C.md` — what runs for each primitive
 - `doc/assurance-matrix.md`

@@ -6,7 +6,7 @@
 -- bits in SHA-256(challenge || nonce), requiring ~65K hashes on average
 -- (<100ms on modern hardware).
 --
--- See: doc/ENCRYPTED-ENVELOPE-DESIGN.md (DoS mitigations)
+-- See: attic/doc/ENCRYPTED-ENVELOPE-DESIGN.md (DoS mitigations)
 module UmbraVox.Protocol.ProofOfWork
     ( -- * Challenge generation
       generateChallenge

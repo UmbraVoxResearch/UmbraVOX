@@ -14,7 +14,7 @@
 #     -append "console=ttyAMA0" -drive if=virtio,file=<rootfs>
 #
 # Status: STUB — requires aarch64 Nix builder or QEMU binfmt_misc
-# registration to actually build. See doc/runner-classes.md.
+# registration to actually build. See attic/doc/runner-classes.md.
 { pkgs ? import <nixpkgs> { system = "aarch64-linux"; } }:
 
 let

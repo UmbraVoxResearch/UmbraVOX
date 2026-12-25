@@ -166,7 +166,7 @@ compiled nowhere (TODO M36D.PROV).
 
 ## Migration plan
 
-See doc/IMPLEMENTATION-PLAN.md M36B for the KaRaMeL extraction plan. As each primitive
+See attic/doc/IMPLEMENTATION-PLAN.md M36B for the KaRaMeL extraction plan. As each primitive
 gets our own extracted C, its HACL* files will move to contrib/hacl-oracle/.
 Done: AES-256-GCM (M40.87) and SHA-256 (2026-12-15), both in `csrc/extracted/`;
 the extraction tool is `scripts/fstar-extract.sh` and its drift gate is
@@ -192,7 +192,7 @@ the list is the directory itself (`VENDORING.md` describes a refresh).
 `Hacl_SHA2_Types.h` is upstream and included by nothing.
 
 Coverage note: AES-256, AES-GCM, and ML-KEM-768 have no HACL* C coverage (see
-`doc/hacl-evaluation.md` §2 for the structural reasons). AES-256-GCM is
+`attic/doc/hacl-evaluation.md` §2 for the structural reasons). AES-256-GCM is
 UmbraVOX's own verified C in `csrc/extracted/` since M40.87.
 
 The KaRaMeL runtime headers are not a second copy under `csrc/hacl/krml/`.

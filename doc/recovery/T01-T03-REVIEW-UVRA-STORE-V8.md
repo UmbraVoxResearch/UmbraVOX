@@ -664,7 +664,7 @@ the reviewers.
    card's keys": before store v8 that was the wording; since v8 the row is **pending** with the
    card's token until the acceptance notice. The file is lane A's (A5); not edited here.
 5. Threat row A60 should gain, when the reviewers answer, the two not-yet-tested branches of 7.4
-   as explicit open items (the threat model is lane A's; the lines are in HANDOFF-LANE-B.md).
+   as explicit open items (the threat model is lane A's; the lines are in attic/doc/recovery/HANDOFF-LANE-B.md).
 6. The relationship events log `session_id` and `saved`, whose keys are not in the log's safe
    list, so both are written as `[redacted]` (3.9): the log cannot tie an acceptance to a session
    or say whether the store write succeeded. For the lead to decide (add the keys to the safe
@@ -684,16 +684,16 @@ built and is not part of this record's two values.
 | session start `UVSS`, relay notice `UVRL` | `src/UmbraVox/Protocol/ControlPayload.hs` | SESSION-CONTROL.md |
 | presence v2 slots and records | `src/UmbraVox/Network/DHT/Presence.hs` | PRESENCE-V2.md |
 | relay rid `UmbraVox_RelayRid_v1`, relay protocol | `src/UmbraVox/Network/LiveRelay/*` | LIVE-RELAY.md, T04-RELAY-OPTIONS.md |
-| package records `BUILD-INFO.json`, the `provenance` record of `stage.json`/`BUILD-MANIFEST.json`, `sbom.cdx.json`, `BUNDLED-LIBRARIES.txt` | `tools/pkg/dist` (B5, 2026-12-19) | stored formats of the package, not of the app; open per HANDOFF-LANE-B.md |
+| package records `BUILD-INFO.json`, the `provenance` record of `stage.json`/`BUILD-MANIFEST.json`, `sbom.cdx.json`, `BUNDLED-LIBRARIES.txt` | `tools/pkg/dist` (B5, 2026-12-19) | stored formats of the package, not of the app; open per attic/doc/recovery/HANDOFF-LANE-B.md |
 
 ## 11. Record
 
 - Tree: `3bb7d77f` (lane-b) + this record, the SESSION-CONTROL.md correction and
-  HANDOFF-LANE-B.md; nothing committed by lane B (the brief forbids it).
+  attic/doc/recovery/HANDOFF-LANE-B.md; nothing committed by lane B (the brief forbids it).
 - Read for this record: the modules named above; `doc/recovery/FINISH-PRODUCTION-MVP.md`,
   `OWNER-DECISIONS.md` (T01, T03, MVP-S04..S06), `HANDSHAKE-V3.md`, `CONTACT-CARD.md`,
   `SESSION-CONTROL.md`, `PRESENCE-V2.md`, `MVP-00-THREAT-MODEL.md` (A47, A59, A60),
-  `MVP-IMPLEMENTATION-STATUS.md`, `doc/VERIFIED-C.md`; commit `a752d418` (message and diff).
+  `attic/doc/recovery/MVP-IMPLEMENTATION-STATUS.md`, `doc/VERIFIED-C.md`; commit `a752d418` (message and diff).
 - Run: section 7.3.
 - Not done here, by design: the independent review (owner item), the owner's T01/T03 decision,
   any change to a wire or stored value.

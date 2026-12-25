@@ -1,6 +1,7 @@
 # MVP-09 Acceptance Register (AT-01–AT-16)
 
-> **Owner amendment 2026-12-18 — MVP-S01–S12 and MVP-BUILD-01:** Existing coverage is historical candidate evidence. AT-03 now requires accepted/pinned chat and separate OOB verification. The added UAT-01–33 register in FINISH-PRODUCTION-MVP.md §§11/15 is entirely OPEN; bind exact dist/ artifacts and actual candidate logs. No prior requirement waived or counted as passed without candidate evidence. [Binding execution plan](FINISH-PRODUCTION-MVP.md). Existing technical/historical content below is retained; it is not evidence of new implementation.
+> The register for the first release is [UAT-REGISTER.md](UAT-REGISTER.md). This page records the earlier
+> mapping of AT-01 to AT-16 to test suites.
 
 Status: **DRAFT — candidate not yet bound.** This register maps each
 acceptance gate in `EXECUTION-AND-ACCEPTANCE.md` to the test suites that
@@ -46,7 +47,7 @@ Rules (from the execution document, unchanged):
 | AT-15 crypto/FFI inventory | `crypto-integrity`, `codegen`, `vector-integrity`, `equivalence` | Candidate-wide inventory incl. storage/service/composed algorithms | Inventory generation is manual; BLOCKED on D06-B completion and reviewer sign-off |
 | AT-16 journey matrix | `mvp-gate`, `build-profile`, `tui-sim-*`, `app-startup` | Installed manual/LAN/DHT-only/private-only/both/opt-in/services-down journeys | Journey harness written and run 2026-12-19 on built clients (`journeys`, 77 of 80: J1 first-launch egress counted from the client's first byte, J2 LAN, J3 DHT opt-in/opt-out remembered, J4 services down all pass; "Test-network scenarios" below); the same assertions on the installed strict package (B10): 80 of 83, the same three failures ("Installed-package runs" below) |
 
-## Test-network scenarios (2026-12-19, lane B package B9, built clients)
+## Test-network scenarios (2026-12-19, built clients)
 
 What ran: `./uv vm testnet <scenario>` in the lane-b worktree
 (`build/worktrees/lane-b`, branch `lane-b`), clients of `build/runtime/`
@@ -81,11 +82,11 @@ status is 1 on every run below.
 | `manual` | AT-06 | `testnet-manual-7.log` | 56 of 57 | functional: pass (pairing by invitation, both verifications, connect by fingerprint through the invitation's endpoint with DHT and rendezvous off, text both ways; then a1 restarts as another identity at the same address and a2's pinned dial by the old fingerprint fails: no session for a2, the other identity logs that it refused a connection without a contact's knock). Fails: the card is not readable on the rendered screen. **waits for A7/A10** |
 | `dht` | AT-13 | `testnet-dht-1.log` | 67 of 68 | functional: pass (bootstrap entry kept across a restart, DNS TXT bootstrap, pairing, churn: reach by fingerprint only through the DHT presence record, text both ways). Fails: the card check. **waits for A7/A10** |
 | `nat` | AT-07 | `testnet-nat-1.log` | 66 of 67 | functional: pass (two NATs, relay-only reach "via relay", Penumbra after a restart). Fails: the card check. **waits for A7/A10**; the card-only relay fallback behind NAT is open with A6 |
-| `lan` | AT-05 | `testnet-lan-8.log` (`-6`, `-7`: the same failures, counted late) | 18 of 21 | opt-in default (no mDNS before consent, counted from a2's first byte), discovery both ways, control, opt-out without a packet: pass. Fails: the `[mDNS]` tag is cut (twice, **A10**); a1 does not drop a2 after the eviction time (**product finding: a silent peer is not evicted; lane A, new**). **waits for A10 and the eviction fix** |
+| `lan` | AT-05 | `testnet-lan-8.log` (`-6`, `-7`: the same failures, counted late) | 18 of 21 | opt-in default (no mDNS before consent, counted from a2's first byte), discovery both ways, control, opt-out without a packet: pass. Fails: the `[mDNS]` tag is cut (twice, **A10**); a1 does not drop a2 after the eviction time (**product finding: a silent peer is not evicted, new**). **waits for A10 and the eviction fix** |
 | `journeys` | AT-16 | `testnet-journeys-4.log` | 77 of 80 | J1 first launch sends nothing (per-port IPv4 TCP/UDP counters installed before a1's start: 0 packets from its first byte to 30 s after a2's launch), J2 LAN opt-in/discovery/opt-out, J3 DHT opt-in bootstraps from DNS and the opt-in and opt-out are each remembered across a restart, J4 with the DNS server stopped and no DHT/LAN/rendezvous: request, acceptance, both verifications, text both ways: pass. Fails: the tag is cut (twice, **A10**) and the card is not readable (**A7/A10**). **waits for A7/A10** |
 
 The findings and the harness/image changes are in `TESTNET.md`
-("Status (2026-12-19, lane B package B9)" and "Findings"). Earlier runs
+("Status (2026-12-19, )" and "Findings"). Earlier runs
 of the day (`-1`, `-2`, ...) failed on harness or image defects, each
 named there; the runs in the table are the final ones (`manual` 6, `lan`
 7 and `journeys` 3 were re-run after the review fix; `dht` 1 and `nat` 1
@@ -93,7 +94,7 @@ did not change). A step of a scenario is recorded passed or failed; a
 check that passes silently is refused by
 `tools/pkg/testnet`'s `TestScenarioChecksAreRecordedSteps`.
 
-## Installed-package runs (2026-12-19, lane B package B10, the `dist/` package)
+## Installed-package runs (2026-12-19, the `dist/` package)
 
 What ran: `./uv vm testnet <scenario>` in the lane-b worktree on the final
 tree of B10, every client VM installing the `dist/` package of its target

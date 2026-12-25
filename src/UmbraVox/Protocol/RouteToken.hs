@@ -11,7 +11,7 @@
 --   HKDF(salt=handshakeHash, ikm=transportKey,
 --        info="UmbraVox_RouteToken_v1" || myIdHash || peerIdHash || counter)
 --
--- See: doc/ENCRYPTED-ENVELOPE-DESIGN.md Section 4.2.1
+-- See: attic/doc/ENCRYPTED-ENVELOPE-DESIGN.md Section 4.2.1
 module UmbraVox.Protocol.RouteToken
     ( RouteTokenState(..)
     , deriveRouteTokens

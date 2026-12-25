@@ -220,7 +220,7 @@ Expand existing attack ledger without replacing existing rows: pending/accepted 
 
 ## 12. Release execution and exact evidence
 
-This package has no release authorization. R0/R1/R2 prerequisites and R3 gated acceptance remain. Use existing role/release taxonomy, not alternate SemVer invented here. Start with actual baseline logs, identify completed in exact candidate vs stale evidence, preserve prior findings and re-open impacted gates. Keep doc/TODO.txt, doc/TODO-DEFERRED.txt, doc/recovery/HANDOFF.md, doc/recovery/MVP-IMPLEMENTATION-STATUS.md, acceptance register, assurance matrix, CHANGELOG and threat model synchronized in each real change. Do not mark tasks complete from static source inspection.
+This package has no release authorization. R0/R1/R2 prerequisites and R3 gated acceptance remain. Use existing role/release taxonomy, not alternate SemVer invented here. Start with actual baseline logs, identify completed in exact candidate vs stale evidence, preserve prior findings and re-open impacted gates. Keep doc/TODO.txt, doc/TODO-DEFERRED.txt, doc/recovery/HANDOFF.md, attic/doc/recovery/MVP-IMPLEMENTATION-STATUS.md, acceptance register, assurance matrix, CHANGELOG and threat model synchronized in each real change. Do not mark tasks complete from static source inspection.
 
 ### A. Prepare the environment and trusted runner
 

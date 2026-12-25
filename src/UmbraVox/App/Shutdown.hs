@@ -18,8 +18,8 @@
 -- responder queues and the groups.  This is best effort, not a guarantee
 -- about memory: 'ByteString's and pure values on the GC heap, the copies
 -- the crypto makes, RAM, swap, core dumps and the terminal's scrollback
--- are outside this code's control (doc/QUICKSTART.md, "Lock, unlock and
--- quit"; threat model row A62).
+-- are outside this code's control (doc/USER-GUIDE.md section 11; threat
+-- model row A62).
 --
 -- The lock generation: every lock bumps 'cfgLockGeneration'.  Network work
 -- that began under an older generation ('networkEpoch' at its start) is

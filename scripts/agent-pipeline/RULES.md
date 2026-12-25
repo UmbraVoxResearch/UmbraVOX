@@ -54,7 +54,7 @@ Update, truthfully and only with what you ran: doc/recovery/HANDOFF.md section 2
 for the task) and section 3 (remove what you finished from "Immediately next"), doc/CHANGELOG.txt (top
 entry, UNRELEASED), doc/TODO.txt (progress line under the work package), doc/recovery/MVP-00-THREAT-MODEL.md
 for any security-relevant change, user-visible behaviour in doc/QUICKSTART.md,
-doc/recovery/MVP-IMPLEMENTATION-STATUS.md (entry under "Implemented in this candidate").
+attic/doc/recovery/MVP-IMPLEMENTATION-STATUS.md (entry under "Implemented in this candidate").
 
 ## Commit and push (only after every gate of the task passed on the exact tree)
 1. `git diff --cached --name-only` must print nothing before you stage.

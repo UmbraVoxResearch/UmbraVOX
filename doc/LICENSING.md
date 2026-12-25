@@ -62,7 +62,7 @@ bundled loader through the launchers, so the recipient can replace them
 with other versions; their
 licenses and texts are in the package (section 4). Section 3.8 states the
 LGPL obligations this distribution meets; the legal review of that statement
-is an owner item (review record of work package B5).
+is a decision of the project owner.
 
 ### 3.2 AGPL-3.0 Signal Server
 
@@ -146,7 +146,7 @@ byte-identical to the store; in the three examined (`libz`, `libdw`,
 `DT_RUNPATH` entry removed; the file size, `.text` and `.rodata` are
 unchanged). The launchers resolve the
 libraries through the bundled loader with `--inhibit-cache --library-path
-<package>/lib` and clear every `LD_*` variable (REV-D4), so a recipient
+<package>/lib` and clear every `LD_*` variable, so a recipient
 replaces a library by replacing the file under `lib/` (or re-adds a
 run-path entry of their own with the same tool); the
 license texts and the notices travel in `share/doc/umbravox/licenses/`
@@ -157,8 +157,7 @@ derivation). The per-file copyright notices of the FSF-owned works
 their sources, which the pinned revision names; the package does not
 reproduce them file by file. Whether that satisfies the notice
 requirement of LGPL-2.1 section 6 and LGPL-3.0 section 4 for this form of
-distribution is for the independent legal review (owner item of work
-package B5, `doc/recovery/HANDOFF-LANE-B.md`); the package's licence
+distribution is for the independent legal review; the package's licence
 bundle is recorded in `packaging/licenses/SOURCES.txt`.
 
 ## 4. Distribution Checklist

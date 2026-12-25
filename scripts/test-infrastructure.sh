@@ -313,8 +313,7 @@ echo ""
 echo -e "${BLUE}[8/8] Documentation completeness${NC}"
 
 for doc in README.md doc/ARCHITECTURE.md doc/RELEASES.md doc/CRYPTO-SAFETY.md \
-           doc/DO-178C-COVERAGE.md doc/VM-DEVELOPMENT.md doc/runner-classes.md \
-           doc/FSTAR-AXIOM-REGISTRY.md doc/QUICKSTART.md \
+           doc/VM-DEVELOPMENT.md doc/TESTING.md doc/QUICKSTART.md \
            test/evidence/formal-proofs/ASSUMPTIONS.md; do
     if [ -f "$doc" ]; then
         check "$doc exists" "PASS"

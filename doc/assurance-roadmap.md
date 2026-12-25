@@ -1,54 +1,42 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
-# UmbraVOX Assurance Roadmap
+# UmbraVOX assurance statement
 
-The plan of record is `doc/SECURE-MVP.md` and the documents it names
-under `doc/recovery/`; the per-domain levels are in
-`doc/assurance-matrix.md`.  This file holds the bounded statement that
-`./uv check assurance` requires.  The roadmap of 2026-05 that stood here
-is kept, superseded, at `attic/assurance-roadmap.md`.
+The level reached for each part is in the [assurance matrix](assurance-matrix.md).
 
 ## Bounded MVP Assurance Statement
 
-Revision of 2026-12-15.  **NO-GO for sensitive use.**  The tree is the
-unreleased v0.7.0 development baseline; no production MVP exists.
+Revision of 2026-12-25. **Not for sensitive use.** Version 0.7.0 has not been
+released, and no outside expert has reviewed it.
 
-What the tree provides today, each with its gate:
+What the source tree provides, and the command that checks it:
 
-- AES-256-GCM and SHA-256 at runtime are UmbraVOX's own Low* code, verified
-  by the F* gate (functional correctness and memory safety; constant time is
-  not proved) and extracted with KaRaMeL (`csrc/extracted/`,
-  `./uv check extracted-drift`, `./uv check isa-baseline`).
-- The oracle gate `./uv check oracle-assurance` runs the complete
-  Wycheproof corpus against liboqs in four builds and reports `PASS WITH
-  ACCEPTED DEVIATIONS` for the six accepted ML-DSA vectors, each in two signing modes (decision D1).
-- The proof-evidence gate `./uv evidence --fast` checks the assumption
-  ledger and proof hygiene and builds the Coq proofs in the dev VM.
+- AES-256-GCM and SHA-256 are UmbraVOX's own code, written in Low* and
+  extracted to C. The proofs cover correct results and memory safety, not
+  constant running time (`./uv verify`, `./uv check extracted-drift`). HMAC and
+  HKDF use the SHA-2 code of HACL*.
+- The other primitives run portable HACL* code, and ML-KEM-768 runs
+  mlkem-native. For mlkem-native, memory safety is proved upstream and correct
+  results are tested. [VERIFIED-C.md](VERIFIED-C.md) lists the code and the
+  independent comparison for each primitive.
+- The comparison libraries are themselves tested with the complete Wycheproof
+  collection (`./uv check oracle-assurance`). Six ML-DSA vectors are accepted
+  deviations; UmbraVOX does not use ML-DSA.
+- The assumptions behind the proofs are listed, and the Coq proofs build
+  (`./uv evidence --fast`).
+- The full proof run passed on 2026-12-24 (56 of 56 modules), and the required
+  tests and checks passed on commit 7f4af713 on 2026-12-25.
 
-What the production MVP requires and the tree does not yet have:
+What is missing:
 
-- Under D06-C (owner, 2026-12-15) ML-KEM-768 runs portable mlkem-native C
-  (T13, since 3fd4c5d6).  VRF moves after the MVP and is
-  unreachable in it (T14, `./uv check mvp-reachability` and the ISA rule); scrypt moves after the MVP, and the identity store keeps
-  its single-HKDF passphrase key, an accepted known weakness (T15). The
-  portable HACL* runtime that D06-C allows for the other primitives still
-  lacks its independent oracles and provenance role (C3); EverCrypt is out
-  of ChaCha20-Poly1305 (C2, M36E.3); X25519 runs `Hacl_Curve25519_51`
-  (M36E.2; before it, field code of unverified origin labelled fiat-crypto) and
-  Ed25519 `Hacl_Ed25519` (M36E.1; the variable-time Haskell reference before
-  it), each with Monocypher as its non-HACL* oracle (runtime map:
-  `doc/VERIFIED-C.md` section 1). Our own extraction of all twelve
-  continues after the MVP.
-- The independent review (WP-15, MVP-11) has not taken place.
-- `./uv test` is red: the open defects are listed in
-  `doc/recovery/MVP-IMPLEMENTATION-STATUS.md` (among them D5, the
-  `unicode` suite exceeding its bound in the `required` group).
-- The store's key derivation is HKDF; decision T02 replaces it with
-  scrypt, specified, proved and extracted like the charter primitives.
-- The audit finding M3 is open and closes with the extractions; M13 is
-  deferred (`doc/UVX-SEC-001-ORACLE-ASSURANCE.md` §10.2). M1, M2, M5, M6,
-  M7, M8 and M18 were corrected on 2026-12-14; until M13 is corrected,
-  `differential-oracle` fails on the absent Kyber trace file.
+- Every outside review. The packages for reviewers are in
+  [review/](review/README.md).
+- Proof that UmbraVOX's own C code runs in constant time.
+- A proof that connects the F* models to the Haskell program. The two are
+  compared by tests only.
+- Slow key derivation for the passphrase. The identity store uses one fast
+  step (HKDF); scrypt is planned after the first release.
+- A build on an independent computer that gives the same package.
+- The findings still open in
+  [the oracle assurance record](UVX-SEC-001-ORACLE-ASSURANCE.md).
 
-No claim of constant time, refinement between the F* models and the
-Haskell code, reproducible binaries or interoperability is made beyond
-what the matrix records.
+UmbraVOX claims nothing beyond what the matrix records.

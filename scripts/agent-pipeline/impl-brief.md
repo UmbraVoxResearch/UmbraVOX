@@ -14,7 +14,7 @@ command with ONE blocking call, e.g.
    scripts/agent-pipeline/packages/ if one exists for it (e.g. WF-09-lock.md for A3). Mark the item `[x]`
    with the date in that file when it is complete. If the queue is empty, the next agent-doable open item
    of doc/recovery/FINISH-PRODUCTION-MVP.md sections 10-12.
-   Lane B (a parallel goose, doc/recovery/HANDOFF-LANE-B.md) owns: UVS-BUILD-01 reproducibility of
+   Lane B (a parallel goose, attic/doc/recovery/HANDOFF-LANE-B.md) owns: UVS-BUILD-01 reproducibility of
    dist/ and `./uv release secure-mvp`; the F* SHA512 stall and F* gate (HANDOFF section 3 items 0-1);
    MVP-09 testnet (deferred until the lanes end); the launcher, PIE/RELRO, SBOM and license packaging
    (B3-B5). Do not take those, and do not edit tools/pkg/dist,
@@ -22,7 +22,7 @@ command with ONE blocking call, e.g.
    test/evidence/formal-proofs/. Owner-only items (human independent review, T08 release authorization,
    signing, builder qualification, publication): record as owner items, skip. Keep it to what one run
    can finish; leave the rest first in "Immediately next". HANDOFF section 3 must keep the line
-   "Lane B (parallel worktree, branch lane-b): doc/recovery/HANDOFF-LANE-B.md" and the line
+   "Lane B (parallel worktree, branch lane-b): attic/doc/recovery/HANDOFF-LANE-B.md" and the line
    "Review of v0.7.0 and the work queue: doc/recovery/REVIEW-2026-12-18-v0.7.0.md"; add them if missing.
 2. Implement code, tests and docs (RULES.md "Docs"). Check with `./uv exec -- bash scripts/dev/devbuild.sh`
    (zero errors and warnings), the affected suites (`./uv exec -- bash scripts/dev/suites.sh <suites>`),

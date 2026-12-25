@@ -257,9 +257,8 @@ No outside experts have checked its security yet.
 
 This package was produced by a normal ./uv build. It is not signed and not
 authorised for publication. A production release requires every acceptance
-gate and the owner's authorisation of its exact SHA-256 digest
-(doc/recovery/FINISH-PRODUCTION-MVP.md, T08). A release may go out without
-the independent expert reviews (owner decision D22-48), and then says so.
+gate and the project owner's authorisation of its exact SHA-256 digest. A
+release may go out without the independent expert reviews, and then says so.
 
 Source: commit $COMMIT (tree $TREE), $( [ "$DIRTY" = 1 ] && echo "dirty" || echo "clean" ) working tree.
 Target registry: $REG_REV. Build record: BUILD-INFO.json in this directory.

@@ -1,68 +1,89 @@
 # UmbraVOX
 
-> **Owner amendment 2026-12-18 — MVP-S01–S12 and MVP-BUILD-01:** The first production MVP is Linux x86-64 terminal, live one-to-one text, locally generated identity, accepted/pinned contacts with separate optional independent verification, unified signed card/QR/link and explicit requests, reciprocal discovery, opt-in LAN/DHT, automatic permitted direct/relay, simple settings, replaceable signed bootstrap and no central registry. Normal product builds must generate validated distributables for every supported target in repository-root `dist/`, without automatically publishing. The later decisions supersede conflicting earlier first-MVP UX/authorization instructions; D06-C, prior technical/assurance rules, deferred scope and all original charter goals remain.  [Binding execution plan](doc/recovery/FINISH-PRODUCTION-MVP.md). Existing technical/historical content below is retained; it is not evidence of new implementation.
-
-Post-quantum encrypted peer-to-peer messaging.
+Live, end-to-end encrypted messaging between two people, from a terminal,
+with post-quantum key exchange and without a central server.
 
 **UmbraVOX has not been independently verified.**
 **No outside experts have checked its security yet.**
 
+Do not rely on it for anything that could hurt you if it failed.
+
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-> **Security notice:** UmbraVOX is research software. It has not been
-> independently audited and should not be trusted for protecting sensitive
-> communications until a serious independent review has been completed.
+## What it does
 
-> **Cryptographic notice:** This software contains cryptographic
-> functionality including AES-256, ChaCha20-Poly1305, Ed25519, X25519,
-> SHA-2/3, HMAC, HKDF, and ML-KEM-768 (post-quantum). Distribution of
-> cryptographic software may be subject to export controls in your
-> jurisdiction. Users are responsible for compliance with all applicable
-> laws and regulations.
+- **Live one-to-one text.** Both people must be online. Messages are not
+  stored, neither on your disk nor on a server.
+- **No account.** Your identity is made on your computer and kept in an
+  encrypted file. There is no phone number, e-mail address or registry.
+- **Contacts by card.** You share a signed contact card as a QR code, text or
+  link. Nobody becomes your contact until you accept them, and you can compare
+  a safety number to check who they are.
+- **You choose how you are reached.** Discovery on the local network, discovery
+  on the Internet (a distributed hash table) and relays are off until you turn
+  them on.
 
-## Finish production MVP
+Not included in this version: groups, files, voice, message history, offline
+delivery, and moving an identity to another device.
 
-Start with [START-HERE.md](START-HERE.md), then use the [agent execution prompt](doc/recovery/agent-prompt.md). Product and build implementation remain open. Successful normal product builds must produce distributables in `dist/` for all supported platforms; see the [build and release contract](doc/recovery/FINISH-PRODUCTION-MVP.md#15-owner-approved-builddistribution-amendment-mvp-build-01-2026-12-18). No production release authorized.
+## Status
 
-## Development recovery
+Version 0.7.0 is in preparation and has not been released. A build produces
+unsigned development packages. The first release is for Linux on x86-64
+processors with SSE4.2.
 
-The [secure MVP execution baseline](doc/SECURE-MVP.md) governs the current
-recovery branch. It does not replace the final charter or establish readiness.
-Research preview only; do not deploy for sensitive use.
-The owner-approved production MVP requires decentralized DHT and optional private
-rendezvous, persistent local identities and accepted/pinned contacts with optional independent verification, direct and group live text
-(owner scope reduction 2026-12-15: the first MVP is one-to-one live text without the
-private rendezvous service; groups and rendezvous follow after it),
-and verified cryptography under owner decision D06-C: our own extracted code for
-AES-256-GCM and SHA-256, HACL*'s portable verified C for most other primitives and
-mlkem-native's portable C for ML-KEM-768, until our own extraction of each replaces it
-after the MVP (VRF and scrypt come then too; the MVP identity store keeps its
-HKDF-derived key, a known weakness against offline guessing of weak passphrases).
-No other third-party production crypto; discovery
-initially off, no mandatory central service. Development continues after MVP; see
-[full continuation roadmap](doc/recovery/POST-MVP.md). For implementation scope,
-see [product design](doc/recovery/USABLE-MVP.md), [owner choices](doc/recovery/OWNER-DECISIONS.md)
-and [work orders](doc/recovery/EXECUTION-AND-ACCEPTANCE.md). These are requirements,
-not claims that the present executable implements them.
+Known limits are listed in the
+[user guide](doc/USER-GUIDE.md#17-what-umbravox-does-not-do) and the
+[threat model](doc/recovery/MVP-00-THREAT-MODEL.md).
 
-## Getting Started
+## Use it
+
+The [user guide](doc/USER-GUIDE.md) covers installing a package, the first
+start, adding contacts, and troubleshooting.
+
+## Build it
+
+You need Linux with KVM, QEMU, Bash, curl and Go 1.26. Everything else is
+compiled inside virtual machines.
 
 ```bash
-./uv help
+git clone https://github.com/UmbraVoxResearch/UmbraVOX.git
+cd UmbraVOX
+./uv vm build-image   # once; about an hour and 82 GB of free disk space
+./uv build            # writes the package to dist/
+./uv test
+./uv check
 ```
 
-See [doc/](doc/) for detailed documentation, including:
+See the [developer quickstart](doc/QUICKSTART.md).
 
-- [Quickstart](doc/QUICKSTART.md)
-- [Architecture](doc/ARCHITECTURE.md)
-- [Project Charter](doc/PROJECT-CHARTER.md)
-- [Changelog](doc/CHANGELOG.txt)
-- [TODO](doc/TODO.txt)
+## Cryptography
 
-## For AI Agents
+| Purpose | Algorithm | Code that runs |
+|---|---|---|
+| Key exchange | X25519 and ML-KEM-768 (post-quantum) | HACL*, mlkem-native |
+| Signatures | Ed25519 | HACL* |
+| Encryption | ChaCha20-Poly1305, AES-256-GCM | HACL*; our own verified code for AES-256-GCM |
+| Hashing | SHA-256, SHA-512, HMAC, HKDF | our own verified code for SHA-256; HACL* |
 
-See [AGENTS.md](AGENTS.md) for development guidelines and build instructions.
+"Verified" means that proofs of correctness and memory safety were checked by
+machine for that code. It does not mean that the whole program is secure, and
+our own code is not proved to run in constant time. The details are in
+[Verified C](doc/VERIFIED-C.md) and the
+[assurance matrix](doc/assurance-matrix.md).
+
+This software contains cryptography. Your country may restrict its import, use
+or export; see the [legal notice](doc/LEGAL-NOTICE.md).
+
+## Documentation
+
+The [documentation index](doc/README.md) lists everything. Good starting
+points are the [architecture](doc/ARCHITECTURE.md), the
+[configuration options](doc/CONFIGURATION.md), the
+[changelog](doc/CHANGELOG.txt) and the [packages for outside
+reviewers](doc/review/README.md).
 
 ## License
 
-See [LICENSE](LICENSE) for details.
+Apache License 2.0; see [LICENSE](LICENSE) and [NOTICE](NOTICE). Third-party
+components are listed in [doc/LICENSING.md](doc/LICENSING.md).

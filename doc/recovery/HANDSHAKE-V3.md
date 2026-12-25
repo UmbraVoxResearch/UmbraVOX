@@ -1,17 +1,12 @@
 # Chat handshake version 3: knock, hidden identities, P2, P7
 
-> **Owner amendment 2026-12-18 — MVP-S01–S12 and MVP-BUILD-01:** The first production MVP is Linux x86-64 terminal, live one-to-one text, locally generated identity, accepted/pinned contacts with separate optional independent verification, unified signed card/QR/link and explicit requests, reciprocal discovery, opt-in LAN/DHT, automatic permitted direct/relay, simple settings, replaceable signed bootstrap and no central registry. Normal product builds must generate validated distributables for every supported target in repository-root `dist/`, without automatically publishing. The later decisions supersede conflicting earlier first-MVP UX/authorization instructions; D06-C, prior technical/assurance rules, deferred scope and all original charter goals remain.  [Binding execution plan](FINISH-PRODUCTION-MVP.md). Existing technical/historical content below is retained; it is not evidence of new implementation.
-
-Status: DESIGN, owner decisions 2026-12-17 (F1, P2, P7) and 2026-12-18
-(option A, "A, build now. R1-R8 and A1-A8"). Implementation: review-fix
-list F (doc/TODO.txt). The analysis this design answers is recorded in
-OWNER-DECISIONS.md "Knock key (DECIDED 2026-12-18)". It is the
-project's own analysis, not the independent review (WP-15), which stays
-open.
+Status: **built** (`Protocol/Handshake.hs`, `Protocol/Knock.hs`; suite `knock`). The design follows the
+decisions recorded in OWNER-DECISIONS.md, "Knock key". The outside review is open.
+Where the text below says "today" it means version 2, which this version replaced.
 
 ## 1. What changes and why
 
-Version 2 (today): the responder speaks first and sends its prekey bundle
+Version 2: the responder speaks first and sends its prekey bundle
 in the clear, so anyone who connects, and every relay, learns the
 responder's identity keys and its IP address (finding F1). The
 initiator's X25519 identity key travels wrapped; its Ed25519 key is never

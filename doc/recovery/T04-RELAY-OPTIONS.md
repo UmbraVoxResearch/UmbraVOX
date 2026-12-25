@@ -1,14 +1,9 @@
-# T04 — reaching peers behind NAT: security analysis and options (OPEN)
+# T04 — reaching peers behind NAT: security analysis and options
 
-Status (2026-12-16): **open, awaiting the owner's decision.**  The owner
-kept "NAT traversal with the live relay fallback" in the MVP (S1/S2,
-2026-12-15), but no relay code exists (`MVPLiveRelay` is only a name in the
-profile allowlist; `Network/Relay.hs` is the excluded offline mailbox).  The
-owner asked first for the options, then for a critical security analysis of
-them and of other expert recommendations, with the top three.  This page
-decides nothing.  Facts about this tree were checked in the code on
-2026-12-16; figures about other systems are as their authors report them
-and were not measured here.
+Status: **decided and built.** The owner chose from these options (OWNER-DECISIONS.md, "T04
+connectivity"); the result is described in [LIVE-RELAY.md](LIVE-RELAY.md). This page is the analysis
+of 2026-12-16 that the decision was based on, kept for the T04 reviewer. It describes the source tree
+of that day; figures about other systems are as their authors report them and were not measured here.
 
 ## 1. Corrections to the first comparison (same day)
 

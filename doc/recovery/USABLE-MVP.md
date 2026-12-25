@@ -1,6 +1,7 @@
 # Approved usable MVP — product, discovery, identity and group specification
 
-> **Owner amendment 2026-12-18 — MVP-S01–S12 and MVP-BUILD-01:** Sections 2–4 below document the older UI/workflow design. The approved replacement is sections 2–8 of FINISH-PRODUCTION-MVP.md; use explicit relationship consent, accepted/pinned chat with separately marked verification, one signed card/QR/link, no Glare acceptance, simplified settings, reciprocal private discovery and auto permitted routes. Scope and proof gates are preserved. [Binding execution plan](FINISH-PRODUCTION-MVP.md). Existing technical/historical content below is retained; it is not evidence of new implementation.
+> Sections 2 to 4 describe an earlier screen design. Sections 2 to 8 of
+> [FINISH-PRODUCTION-MVP.md](FINISH-PRODUCTION-MVP.md) replace them.
 
 > **Scope reduction S1/S2 (owner, 2026-12-15, `OWNER-DECISIONS.md`):** the first MVP is one-to-one live text; the group screens and protocol (section 5, item 4 of the journeys) and the private/project rendezvous discovery scope follow after it and are excluded from the MVP profile. This specification stays the target for the release that restores them.
 

@@ -7,7 +7,7 @@ Counts exclude comments.
 What this table does not hold: test evidence and per-primitive runtime
 status are in `doc/assurance-matrix.md` and `doc/VERIFIED-C.md` (maintained
 with the code); the trust roots are in `ASSUMPTION-GRAPH.md`; the result of a
-gate run is in its log and in `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`
+gate run is in its log and in `attic/doc/recovery/MVP-IMPLEMENTATION-STATUS.md`
 (2026-12-24: the complete `./uv verify` passed on commit 45542030, 56 of 56
 modules).  A passing module shows only what its statements say.  Not
 independently verified.

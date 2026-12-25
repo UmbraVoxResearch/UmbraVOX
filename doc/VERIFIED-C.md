@@ -1,20 +1,17 @@
 # Verified C Integration Strategy
 
-> **Status:** Current as of 2026-12-15 (runtime map, oracle coverage, constant-time and linkage gaps read from the source tree). Owner-approved recovery scope/release sequencing in SECURE-MVP.md and recovery/OWNER-DECISIONS.md takes precedence. D06-B requires full extraction before production MVP; no interim production provider. DHT and groups required, continued charter after MVP. Verify current status from candidate evidence.
-
 ## 1. Overview
 
-UmbraVOX C code comes from multiple sources with distinct trust properties.
-The architecture distinguishes **interim production** (what runs today), **MVP
-production** under owner decision D06-C (2026-12-15: our extracted C for
-AES-256-GCM and SHA-256 (VRF and scrypt after the MVP, T14/T15); mlkem-native's portable C for ML-KEM-768,
-T13, memory safety proved and correctness tested; HACL*'s portable `Hacl_*` C
-for the other primitives; each third-party one with an independent oracle), **target
-production** (our own extracted C for all twelve, the backfill after the MVP,
-TODO M36E.BF, each replacing HACL* only at parity), and **differential
-oracles** (never production; used for cross-checking).
+The C code of UmbraVOX has three origins:
 
-### Current architecture (2026-12-15)
+- **Our own code**, extracted from proved Low* sources: AES-256-GCM and SHA-256.
+- **Third-party code**, each with an independent comparison library: portable HACL*
+  for the other primitives and mlkem-native for ML-KEM-768. The goal of the
+  [project charter](PROJECT-CHARTER.md) is to replace each of them with our own
+  extracted code after the first release, once ours is equally well assured.
+- **Comparison code**, used in tests only and never in the program.
+
+### What runs today
 
 What actually runs for each of the twelve charter primitives, read from the
 foreign imports of `src/UmbraVox/Crypto/Generated/FFI/*.hs` and the library's
@@ -29,7 +26,7 @@ foreign imports of `src/UmbraVox/Crypto/Generated/FFI/*.hs` and the library's
 | Keccak / SHA-3 | HACL* `Hacl_Hash_SHA3.c` via `bridge_keccak.c` | third-party verified C, interim |
 | HMAC, HKDF | HACL* `Hacl_HMAC.c`, `Hacl_HKDF.c` (with HACL*'s own SHA-2) | third-party verified C, interim |
 | X25519 | HACL* portable `Hacl_Curve25519_51.c` via `csrc/hacl/bridge_x25519.c` (M36E.2, 2026-12-15) | third-party verified C, interim (ledger T10.8) |
-| ML-KEM-768 | mlkem-native's portable C (`csrc/mlkem-native/mlkem`, upstream d2cae2be, unmodified) via the adapter `csrc/mlkem-native/integration/umbravox/mlkem768.c`, FIPS 202 from HACL* `Hacl_Hash_SHA3.c` (decision T13, 2026-12-15) | third-party C, MVP runtime: memory safety proved upstream (CBMC), functional correctness tested here, not proved; the switch's VM build and test run is pending (TODO M36E.8) |
+| ML-KEM-768 | mlkem-native's portable C (`csrc/mlkem-native/mlkem`, upstream d2cae2be, unmodified) via the adapter `csrc/mlkem-native/integration/umbravox/mlkem768.c`, FIPS 202 from HACL* `Hacl_Hash_SHA3.c` (decision T13, 2026-12-15) | third-party C, MVP runtime: memory safety proved upstream (CBMC), functional correctness tested here, not proved |
 | Ed25519 | HACL* portable `Hacl_Ed25519.c` via `csrc/hacl/bridge_ed25519.c`, which adds the small-order refusal of A and R (M23.4.1) (M36E.1, 2026-12-15; the Haskell reference until then) | third-party verified C, interim (ledger T10.9) |
 | VRF | the **Haskell reference** (`UmbraVox.Crypto.VRF`, over the Haskell Ed25519 group code); the C behind its FFI module is only a link probe | not constant-time (GHC); unreachable from the MVP executables (T14, `./uv check mvp-reachability`) |
 
@@ -244,8 +241,7 @@ the CryptoGen-generated FFI module imports (`<prim>_hash`, `<prim>_link_probe`,
    (VRF unreachable in the MVP, T14).  Ed25519 ran it too until M36E.1
    (2026-12-15), which moved it to `Hacl_Ed25519`; M36B.9 replaces that with
    our own extraction after the MVP.  ML-KEM-768
-   (audit finding M3) moved to mlkem-native under T13; that closes M3 once
-   the VM build and the suites above pass on it (TODO M36E.8).
+   (audit finding M3) moved to mlkem-native, which closed M3.
 2. Two SHA-256 implementations run: direct `sha256_hash` callers (since
    2026-12-15 also the Noise handshake hash, which called the Haskell
    reference before) use the extracted C, and HMAC and HKDF (also in the

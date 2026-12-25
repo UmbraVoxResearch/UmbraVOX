@@ -82,7 +82,7 @@ senderIdSize = 32
 
 -- | The inner payload carries the sender identity alongside the application
 -- data.  Only the recipient can see the sender identity after Double Ratchet
--- decryption.  See: doc/ENCRYPTED-ENVELOPE-DESIGN.md Section 4.2.3.
+-- decryption.  See: attic/doc/ENCRYPTED-ENVELOPE-DESIGN.md Section 4.2.3.
 data InnerPayload = InnerPayload
     { ipSenderId :: !ByteString   -- ^ 32 bytes (identity key hash)
     , ipAppData  :: !ByteString   -- ^ application message

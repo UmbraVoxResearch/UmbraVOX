@@ -144,7 +144,7 @@ runtime dependencies. The command:
 
 Run `./uv check sbom` to validate the generated file.
 
-### 5b. The package SBOM (review R08/R12, work package B5)
+### 5b. The package SBOM
 
 `build/sbom.cdx.json` is a host-side inventory and is not shipped. Every
 Linux package carries its own SBOM under `share/doc/umbravox/sbom.cdx.json`,

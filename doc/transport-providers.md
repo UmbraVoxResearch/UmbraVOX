@@ -1,5 +1,7 @@
 # Transport Providers
 
+> Describes development builds. The release program does not offer this.
+
 ## Overview
 
 Transport providers are pluggable communication backends that sit below the

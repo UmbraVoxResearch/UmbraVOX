@@ -13,13 +13,13 @@ What this means
 ---------------
 Full RELRO: the dynamic loader resolves every PLT slot before the program
 starts (BIND_NOW) and the GOT is read-only afterwards; overwriting a GOT
-entry leads nowhere (owner decision REV-D4, review R11).
+entry leads nowhere.
 NX stack: the stack is not executable (GNU_STACK without execute).
 PIE: a position-independent executable is loaded at a random base address
 (ASLR of the program's own code and data).
 
-PIE is not linked: a documented exception, to be reviewed with the release
-(owner decision REV-D4). The executables link the Haskell runtime and
+PIE is not linked: a documented exception, to be reviewed with the release.
+The executables link the Haskell runtime and
 libraries statically, and the pinned GHC 9.14.1 ships those static
 libraries (rts, base, ghc-internal, ...) as position-dependent code: both
 linkers of the toolchain refuse them in a PIE link (ld.gold: "requires

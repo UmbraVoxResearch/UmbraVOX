@@ -271,7 +271,7 @@ contact cannot link the user to the main identity (anonymity for the user).
 
 ## Reach modes: one slider, Selective / Chaste / Private (DECIDED 2026-12-17)
 
-After four rounds of AI reviews (doc/recovery/UNVERIFIED-CONTACTS.md) the
+After four rounds of AI reviews (attic/doc/recovery/UNVERIFIED-CONTACTS.md) the
 owner found the options overly complicated and adopted a simple design as
 the base:
 
@@ -1037,8 +1037,8 @@ session that ran the wrapper gates on `011f9ca1`):
 - **T02, evidence.** The store (`src/UmbraVox/Identity/Store.hs`) derives
   its AES-256-GCM wrapping key with HKDF-SHA256 from the passphrase and a
   32-byte salt. HKDF has no work factor: a copied store file can be
-  brute-forced offline at SHA-256 speed (also `SECURITY-AUDIT-v0.6.md`,
-  ME-005 of `SECURITY-REVIEW-v0.4.1.md`). Options compared: scrypt;
+  brute-forced offline at SHA-256 speed (also `attic/doc/SECURITY-AUDIT-v0.6.md`,
+  ME-005 of `attic/doc/SECURITY-REVIEW-v0.4.1.md`). Options compared: scrypt;
   Argon2id (needs BLAKE2b and Argon2id as two new extracted primitives);
   an OS-protected random wrapping key (no password to guess, but the
   protection ends at the OS account and differs per platform).

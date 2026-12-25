@@ -1,5 +1,7 @@
 # Plugin Authoring Guide
 
+> Describes development builds. The release program does not offer this.
+
 This document describes how to create bridge plugins for UmbraVOX.
 A bridge plugin adapts an external messaging platform (Signal, UmbraClaw,
 etc.) to UmbraVOX's encrypted transport layer.

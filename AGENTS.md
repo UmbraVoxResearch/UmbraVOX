@@ -1,12 +1,17 @@
 # Agent Development Guide
 
-## Binding 2026-12-18 production completion amendment
-
-The first production MVP is Linux x86-64 terminal, live one-to-one text, locally generated identity, accepted/pinned contacts with separate optional independent verification, unified signed card/QR/link and explicit requests, reciprocal discovery, opt-in LAN/DHT, automatic permitted direct/relay, simple settings, replaceable signed bootstrap and no central registry. Normal product builds must generate validated distributables for every supported target in repository-root `dist/`, without automatically publishing. The later decisions supersede conflicting earlier first-MVP UX/authorization instructions; D06-C, prior technical/assurance rules, deferred scope and all original charter goals remain. Read [START-HERE.md](START-HERE.md), [agent completion prompt](doc/recovery/agent-prompt.md), and [FINISH-PRODUCTION-MVP.md](doc/recovery/FINISH-PRODUCTION-MVP.md). All UVS and applicable AT/UAT gates are required. Normal `./uv build` output contract is `dist/` for all supported targets, with packages constructed in approved VMs; development packages are not authorized releases. The implementation is OPEN. Do not bypass the existing instructions below.
-
 Instructions for AI agents working on UmbraVOX. All build, test, and
 verification MUST happen inside NixOS VMs. The host system's nix store
 should never be touched by compilation.
+
+**Scope:** the first release is defined in [doc/SECURE-MVP.md](doc/SECURE-MVP.md) and
+[doc/recovery/FINISH-PRODUCTION-MVP.md](doc/recovery/FINISH-PRODUCTION-MVP.md). `./uv build` writes packages to `dist/`;
+they are not releases. Never sign, tag or publish.
+
+**Documentation:** README.md and the documents listed for users and developers in
+[doc/README.md](doc/README.md) describe the program for readers outside the project. Keep decision numbers, work
+notes and instructions to agents out of them; those belong here and in `doc/recovery/`. A superseded document
+moves to `attic/` under its old path.
 
 **Picking up work:** read [doc/recovery/HANDOFF.md](doc/recovery/HANDOFF.md) first: current
 state, what is in progress (including uncommitted work), the next actions in order and the
@@ -431,7 +436,7 @@ allowlist when a bootstrap cannot be satisfied through the proxy (for
 example a cache mirror outside the GitHub/nixpkgs allowlist).  Every use is
 logged with a warning.  It must never be set for a release or image build
 that produces a candidate, and the restricted path without it remains an
-open verification item (see `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`).
+open verification item (see `attic/doc/recovery/MVP-IMPLEMENTATION-STATUS.md`).
 
 ## Languages (strict)
 
@@ -601,7 +606,7 @@ interference between suites).
 ## Coq Proofs
 
 ```bash
-# Build all 14 files (runs inside builder VM via ./uv):
+# Build all files:
 ./uv exec make -C test/evidence/formal-proofs/coq
 
 # Coqprime files need -native-compiler no (run inside VM):

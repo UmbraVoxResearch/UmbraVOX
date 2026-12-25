@@ -1,5 +1,7 @@
 # UmbraVOX Chat API Reference
 
+> Describes development builds. The release program does not offer this.
+
 JSON-RPC 2.0 API for headless/programmatic access to UmbraVOX.
 
 ## Transport

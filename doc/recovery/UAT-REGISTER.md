@@ -21,7 +21,7 @@ with its delivery and capture steps passed all 327, and the new `uat-crash` all 
 fixes; `nat` passed all 90 steps with its server search, and the new `manifest` all 77, on 9cc0bceb (package
 `34cb4540...e7cb` for `manifest`). These are not candidate results: all of them run again on the candidate.
 
-The plan for the partly covered claims is in [UAT-CLOSEOUT.md](UAT-CLOSEOUT.md).
+The plan for the partly covered claims is in [UAT-CLOSEOUT.md](../../attic/doc/recovery/UAT-CLOSEOUT.md).
 
 **Counts (149 claims):** COVERED 141, PARTLY 0, MISSING 0, NOT APPLICABLE 1, HUMAN 7.
 
@@ -42,7 +42,7 @@ in the strict build (`./uv test secure-mvp-strict`): where a row below gives the
 | 4+ | Restart gives the same identity | - | `uat`: `a1 keeps the same identity after a restart`, `a1 keeps the same identity of the reset, after a restart`; `identity-startup` "restarted identity" cases | I,S | COVERED |
 | 5- | No discovery, bootstrap or relay traffic before consent | MVP-S02, D22-17 | `journeys` J1 `a1's first launch sends nothing` (control: J2 mDNS counted); `lan` `a2 sends no mDNS before the LAN switch` | I | COVERED |
 | 6- | Wrong passphrase is refused, no reset | D22-42 | `uat`: three wrong entries, `ended with a failure and its identity store is unchanged`; `identity-startup` | I,S | COVERED |
-| 7- | RNG fault fails closed | - | `random`: a source that fails or returns a wrong length at the first seeding and at each reseed (count, time, PID, fork flag) gives an error and no bytes; a later good read gives fresh ones. That no caller turns the error into a value was read in the code (lane E, 2026-12-24), not tested | S,D | COVERED |
+| 7- | RNG fault fails closed | - | `random`: a source that fails or returns a wrong length at the first seeding and at each reseed (count, time, PID, fork flag) gives an error and no bytes; a later good read gives fresh ones. That no caller turns the error into a value was read in the code (2026-12-24), not tested | S,D | COVERED |
 | 8- | Weak passphrase refused | D22-42 | `identity-startup` "weak passphrases are refused"; `identity-startup` "a weak passphrase file creates no store" | S | COVERED |
 
 Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict ______ ; reviewer ______

@@ -267,7 +267,7 @@ it is not High.
   and an or, proved equal to `rotate_right`/`rotate_left`; known-answer
   tests of SHA-512, ChaCha20, Poly1305, HMAC and HKDF moved to `*KAT`
   modules) pass the F* survey, not yet the gate.
-  Per-module evidence: `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`.
+  Per-module evidence: `attic/doc/recovery/MVP-IMPLEMENTATION-STATUS.md`.
   (State of 2026-12-13/16, kept as history.  Since 2026-12-24 the gate has 56
   modules and the complete run on commit 45542030 passed all of them.)
 - Build reproducibility is not measured for any shipped binary.  The
@@ -314,7 +314,7 @@ All enforced via `./uv check`:
 - Lint (tabs, line length, trailing newlines)
 - Format
 - License headers
-- Cyclomatic complexity (max 8; red by record: known functions over the limit are listed in `MVP-IMPLEMENTATION-STATUS.md`)
+- Cyclomatic complexity (max 8; red by record: known functions over the limit are listed in `attic/doc/recovery/MVP-IMPLEMENTATION-STATUS.md`)
 - Generated file headers (CryptoGen marker)
 - ISA baseline (SSE4.2 everywhere, AVX2 only in the three runtime-gated translation units; since M40.87 also decision T09: AES-256-GCM is the extracted portable C, and no built object or linked executable holds the removed AES-NI implementation)
 - Extracted drift (since M40.87: the committed C in `csrc/extracted/` equals a fresh KaRaMeL extraction)

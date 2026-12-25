@@ -54,7 +54,7 @@ A suite name is a test that exists; it is not a statement that it passed for the
 - D22-16: one connection per user carrying all reservations is planned after the MVP.
 - LIVE-RELAY.md "Open": remaining test-network scenarios and this review. No proof of work on RESERVE.
 - LIVE-RELAY.md records that a listener out of descriptors may stop accepting (read from the code, not reproduced).
-- Until the identity-hiding step, a relay also learns the identity key (`doc/QUICKSTART.md`, `relay_only`); check this
+- Until the identity-hiding step, a relay also learns the identity key (`doc/CONFIGURATION.md`, `relay_only`); check this
   against the current handshake.
 - The test-network runs in the register are of earlier builds, not of the candidate.
 

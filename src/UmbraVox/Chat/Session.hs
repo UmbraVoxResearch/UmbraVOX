@@ -69,7 +69,7 @@ initChatSessionBob sharedSecret bobSPKSecret = do
 -- | Encrypt and send a chat message.
 -- The sender's 32-byte identity hash is prepended to the plaintext before
 -- encryption so that only the recipient can learn who sent the message.
--- See: doc/ENCRYPTED-ENVELOPE-DESIGN.md Section 4.2.3.
+-- See: attic/doc/ENCRYPTED-ENVELOPE-DESIGN.md Section 4.2.3.
 --
 -- When the session carries a 'RouteTokenState', the message counter is
 -- incremented after each successful encrypt and hybrid rotation is

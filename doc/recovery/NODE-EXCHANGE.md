@@ -1,12 +1,8 @@
 # Node exchange and Dandelion++ (MVP, owner decision 2026-12-17)
 
-> **Owner amendment 2026-12-18 — MVP-S01–S12 and MVP-BUILD-01:** The first production MVP is Linux x86-64 terminal, live one-to-one text, locally generated identity, accepted/pinned contacts with separate optional independent verification, unified signed card/QR/link and explicit requests, reciprocal discovery, opt-in LAN/DHT, automatic permitted direct/relay, simple settings, replaceable signed bootstrap and no central registry. Normal product builds must generate validated distributables for every supported target in repository-root `dist/`, without automatically publishing. The later decisions supersede conflicting earlier first-MVP UX/authorization instructions; D06-C, prior technical/assurance rules, deferred scope and all original charter goals remain.  [Binding execution plan](FINISH-PRODUCTION-MVP.md). Existing technical/historical content below is retained; it is not evidence of new implementation.
-
-Status: decided, design below; the details of section 5 were decided by the
-owner on 2026-12-17. Section 2 (removing the chat-peer PEX) is done
-(2026-12-18), and so is section 3 (node exchange, 2026-12-18: "Built" at
-its end), and so is section 4 (Dandelion++ publication, 2026-12-19:
-"Built" at its end); section 5 (N1-N3) is not implemented yet.
+Status: built (sections 2 to 5; suites `node-exchange`, `dandelion`, `relay-announce`, `lookup-cache`,
+`lookup-decoys`). The "Built" and "Not built" notes in the sections carry the date they were written. The outside
+review is open.
 
 ## 1. The decision
 
@@ -144,7 +140,7 @@ a few hops away.
   mapping, and no fail-safe timer; both are added.
   `DHT.routingPolicy` already marks which requests to stem.
 
-**Built (2026-12-19, lane A; queue A5 part 4).** As designed, with these
+**Built (2026-12-19; queue A5 part 4).** As designed, with these
 details. `Network/DHT/Stem.hs` (new) holds the stem graph, the fail-safes
 and the relay limit; `Network/DHT.hs` what a node does with a record.
 
@@ -400,7 +396,7 @@ no early retry; the next announce period publishes afresh).
   reconnect fails) and decoy lookups for random keys. MVP2: lookups through
   the user's relay. Research: onion-routed lookups.
 
-**N1 built (2026-12-19, lane A; queue A5 part 5).** As decided, with these
+**N1 built (2026-12-19; queue A5 part 5).** As decided, with these
 values (all T01/T03 open for review before the wire freeze):
 
 - **The setting.** `relay_announce = on` (switch `--relay-announce`), off
@@ -578,7 +574,7 @@ Status 2026-12-19 (section 4 built; section 5: N1 built, N2 and N3 not):
   storers from P's address 8-14 s later, and the test asserts it (section
   4, "Open (owner decision)"). Not met as written until the owner decides.
 - The test network (MVP-09), the `dht` scenario with a dropping stem
-  node: not run (lane B; the image is being built).
+  node: not run (the image is being built).
 - The `dandelion` suite is an MVP suite (the `network` shard,
   `secureMVPSuites`). `mvpExcludedFeatures` names nothing of Dandelion++,
   so it did not change.

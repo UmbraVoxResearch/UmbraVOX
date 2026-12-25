@@ -34,11 +34,11 @@ Behavior:
 The builder VM that produces cached UmbraVOX images should use the same
 soft-cap values. In this repository that policy lives in:
 
-- [nix/tiers/builder.nix](../nix/tiers/builder.nix)
+- [nix/tiers/builder.nix](../../nix/tiers/builder.nix)
 
 That tier is inherited by the builder VM image in:
 
-- [nix/vm-builder.nix](../nix/vm-builder.nix)
+- [nix/vm-builder.nix](../../nix/vm-builder.nix)
 
 This keeps the cache-image policy aligned with the host policy and gives
 the cold-bootstrap path headroom before it hits the repo-local disk guard.

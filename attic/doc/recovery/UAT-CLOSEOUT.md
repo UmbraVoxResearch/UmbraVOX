@@ -1,6 +1,6 @@
 # Closing the partly covered claims (plan of 2026-12-24)
 
-The claims are in [UAT-REGISTER.md](UAT-REGISTER.md). This sorts those marked PARTLY after `manifest` passed. A group is a
+The claims are in [UAT-REGISTER.md](../../../doc/recovery/UAT-REGISTER.md). This sorts those marked PARTLY after `manifest` passed. A group is a
 work order, not a result: a row changes only when its check exists and passes. No new product features come from this list.
 If a new check shows a product fault, the fault is fixed.
 

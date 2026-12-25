@@ -20,7 +20,7 @@ What is true today:
   complete run is recorded under M40.75, that of the AES-256 modules
   under M40.76, that of the GF(2^128) modules under M40.77 and that of
   the GCM modules under M40.79 in
-  `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`; a `[FAIL]`
+  `attic/doc/recovery/MVP-IMPLEMENTATION-STATUS.md`; a `[FAIL]`
   or `[TIMEOUT]` module is open work, never a pass)
 - nine implementation modules of the portable AES-256-GCM
   (`Impl.AES256GCM.Sbox`, `.AES`, `.CT`, `.GF128`, `.SpecAux`, `.Buf`,

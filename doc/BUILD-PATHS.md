@@ -1,9 +1,7 @@
-# UmbraVOX Build Path Map
+# Build paths
 
-> **Owner amendment 2026-12-18 — MVP-S01–S12 and MVP-BUILD-01:** MVP-BUILD-01 requires every normal product build to generate validated native distributions in dist/ for every owner-qualified supported target. Historical build/runtime and build/releases outputs, source-only/scaffold lanes or native research hosts do not satisfy this requirement. Linux x86-64 terminal first; preserve all future platforms. See §15; actual implementation is OPEN. No host builds or premature signing/publishing. [Binding execution plan](recovery/FINISH-PRODUCTION-MVP.md). Existing technical/historical content below is retained; it is not evidence of new implementation.
-
-Complete map of all build, test, and run paths. All compilation happens
-inside VMs unless `--direct` is explicitly used.
+What each `./uv` command does. All compilation happens inside VMs; the only
+host builds are the Go tools that start them. `--direct` is refused.
 
 ## Host (bootstrap only)
 
@@ -15,7 +13,7 @@ inside VMs unless `--direct` is explicitly used.
 ## VM Image Building
 
 ```
-./uv vm build-image               Build dev VM (26GB, nix/tiers/dev.nix)
+./uv vm build-image               Build dev VM (29 GB, nix/tiers/dev.nix)
   ├── Downloads builder image from GitHub release
   │   └── build/vm/builder-image/nixos.img (~3GB)
   ├── Boots builder VM (QEMU, nix/tiers/builder.nix — nix daemon + network)
@@ -23,7 +21,7 @@ inside VMs unless `--direct` is explicitly used.
   │   ├── Downloads packages from cache.nixos.org
   │   └── nix-build nix/vm-image.nix → nixos.img.zst
   ├── Extracts via 9p share → build/vm-output/
-  └── Decompresses → build/vm/image/nixos.img (26GB)
+  └── Decompresses → build/vm/image/nixos.img (29 GB)
 
 ./uv vm build-runtime-image       Build runtime VM (~1.6GB, nix/tiers/base.nix)
   ├── Same builder VM as above
@@ -40,7 +38,7 @@ All commands share the same disk setup:
 - Working copy at /work/umbravox/ (tmpfs, writable)
 
 ```
-./uv build                        Compile in dev VM, then package dist/ (MVP-BUILD-01)
+./uv build                        Compile in dev VM, then package dist/
   ├── host: load packaging/targets.json (strict; a required target without a
   │         qualified builder fails the build), read the source identity
   │         (commit, tree, dirty digest), make a run token, move any old dist/
@@ -52,8 +50,7 @@ All commands share the same disk setup:
   ├── tools/pkg/buildgate/step.sh all --enable-tests     (development profile: THE gated
   │         build step of every ./uv command that compiles Haskell; full log
   │         build/vm-output/cabal-build.log; a failed build keeps cabal's exit status,
-  │         any GHC warning in the modules it compiled exits 1, zero-warning rule
-  │         M40.71b; fault control: ./uv check warning-gate)
+  │         any GHC warning in the modules it compiled exits 1; fault control: ./uv check warning-gate)
   ├── Extract runtime bundle → build/runtime/   (internal VM runtime; not a distributable)
   │   ├── bin/umbravox (stripped)
   │   └── lib/*.so (ldd closure)
@@ -66,11 +63,11 @@ All commands share the same disk setup:
   │   ├── lib/ (bundled glibc loader + ldd closure), bin/ launchers from
   │   │   packaging/linux-x86_64/launcher.sh (POSIX sh: the package found through
   │   │   the launcher's real path, symbolic links followed; every LD_* variable
-  │   │   removed before the bundled loader starts; REV-D4)
+  │   │   removed before the bundled loader starts)
   │   ├── share/doc/umbravox/{LICENSE,NOTICE,INSTALL.txt,STATUS.txt,HARDENING.txt,
   │   │                          BUNDLED-LIBRARIES.txt}
   │   ├── share/doc/umbravox/{BUILD-INFO.json,sbom.cdx.json,THIRD-PARTY-NOTICES.txt,
-  │   │                          licenses/}   the package's provenance (review R08/R12):
+  │   │                          licenses/}   the package's provenance:
   │   │   tools/cmd/umbravox-vm is built in the dev VM from this tree (Go of the
   │   │   image, offline) and `umbravox-vm provenance generate` writes them from the
   │   │   host-supplied identity flags (--commit --tree --dirty --dirty-digest
@@ -88,8 +85,8 @@ All commands share the same disk setup:
   │   │   a missing text, or a linked registry row of an origin without a component
   │   │   rule (only `own` is deliberately not a component) fails the packaging. The
   │   │   go build must leave go.mod and go.sum unchanged.
-  │   ├── hardening of both executables read with readelf BEFORE archiving (REV-D4,
-  │   │   review R11): full RELRO (GNU_RELRO + BIND_NOW, linked in UmbraVox.cabal)
+  │   ├── hardening of both executables read with readelf BEFORE archiving:
+  │   │   full RELRO (GNU_RELRO + BIND_NOW, linked in UmbraVox.cabal)
   │   │   and a non-executable stack required; PIE recorded, not required (the
   │   │   documented exception, doc/RELEASES.md "Package hardening"); gcc-built
   │   │   controls show the judge and the requirement are not vacuous; the
@@ -140,7 +137,7 @@ dist/                             UNSIGNED-DEVELOPMENT-NOT-PRODUCTION (never pub
 ./uv check dist                   dist/ is the complete untampered output of a build of
                                   THIS checkout and registry (also part of ./uv check)
 
-./uv dist reproducible            Reproducibility check of dist/ (UVS-BUILD-01, UAT-32)
+./uv dist reproducible            Reproducibility check of dist/
   ├── host: dist/ verified against THIS checkout (as ./uv check dist); its
   │         BUILD-MANIFEST.json sha256 is the digest the record is bound to
   ├── dev VM, one boot: refuse an existing build directory; need 2.5 GB free
@@ -161,7 +158,7 @@ dist/                             UNSIGNED-DEVELOPMENT-NOT-PRODUCTION (never pub
   └── build/dist-reproducibility/<manifest sha256>.json (+ the second build's
             packages beside it): REPRODUCIBLE or NOT-REPRODUCIBLE; exit 0 only
             for REPRODUCIBLE. Same VM image and dependency store as the first
-            build: an independent-machine build (UAT-32) is not this check.
+            build: a build on an independent machine is not this check.
 
 ./uv release secure-mvp          Fail-closed candidate gate; consumes dist/, never an
                                   alternate packaging path. Refuses: no dist/ of
@@ -170,7 +167,7 @@ dist/                             UNSIGNED-DEVELOPMENT-NOT-PRODUCTION (never pub
                                   Then lists what is still open (independent-
                                   machine build, installed AT/UAT on the exact
                                   bytes, full test/check/verify on this tree,
-                                  independent review, owner authorization T08)
+                                  independent review, owner authorization)
                                   and exits 1. Never signs, tags, releases or
                                   publishes; dist/ stays UNSIGNED-DEVELOPMENT-
                                   NOT-PRODUCTION.
@@ -194,7 +191,7 @@ dist/                             UNSIGNED-DEVELOPMENT-NOT-PRODUCTION (never pub
 
 ./uv test SUITE                   One named suite group in dev VM
   ├── tools/pkg/buildgate/step.sh all --enable-tests  (cached; a GHC warning fails before the suite)
-  └── cabal test umbravox-test --test-options='<SUITE>'   (required = all 157 in one process)
+  └── cabal test umbravox-test --test-options='<SUITE>'   (required = the whole group in one process)
 
 ./uv test secure-mvp-strict       secure-mvp on the strict mvp-profile build (own build dir)
   ├── tools/pkg/buildgate/step.sh all --enable-tests --builddir=dist-newstyle/mvp-profile
@@ -203,7 +200,7 @@ dist/                             UNSIGNED-DEVELOPMENT-NOT-PRODUCTION (never pub
 
 ./uv test all                     Run all named suites in one VM session
   ├── tools/pkg/buildgate/step.sh all --enable-tests  (cached; same gate)
-  └── cabal test umbravox-test --test-options='<all 15 named suites>'
+  └── cabal test umbravox-test --test-options='<all named suites>'
 
 ./uv verify                       F* verification in dev VM
   ├── tools/pkg/buildgate/step.sh all --enable-tests  (cached; a GHC warning fails before F*)
@@ -245,7 +242,7 @@ Requires `./uv build` first (a verified `dist/` of this checkout) and the
 test-network image (`./uv vm build-testnet-image`).
 
 ```
-./uv vm testnet <scenario>       net-smoke, at-10, manual, lan, dht, nat, journeys, study
+./uv vm testnet <scenario>       see doc/TESTING.md and doc/recovery/TESTNET.md
   ├── Verifies dist/ as ./uv check dist does; refuses (no VM starts) when
   │  dist/ is missing, stale or tampered. No fallback to build/runtime/
   ├── Builds the package disk from the verified package bytes
@@ -277,7 +274,7 @@ test-network image (`./uv vm build-testnet-image`).
   │                               report-only in the aggregate gate)
   ├── extracted-drift              csrc/extracted + csrc/krml == fresh KaRaMeL extraction (VM, fatal)
   ├── assurance                    doc/assurance-matrix.md freshness
-  └── pre-release                  10 gates (F* admits, assume inventory, etc.)
+  └── pre-release                  not implemented: prints BLOCKED and fails
 ```
 
 ## Signal Server (nix/tiers/builder.nix build, nix/tiers/network.nix runtime)
@@ -293,40 +290,11 @@ test-network image (`./uv vm build-testnet-image`).
   └── Polls localhost:8081/healthcheck (30 retries, 2s apart)
 ```
 
-## End-to-End Test
-
-```
-./uv test e2e                     Warm pipeline (build → test → check → runtime → SBOM)
-  1. Build dev VM image            (./uv vm build-image)
-  2. Build + codegen               (./uv build)
-  3. Test suite                    (./uv test)
-  4. Quality gates                 (./uv check)
-  5. Build runtime images          (./uv vm build-runtime-image)
-
-./uv test e2e --bootstrap         Cold start (clean → build image → full e2e)
-  1. Remove existing VM image      (./uv vm clean-image)
-  2. Enter nix-shell               (nix-shell shell.nix)
-  3. Build dev VM image from scratch  (./uv vm build-image)
-  4. Run full e2e pipeline above
-```
-
-## Direct Mode (CI without KVM)
-
-```
-./uv build --direct               WARNING + [y/N] confirmation
-  └── nix-shell shell.nix --pure --run "cabal run codegen && cabal build all"
-
-./uv test --direct                WARNING + [y/N] confirmation
-  └── nix-shell shell.nix --pure --run "cabal build && cabal test"
-
---direct-bypass-interactive        Skip prompt, still show warning (CI scripts)
-```
-
 ## Persistent Artifacts
 
 | Path | Purpose | Persists across |
 |------|---------|----------------|
-| `build/vm/image/` | Dev VM image (26GB) | Until `./uv clean --all` |
+| `build/vm/image/` | Dev VM image (29 GB) | Until `./uv clean --all` |
 | `build/vm/builder-image/` | Builder VM (symlink to nix store) | Until `./uv vm clean-image` |
 | `build/vm/build-cache.qcow2` | cabal dist-newstyle + store | All dev VM boots |
 | `build/vm/nix-cache.qcow2` | Builder's nix store scratch | All builder VM boots |
