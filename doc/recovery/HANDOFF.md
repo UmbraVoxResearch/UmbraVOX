@@ -10,7 +10,7 @@ documents it points to. It is a map, not evidence: evidence lives in
 `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`, `doc/TODO.txt`,
 `doc/assurance-matrix.md` and the commit messages.
 
-Last updated: 2026-12-24 20:20 (all work is in `main`; `nearby` passed; gaps against the UX contract are being closed, then a new candidate).
+Last updated: 2026-12-25 01:40 (UX contract complete; full gates passed on 7f4af713, the release candidate; its installed-app runs are under way).
 
 ## 0. Read first, in this order
 
@@ -89,9 +89,11 @@ Last updated: 2026-12-24 20:20 (all work is in `main`; `nearby` passed; gaps aga
   45542030: 56 of 56 modules, one run, one tree** (no proof or csrc file changed since); the reviewer documents say so.
 - **All work is in `main` (owner, 2026-12-24 evening): "All further completion work should be in main."** No lane or
   `wip/` branches any more; every finished change is committed and pushed to `main`, and the full gates run on `main`.
-  So `main` can be ahead of its last full gate run: **last fully gated commit 39f4831c** (2026-12-24 19:57:
-  13 of 13 shards, strict, check and sbom passed). After it only the test-network
-  scenario `nearby` (Go test tool) and documents changed.
+  So `main` can be ahead of its last full gate run: **last fully gated commit 7f4af713** (2026-12-25 01:35:
+  13 of 13 shards, strict, check and sbom passed). **It is the release candidate.** In this order, on exactly that
+  commit: all 11 scenarios, `./uv vm distro`, `./uv dist reproducible`, `./uv release secure-mvp`, the agent usability
+  run ([UX-STUDY-LAB.md](UX-STUDY-LAB.md)), then "Candidate commit" in doc/review 01 to 08. Any product change makes
+  a new candidate, and all of this runs again.
 - **`nearby` passed all 159 steps on the installed app, 59bd74e0** (package `7a10b110...ff07`; run 1 stopped at a
   fault of the test itself). The last 3 PARTLY claims are closed: COVERED 141, PARTLY 0, MISSING 0, HUMAN 7, NOT
   APPLICABLE 1. 861a4c1c was to be the release candidate.
@@ -109,10 +111,11 @@ Last updated: 2026-12-24 20:20 (all work is in `main`; `nearby` passed; gaps aga
   build passed; on the installed app `journeys` 127, `uat` 336, `nearby` 158, and `uat-relay` 130
   with its new step (acceptance lost in a cut link, repaired by Send again). **The contract is complete**: its 174
   points are in UAT-REGISTER.md (section REV-D1), none PARTLY or MISSING; the last tests are in `ux-contract` with
-  Test.TUI.EntryPoints (every contact action from a dialog opened before a lock, removal or block). Still to do: full
-  gates on `main`. Ctrl+C at the start prompts was not tried at a real terminal. Decided after expert agent review: L22-18 (one question at the first start), L22-19 (ASCII
+  Test.TUI.EntryPoints (every contact action from a dialog opened before a lock, removal or block). Full
+  gates passed on it. Ctrl+C at the start prompts was not tried at a real terminal. Decided after expert
+  agent review: L22-18 (one question at the first start), L22-19 (ASCII
   display), L22-20, and L22-21, a product fault: the accepting side can write although its acceptance never arrived.
-  REV-11 "qualified distro" has its first passed run (below). Then a new candidate.
+  REV-11 "qualified distro" has its first passed run (below).
 - Installed-app tool for the agent usability run (`./uv vm testnet study`, `scripts/dev/study.sh`): on `main`,
   tried in VMs 2026-12-24 (first start, card, request, chat, resize, link cut, restart, partner identities). Fixed: the
   lab took the participant's first start itself; the partner identity switch stopped at its first line. Plan
