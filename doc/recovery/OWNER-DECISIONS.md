@@ -79,7 +79,7 @@ stay open for T01/T03.
 | D22-39 | DECIDED | Find Nearby shows only the random per-start ID, never a display name. |
 | D22-40 | DECIDED | Contact requests from nearby users are a separate setting from Find Nearby; both off at first. |
 | D22-41 | DECIDED | The display name is optional on first start; an empty one gets a name from the app's own random name generator. |
-| D22-42 | DECIDED | Passphrase rules confirmed: at least 12 characters, at least 60 bits estimated, generated passphrase of 8 words offered. |
+| D22-42 | DECIDED | Passphrase rules confirmed: at least 12 characters, at least 60 bits estimated, generated passphrase of 8 words offered. Changed by D25-25: a weaker one is accepted after a y/N question. |
 | D22-43 | DECIDED | No public node list for the release from the owner; later, or by someone else. |
 | D22-44 | DECIDED | The agent usability run is approved to start once the features are finished and the full gates pass (completes D22-11). |
 | D22-45 | DECIDED | Study numbers confirmed as proposed: 90 % core completion, 100 % safety distinctions, at least 8 participants per round. |
@@ -153,6 +153,9 @@ The owner tried the app (an old build, 544894a6) and answered prompted questions
 | D25-22 | Interfaces after the terminal: Windows, Linux, macOS and Android; iOS last. Closing the window ends the app; no background program. |
 | D25-23 | The core stays in Haskell (encryption in C). A trial on Windows and Android right after the MVP; only if it fails is the language open again, with Rust first. |
 | D25-24 | The wheel over the contact list only scrolls and never changes the conversation. With a dialog open it scrolls the dialog wherever the pointer is. The dialog for a typed address is called "Connect by address", its explanation is inside. |
+| D25-25 | A weak passphrase is accepted after a warning: the prompt says why it is weak and asks "Use it anyway? y/N" (Enter means no). Any passphrase but an empty one may be accepted this way. Changes REV-D2 and D22-42: the 12 characters and 60 bits are now advice, no longer a refusal. |
+| D25-26 | A weak passphrase from `passphrase_file` is accepted with a printed warning; the start goes on. |
+| D25-27 | "Change passphrase" in Preferences comes in this round. It asks for the old passphrase first; a weak new one gets the same y/N question. |
 
 ## Owner amendment — simplified production MVP and every-build distributables (APPROVED 2026-12-18)
 
