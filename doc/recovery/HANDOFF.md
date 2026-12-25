@@ -10,7 +10,7 @@ documents it points to. It is a map, not evidence: evidence lives in
 `doc/recovery/MVP-IMPLEMENTATION-STATUS.md`, `doc/TODO.txt`,
 `doc/assurance-matrix.md` and the commit messages.
 
-Last updated: 2026-12-25 01:40 (UX contract complete; full gates passed on 7f4af713, the release candidate; its installed-app runs are under way).
+Last updated: 2026-12-25 02:55 (first usability session found gaps; 7f4af713 is NOT the candidate any more).
 
 ## 0. Read first, in this order
 
@@ -90,10 +90,21 @@ Last updated: 2026-12-25 01:40 (UX contract complete; full gates passed on 7f4af
 - **All work is in `main` (owner, 2026-12-24 evening): "All further completion work should be in main."** No lane or
   `wip/` branches any more; every finished change is committed and pushed to `main`, and the full gates run on `main`.
   So `main` can be ahead of its last full gate run: **last fully gated commit 7f4af713** (2026-12-25 01:35:
-  13 of 13 shards, strict, check and sbom passed). **It is the release candidate.** In this order, on exactly that
+  13 of 13 shards, strict, check and sbom passed). **It was the first candidate and is
+  not the final one** (next entry). For the next one, in this order, on exactly one
   commit: all 11 scenarios, `./uv vm distro`, `./uv dist reproducible`, `./uv release secure-mvp`, the agent usability
   run ([UX-STUDY-LAB.md](UX-STUDY-LAB.md)), then "Candidate commit" in doc/review 01 to 08. Any product change makes
   a new candidate, and all of this runs again.
+- **Results on 7f4af713** (package `57cfd5fc...e1a6`, the same digest from three checkouts): `uat` 338, `journeys` 128,
+  `nearby` 159, `manifest` 92, `dht` 155, `uat-relay` 130, `manual` 98, `lan` 49 and the Debian check passed. `nat` 173 of
+  174: a product fault (the status stays "Waiting for their app to confirm" when another chat is selected). `uat-crash`
+  and `uat-power` stopped at an outdated text of the test. With the fix (not yet on `main`) `nat` 190, `uat-power` 99
+  and `uat-crash` 89 passed.
+- **Agent usability run, session 1 (mouse first), started 2026-12-25 02:30.** Findings so far: conversations are listed by
+  network address and messages come from "Peer" although the contact's name is stored; the side panel's Rename lasts for
+  one run; the first main screen says "Listener already running on 7853"; an incoming request shows no name
+  (L22-22, threat A110, contract point CR4 back to PARTLY). In work in `build/worktrees/fix`: first `names.patch` (display
+  only), then L22-22 (new payload UVDN). Session material: `lead/build/test-tmp/ur/`.
 - **`nearby` passed all 159 steps on the installed app, 59bd74e0** (package `7a10b110...ff07`; run 1 stopped at a
   fault of the test itself). The last 3 PARTLY claims are closed: COVERED 141, PARTLY 0, MISSING 0, HUMAN 7, NOT
   APPLICABLE 1. 861a4c1c was to be the release candidate.
