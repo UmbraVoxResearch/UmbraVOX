@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 package main
 
-import "testing"
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
 
 func TestConfirmedNote(t *testing.T) {
 	wrapped := "│ side │[00:29]   [Confirmed by their app: you are now contacts (UNVERIFIED until  │\n" +
@@ -41,5 +45,24 @@ func TestToldConfirmed(t *testing.T) {
 	}
 	if acceptedStatus("3dcd13aa", "Sam")(" Waiting for 0badc0de to confirm\n") {
 		t.Error("another contact's waiting status passes")
+	}
+}
+
+func TestClaimedName(t *testing.T) {
+	dialog := func(claim string) string {
+		return "\u250c\u2500 Contact Request " + strings.Repeat("\u2500", 28) + "[X]\u2510\n" +
+			"\u2502 " + fmt.Sprintf("%-47s", claim) + "\u2502\n\u2514\n"
+	}
+	for claim, want := range map[string]string{
+		`Claims to be: "powder" (not checked)`: "powder",
+		`Claims to be: "powder`:                "",
+		"No name sent.":                        "",
+	} {
+		if got := claimedName(dialog(claim)); got != want {
+			t.Errorf("%q: name %q, want %q", claim, got, want)
+		}
+	}
+	if got := claimedName(`Claims to be: "powder" (not checked)`); got != "" {
+		t.Errorf("a name outside the dialog was read: %q", got)
 	}
 }

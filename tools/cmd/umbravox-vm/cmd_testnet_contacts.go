@@ -101,6 +101,26 @@ func showsClaim(t *testnet.Term, name string) error {
 	})
 }
 
+// storedName is what the app calls x after Accept: the name this run gave
+// x, else the one the open request claims (the app made it up at random).
+func (r *tnRun) storedName(x string, t *testnet.Term) string {
+	if r.names[x] != "" {
+		return r.names[x]
+	}
+	return claimedName(t.Screen.Text())
+}
+
+// claimedName is the name in the request details, "" when they show none.
+func claimedName(screen string) string {
+	body, _ := testnet.ModalBody(screen, "Contact Request")
+	_, rest, found := strings.Cut(strings.Join(body, "\n"), `Claims to be: "`)
+	name, _, closed := strings.Cut(rest, `" (not checked)`)
+	if !found || !closed {
+		return ""
+	}
+	return name
+}
+
 // showsFingerprint waits for the dialog to show the fingerprint want under
 // header.
 func showsFingerprint(t *testnet.Term, title, header, want string) error {
@@ -133,6 +153,7 @@ func (r *tnRun) acceptRequest(x, y string, fps map[string]string) bool {
 	if !r.step(y+"'s request details show "+x+"'s full fingerprint and what it claims to be", err) {
 		return false
 	}
+	name := r.storedName(x, tt)
 	if !r.step(y+" accepts "+x+"'s request", tt.Press("Contact Request", "Accept")) {
 		return false
 	}
@@ -140,13 +161,13 @@ func (r *tnRun) acceptRequest(x, y string, fps map[string]string) bool {
 	// so already, which also shows the acceptance.
 	short := shortOf(fps[x])
 	if !r.step(y+" reports waiting for "+x+"'s app", tt.WaitFor("the acceptance status", 30*time.Second,
-		acceptedStatus(short, r.names[x]))) {
+		acceptedStatus(short, name))) {
 		return false
 	}
 	return r.step(x+" is told its request was accepted",
 		tf.WaitText("Your request was accepted: you are now contacts", 90*time.Second)) &&
 		r.step(y+" is told that "+x+"'s app confirmed, not verified: compare the fingerprints",
-			tt.WaitFor("the confirmation note or status", 90*time.Second, toldConfirmed(short, r.names[x])))
+			tt.WaitFor("the confirmation note or status", 90*time.Second, toldConfirmed(short, name)))
 }
 
 // tnWaiting is what the message box of the accepted chat says.

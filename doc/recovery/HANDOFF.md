@@ -4,7 +4,7 @@ For whoever continues the work. Every commit that changes the state (a result, a
 started or finished) updates sections 2 and 3. This page is a map, not evidence. The full history up to
 2026-12-25 is in [the attic](../../attic/doc/recovery/HANDOFF-2026-12-25.md).
 
-Last updated: 2026-12-25 10:56.
+Last updated: 2026-12-25 13:00.
 
 ## 0. Read first
 
@@ -46,8 +46,8 @@ Last updated: 2026-12-25 10:56.
 - **Finish line (D22-46):** a release candidate with all features built, all checks and installed-program tests passed,
   the agent usability run done, the reviewer packages prepared and everything pushed. Signing and publishing are
   the owner's.
-- **All work goes to `main`.** `main` can be ahead of its last full gate run. **Last fully gated commit: 7f4af713**
-  (2026-12-25 01:35: 13 of 13 shards, strict, check, sbom). It is not the final candidate, because the app has changed since.
+- **All work goes to `main`.** `main` can be ahead of its last full gate run. **Last fully gated commit: 03616730**
+  (2026-12-25 12:13: test, strict, check, sbom).
 - **Results on 7f4af713** (package `57cfd5fc...e1a6`, the same digest from three checkouts): `uat` 338, `journeys` 128,
   `nearby` 159, `manifest` 92, `dht` 155, `uat-relay` 130, `manual` 98, `lan` 49 steps and the Debian check passed. `nat`
   failed one of 174 steps through a fault of the app (the status line kept waiting after an acceptance); `uat-crash` and
@@ -98,6 +98,11 @@ Last updated: 2026-12-25 10:56.
   exists: a chat with an unverified contact lost `[?]` and `[UNVERIFIED]` when the connection ended. Fixed after it (suite
   `ux-contract`, testOfflineMark). Also noted: a lock ends chats and notes without a question. That is intended (a lock
   must be quick); the help now says it. Records: `build/worktrees/lead/build/test-tmp/keep/study-run3/` (local).
+- **Release candidate: the program of 03616730** (package `f54c47b0...29ef`). Full gates passed on it (11:21 to 12:13), and
+  on the installed package `uat` 338, `journeys` 128, `uat-crash` 89, `uat-relay` 130, `nearby` 159, `manifest` 92,
+  `uat-power` 99, `dht` 155 steps and the Debian check. `nat` passed 173 of 174 steps: the test script did not know a name
+  that the app had made up, while the screen was right. The script is corrected in the commit after it; the program is
+  unchanged, so the package must keep its digest.
 - **Documentation revision 2026-12-25:** public documents rewritten, old documents moved to `attic/`. Leftovers of the
   removed blockchain design (legal notice, MC/DC targets, package description) were cleaned afterwards.
 
