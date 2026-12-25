@@ -160,6 +160,9 @@ The owner tried the app (an old build, 544894a6) and answered prompted questions
 | D25-29 | A passphrase shows as dots while typed, with "Show" to reveal it until hidden again or the step is left. |
 | D25-30 | A generated passphrase is confirmed by typing all its words, with Back to see them again. |
 | D25-31 | Wrong passphrases at a later start: the dialog stays open with a Quit button, with growing waits after three misses, as on the lock screen. Nothing is erased. |
+| D25-32 | Message box, mouse: a plain drag selects exact letters; a double click selects the word, and dragging on from there adds whole words. |
+| D25-33 | Bold, italic, underline, colour and link with nothing selected apply to the word at the cursor; with no word there the prompt opens as before. |
+| D25-34 | A triple click in the message box selects the line up to the user's own line break. |
 
 ## Owner amendment — simplified production MVP and every-build distributables (APPROVED 2026-12-18)
 
