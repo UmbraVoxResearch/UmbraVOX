@@ -108,6 +108,12 @@ Last updated: 2026-12-25 15:54.
 
 ## 3. Next, in order
 
+0. **In progress since 2026-12-25 (owner's own test, on the old build 544894a6 of 19 December): the interface round,
+   L22-28.** Flicker, drag, scrolling, selection, copy and paste, links, emoji picker, dialog titles, highlighting,
+   Remove Contact; also the open points of usability session 3. The owner decides every usability point (prompted with a
+   table); the coding lane (`fix`) does only plain faults until then. Doubled notes: only in the old build, fixed in 0a75c19f.
+   After it: contact cards for one person beside the general card (design and review first). Then a new candidate and
+   all its checks. 36d8bcdc stays the last fully checked commit until then.
 1. Nothing is left to build or test for the candidate. Any change of the program makes a new one: then every check in the
    table of UAT-REGISTER.md runs again on one commit.
 2. For the owner: scan a QR code with a phone; look over L22-08 to L22-27; the outside reviews; at least three starting
