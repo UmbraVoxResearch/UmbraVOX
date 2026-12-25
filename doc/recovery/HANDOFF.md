@@ -75,12 +75,12 @@ Last updated: 2026-12-25 04:45.
 ## 3. Next, in order
 
 1. Fix the findings of session 1, then session 2 (keyboard only) on the fixed version,
-   and repeat the failed tasks with a new participant. The lab must route a dial of Dana to the impostor for B6.
+   and repeat the failed tasks with a new participant. B6 is run by L22-26 (the lab needs no change).
 2. Final candidate, all on one commit: full gates, the 11 scenarios (`manual`, `lan`, `nearby`, `nat`, `dht`,
    `journeys`, `manifest`, `uat`, `uat-relay`, `uat-crash`, `uat-power`), `./uv vm distro`,
    `./uv dist reproducible`, `./uv release secure-mvp`. Any change of the program makes a new candidate.
 3. "Candidate commit" in doc/review 01 to 08, and the results in UAT-REGISTER.md.
-4. For the owner: scan a QR code with a phone; look over L22-08 to L22-25; the outside reviews; at least three starting
+4. For the owner: scan a QR code with a phone; look over L22-08 to L22-26; the outside reviews; at least three starting
    nodes in different networks; the builder seed; sign and publish. Before the full release: the study with people.
 
 Known small faults are in [TODO.txt](../TODO.txt).

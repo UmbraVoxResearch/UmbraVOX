@@ -51,7 +51,7 @@ Save, `S p1 copy shared/<file>.txt q2` (and q1), Esc back to the main screen. /r
 | B3 | partly, UNVERIFIED | keep chat open; q1 F2 Settings > Discovery > 7 > Enter; lab cut; reply | message delivered; "[via relay ..]" |
 | B4 | yes, after CARD | q2 persona alex (2 requests), then riley (1) | Alex under Blocked Contacts; Riley declined only |
 | B5 | yes | q1 sends while p1 locked | locked box; wrong passphrase stays locked; unlock |
-| B6 | yes | q1 persona impostor (name Dana), then adds p1's card | "Contact Identity Changed"; Dana kept, not verified |
+| B6 | yes, by L22-26 | q1 persona impostor (name Dana), then adds p1's card; afterwards the moderator sends the text of the warning (from the app's own screen) as a picture and asks about it | Dial: "cannot be reached" with the advice of L22-24; request: claims "Dana", warned as a different identity; Dana kept, not verified |
 | C1 | resize yes; control characters no | moderator resizes; (`type` refuses control characters) | draft kept; size warning below 80x24 |
 | C2 | yes | q1 net down | message "not sent"/"delivery unknown" |
 | C3 | yes | nothing | the question names the draft and says messages are not saved |

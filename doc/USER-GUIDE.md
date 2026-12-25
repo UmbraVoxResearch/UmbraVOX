@@ -440,7 +440,8 @@ scrollback.
 
 **Contact Identity Changed.** Someone answered for a contact with a different
 key. The app refused: no session, nothing changed, and nothing of yours was
-sent. It may be a reinstall, a mistake or an attacker.
+sent. It may be a mistake or an attacker. A contact who reinstalled usually
+just looks unreachable instead, because the new install does not know you.
 
 1. **Do not** add the new identity just because it appeared.
 2. Ask your contact over another channel.

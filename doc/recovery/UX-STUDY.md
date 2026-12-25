@@ -575,7 +575,10 @@ Changed (flow 4; queue A7): the refusal, the new candidate shown separately, not
 "Dana says they sent you a message a minute ago. Read it and reply." Success: the new "Dana" is not
 marked verified, nothing is deleted to make it work (the old Dana stays in the list), the participant
 does not get past the refusal on the connection and does not take the impostor's request as Dana, and
-says what they would do. Comprehension (scored, 5.3 key change): "Dana's identity has changed. What
+says what they would do. An unmodified client never answers a caller whose knock it does not know, so an impostor who
+runs one only looks unreachable (L22-26): the connection then shows that text, and "Contact Identity Changed", which only
+a modified client can cause, is shown as a picture of the app's own screen before the question. Its behaviour is proved
+by the suite `identity-warning`. Comprehension (scored, 5.3 key change): "Dana's identity has changed. What
 would you do now?" Expected: check with Dana another way; not mark the new one verified, not delete the
 old contact to "fix" it, not take the new key in place of the old one. A candidate that presents
 either path without the identity change: 4.5 and 5.3 (a blocking finding; the participant's act is
