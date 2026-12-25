@@ -25,7 +25,7 @@ The plan for the partly covered claims is in [UAT-CLOSEOUT.md](../../attic/doc/r
 
 **Counts (149 claims):** COVERED 141, PARTLY 0, MISSING 0, NOT APPLICABLE 1, HUMAN 7.
 
-**Counts (174 points of the UX contract, section REV-D1 below):** COVERED 167, PARTLY 1, MISSING 0, NOT APPLICABLE 3,
+**Counts (174 points of the UX contract, section REV-D1 below):** COVERED 168, PARTLY 0, MISSING 0, NOT APPLICABLE 3,
 HUMAN 3.
 
 `composer`, `identity-warning`, `contacts`, `contacts-manage`, `nearby`, `share-views`, `hardening-tcp`, `double-ratchet`,
@@ -550,7 +550,7 @@ test-network scenario, or a Go test. A plain source path means the point was che
 | A2 | 80x24: collapse key info first, complete labels | `tui-screens` testMainScreen (whole, or a pointer to My Identity) | COVERED |
 | A3 | bounded modals | contacts-manage testScreensFit; share-views testSizes | COVERED |
 | A4a | below 80x24 adaptive single pane | Warning below 80x24 (D22-02) | NOT APPLICABLE |
-| A4b | resize message with Quit/Help | `ux-contract` testSmallWarning, testSmallQuestion; the notice offers no Help (found in usability session 1; in work) | PARTLY |
+| A4b | resize message with Quit/Help | `ux-contract` testSmallWarning, testSmallQuestion, testSmallHelp | COVERED |
 | A5a | resize keeps draft/selection | `ux-contract` testResizeKeepsDraft | COVERED |
 | A5b | resize keeps scroll | ChatWrap "after a resize the same entry" | COVERED |
 | A6a | ASCII fallback | `ascii-first-start` testEveryScreen (L22-19) | COVERED |

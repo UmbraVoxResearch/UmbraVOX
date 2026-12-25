@@ -34,6 +34,7 @@ import Test.Util (assertEq, getProjectTmpDir, strToBS)
 import UmbraVox.App.Options (Options(..), currentOptions, setOptions)
 import UmbraVox.App.Shutdown
     ( epochCurrent, isStaleWork, lockedRefused, networkEpoch, releaseSecrets, stopMDNSRuntime )
+import qualified Test.TUI.Screens as Screens
 import UmbraVox.App.Startup
     ( identityStorePathFromOptions, initializePersistentIdentityWith, installUnlockedStore )
 import UmbraVox.App.Switches (lanKey, storeSwitch)
@@ -751,6 +752,9 @@ testLockReachable = withLockStore "reachable" $ \alice _ pass -> do
     buf2 <- readIORef (asDialogBuf alice)
     locked3 <- readIORef (cfgLocked cfg)
     s1 <- status alice
+    box <- unwords . Screens.screenLines (24, 80) <$> Screens.shot alice (24, 80)
+    said <- assertEq "the refusal is said inside the box too" True
+        ("Wrong passphrase: still locked." `isInfixOf` box)
     handleLockedInput alice KeyEscape
     dlg5 <- readIORef (asDialogMode alice)
     buf3 <- readIORef (asDialogBuf alice)
@@ -767,7 +771,7 @@ testLockReachable = withLockStore "reachable" $ \alice _ pass -> do
         (locked3, "still locked" `isInfixOf` s1, dlg5, buf3, runningFlag
         , "[ Unlock ]  [ Quit ]" `elem` screenLines, "[X]" `elem` screenLines
         , "IDENTITY STORED ON THIS DEVICE" `isInfixOf` tag, "EPHEMERAL" `isInfixOf` tag)
-    pure (ok1 && ok2)
+    pure (said && ok1 && ok2)
         `finally` closeAll alice
 
 -- | Without a usable store the identity is never lost: a development

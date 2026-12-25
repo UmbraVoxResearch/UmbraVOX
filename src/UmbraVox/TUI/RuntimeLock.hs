@@ -91,6 +91,8 @@ lockApp st = do
                 modifyIORef' (cfgLockGeneration cfg) (+ 1)
                 r <- shutdownNetworking cfg "Session closed: locked"
                 released <- releaseSecrets cfg
+                writeIORef (cfgLockClosed cfg) (srSessionsClosed r > 0)
+                writeIORef (cfgUnreachable cfg) Nothing
                 clearTuiState st
                 logEvent cfg "lock"
                     [ ("count", show (srSessionsClosed r)), ("drained", show released)
@@ -257,6 +259,8 @@ resetIdentityKey st = do
             modifyIORef' (cfgLockGeneration cfg) (+ 1)
             _ <- abortDirectDials cfg
             removed <- dropSessions cfg "Session closed: identity reset"
+            writeIORef (cfgLockClosed cfg) False
+            writeIORef (cfgUnreachable cfg) Nothing
             _ <- closeRequestsWhere cfg (const True)
             dropDrafts st
             writeIORef (asPane st) emptyPaneCache

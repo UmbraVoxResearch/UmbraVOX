@@ -2,7 +2,6 @@
 -- | Database schema definitions for SQLite persistence
 --
 -- Table creation statements and schema version constants.
--- See: doc/spec/storage.md
 module UmbraVox.Storage.Schema
     ( schemaStatements
     , schemaVersion

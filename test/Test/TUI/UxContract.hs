@@ -12,7 +12,7 @@ import qualified Data.Map.Strict as Map
 import qualified Test.TUI.EntryPoints as EntryPoints
 import Test.TUI.Contacts (Peer(..), addContactRow, mkIdentity, mkPeer, row, storeOf)
 import Test.TUI.Sim.Util (addTestSession, mkTestState)
-import Test.TUI.Screens (shot, textAt)
+import Test.TUI.Screens (reshot, screenLines, shot, textAt)
 import Test.Util (assertEq)
 import UmbraVox.TUI.Dialog (DialogView(..), dialogView, emojiPickerOverlayLines)
 import UmbraVox.TUI.Draft (selectRow, syncComposer)
@@ -23,7 +23,14 @@ import UmbraVox.TUI.Guides (gettingStarted, troubleshooting)
 import UmbraVox.TUI.Input (handleEvent)
 import UmbraVox.TUI.RuntimeCommand (runRuntimeCommand)
 import UmbraVox.TUI.RuntimeNetwork (cardRelayOnlyRefused)
-import UmbraVox.TUI.Render (sizeWarningLines)
+import UmbraVox.TUI.Render (sizeWarningLines, smallScreenNow)
+import UmbraVox.TUI.Dialog (promptOverlayLines)
+import UmbraVox.TUI.Contacts.View (nameAfterAccept)
+import UmbraVox.TUI.RuntimeRelay (relayRefusedStatus)
+import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
+import UmbraVox.App.Shutdown (networkEpoch, registerSession)
+import UmbraVox.Protocol.Handshake (untrustedRefusal)
+import UmbraVox.Network.TransportClass (AnyTransport(..), TransportHandle(..))
 import UmbraVox.TUI.Types
 import qualified Data.ByteString as BS
 import UmbraVox.App.Startup (markPersistentContactVerified, syncContactsFromStore)
@@ -44,6 +51,8 @@ runTests = do
         , testHelpMenu, testIdentityMenu, testMyIdentity, testNoWeakeningAdvice, testDiagnosticsRetry
         , testResizeKeepsDraft, testLockGlyph, testDurableText, testSelectionWithoutColour
         , testNewButton, testTakeRequests, testBootstrapState, testConversationFacts, testRetryOnce
+        , testPathLabelChanges, testSmallHelp, testEmptyPane, testToolbarWhole, testOwnPanel
+        , testTypedAddressName, testRefusalWords, testRegisteredClearsNotes
         , EntryPoints.runTests ]
 
 running :: AppState -> IO Bool
@@ -452,3 +461,140 @@ testRetryOnce = do
     relayOnly <- readIORef (cfgRelayOnly cfg)
     assertEq "Retry tries the request and the conversation once each, relay-only stays on" (True, True)
         ("Retry: 2 contact(s) tried" `isInfixOf` said, relayOnly)
+
+-- | A transport that only says what it is.
+newtype Named = Named String
+
+instance TransportHandle Named where
+    thSend _ _ = pure ()
+    thRecv _ _ = pure BS.empty
+    thClose _ = pure ()
+    thInfo (Named n) = n
+
+screenText :: (Int, Int) -> AppState -> IO String
+screenText size st = unwords . screenLines size <$> shot st size
+
+testPathLabelChanges :: IO Bool
+testPathLabelChanges = do
+    st <- mkTestState
+    sid <- session st "Ann" Online
+    let over n = modifyIORef' (cfgSessions (asConfig st))
+            (Map.adjust (\si -> si { siTransport = Just (AnyTransport (Named n)) }) sid)
+    over "tcp:127.0.0.1:1"
+    before <- screenText (24, 100) st
+    over "relay:r.example:7"
+    -- The next tick, not a fresh screen.
+    after <- unwords . screenLines (24, 100) <$> reshot st (24, 100)
+    assertEq "the separator follows the transport of the selected chat" (True, True)
+        ("[direct]" `isInfixOf` before, "[via relay r.example:7]" `isInfixOf` after)
+
+testSmallHelp :: IO Bool
+testSmallHelp = do
+    st <- mkTestState
+    _ <- session st "Ann" Local
+    typeDraft st "half"
+    writeIORef (asTermSize st) (18, 60)
+    notice <- unwords <$> smallScreenNow st 60 18
+    a <- assertEq "the notice offers Help and says the draft is kept" (True, True)
+        ("F1 help" `isInfixOf` notice, "draft is kept" `isInfixOf` notice)
+    handleEvent st KeyF1
+    helpText <- unwords <$> smallScreenNow st 60 18
+    handleEvent st KeyEnter
+    chosen <- readIORef (asDialogMode st)
+    b <- assertEq "F1 shows short help; no unseen entry can be chosen" (True, True)
+        ("80x24" `isInfixOf` helpText && "Esc close" `isInfixOf` helpText, chosen == Nothing)
+    handleEvent st KeyEscape
+    again <- unwords <$> smallScreenNow st 60 18
+    c <- assertEq "Esc closes it; the draft is there" (True, "half")
+        . (,) ("F1 help" `isInfixOf` again) =<< readIORef (asInputBuf st)
+    pure (and [a, b, c])
+
+testEmptyPane :: IO Bool
+testEmptyPane = do
+    st <- mkTestState
+    let pane = screenText (24, 80) st
+    none <- pane
+    a <- assertEq "no contacts: how to add one" (True, True, False)
+        ("No contacts yet." `isInfixOf` none, "Press F4 to add one." `isInfixOf` none
+        , "Locking" `isInfixOf` none)
+    me <- mkPeer "empty-pane"
+    dana@(_, fp) <- mkIdentity
+    addContactRow me (row dana (Just "Dana") ContactAccepted)
+    let mine = asConfig (pSt me)
+    start <- screenText (24, 80) (pSt me)
+    writeIORef (cfgLockClosed mine) True
+    locked <- screenText (24, 80) (pSt me)
+    writeIORef (cfgUnreachable mine) (Just fp)
+    gone <- screenText (24, 80) (pSt me)
+    b <- assertEq "after a start" (True, True, False)
+        ("No open chats." `isInfixOf` start, "Press Ctrl+N" `isInfixOf` start, "Locking" `isInfixOf` start)
+    c <- assertEq "after a lock that closed chats" (True, True)
+        ("Locking closed them." `isInfixOf` locked, "Messages were not saved." `isInfixOf` locked)
+    d <- assertEq "unreachable: who, why, what to do" (True, True, True)
+        ( ("Dana (" ++ shortFingerprint fp ++ ") cannot be reached.") `isInfixOf` gone
+        , "Update addresses" `isInfixOf` gone, "in person" `isInfixOf` gone )
+    _ <- session st "Ann" Local
+    open <- pane
+    e <- assertEq "with a chat open the pane is the chat's" False ("No open chats" `isInfixOf` open)
+    pure (and [a, b, c, d, e])
+
+testToolbarWhole :: IO Bool
+testToolbarWhole = do
+    st <- mkTestState
+    text <- screenText (24, 80) st
+    assertEq "no toolbar button is cut at 80x24" [True, True, True, True]
+        (map (`isInfixOf` text) ["[ New ]", "[ Rename ]", "[Browse]", "[Verify]"])
+
+testOwnPanel :: IO Bool
+testOwnPanel = do
+    st <- mkTestState
+    writeIORef (cfgIdentity (asConfig st)) . Just . fst =<< mkIdentity
+    writeIORef (cfgDisplayName (asConfig st)) "Robin"
+    text <- screenText (43, 132) st
+    a <- assertEq "own name and fingerprint, no number" (True, True, False)
+        ("Your name: Robin" `isInfixOf` text, "Your fingerprint:" `isInfixOf` text
+        , "safety number" `isInfixOf` text)
+    c <- assertEq "no per-key columns in the panel" (False, False)
+        ("X25519:" `isInfixOf` text, "Ed25519:" `isInfixOf` text)
+    writeIORef (cfgDisplayName (asConfig st)) (replicate 40 'n')
+    long <- screenText (24, 80) st
+    b <- assertEq "a long name is cut with a mark" True ("nn\x2026" `isInfixOf` long)
+    pure (and [a, b, c])
+
+testTypedAddressName :: IO Bool
+testTypedAddressName = do
+    let title = "host[:port], a contact card (umbravox://card#...), or 'listen' or 'listen:PORT'"
+    assertEq "a typed address says no name goes with it" True
+        (nameAfterAccept `elem` promptOverlayLines title "")
+
+testRefusalWords :: IO Bool
+testRefusalWords = do
+    let said = relayRefusedStatus (show (userError untrustedRefusal))
+    a <- assertEq "our own refusal is not shown as an error" (True, False, True)
+        ( "(blocked or not allowed)" `isInfixOf` said, "user error" `isInfixOf` said
+        , "handshake timeout" `isInfixOf` relayRefusedStatus "handshake timeout" )
+    st <- mkTestState
+    applyRuntimeEvents st [EventSetStatus said]
+    drawn <- screenText (24, 80) st
+    b <- assertEq "80x24 does not cut what happened" True ("Refused a connection: no chat" `isInfixOf` drawn)
+    pure (a && b)
+
+-- | A registered session ends the empty-pane notes; a refused one does not.
+testRegisteredClearsNotes :: IO Bool
+testRegisteredClearsNotes = do
+    st <- mkTestState
+    let cfg = asConfig st
+    sid <- session st "Ann" Local
+    si <- maybe (fail "no session") pure . Map.lookup sid =<< readIORef (cfgSessions cfg)
+    (_, fp) <- mkIdentity
+    writeIORef (cfgLockClosed cfg) True
+    writeIORef (cfgUnreachable cfg) (Just fp)
+    g <- networkEpoch cfg
+    let notes = (,) <$> readIORef (cfgLockClosed cfg) <*> readIORef (cfgUnreachable cfg)
+    taken <- registerSession cfg g sid si
+    old <- registerSession cfg (g - 1) (sid + 1) si
+    a <- assertEq "refused registrations keep both" (False, False, (True, Just fp))
+        . (,,) taken old =<< notes
+    added <- registerSession cfg g (sid + 2) si
+    b <- assertEq "a registered session clears both" (True, (False, Nothing)) . (,) added =<< notes
+    pure (a && b)

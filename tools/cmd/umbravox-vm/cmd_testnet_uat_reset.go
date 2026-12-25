@@ -15,7 +15,7 @@ import (
 
 const (
 	uatResetPrompt = "Reset identity: enter the passphrase"
-	uatResetBox    = "Regenerate Identity Key"
+	uatResetBox    = "Reset Identity"
 	uatOffline     = "Session offline: reconnect first"
 )
 

@@ -2,7 +2,6 @@
 -- | {-# REQ "CRYPTO-010" #-} ChaCha20 stream cipher (RFC 8439)
 --
 -- Pure Haskell reference implementation. NOT constant-time.
--- See: doc/spec/crypto.md
 --
 -- The product draws with 'randomBytes' only.  The exports under "Test seam"
 -- run the same code on a generator of the caller's own with the caller's OS

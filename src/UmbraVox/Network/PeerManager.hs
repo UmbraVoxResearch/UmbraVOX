@@ -1,7 +1,5 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- | Peer discovery, scoring, and banning.
---
--- See: doc/spec/network.md
 module UmbraVox.Network.PeerManager
   ( PeerManager
   , PeerInfo(..)

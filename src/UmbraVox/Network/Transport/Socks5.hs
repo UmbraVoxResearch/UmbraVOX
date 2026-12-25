@@ -1,7 +1,5 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- | SOCKS5 proxy transport for TCP-over-Tor and other proxy tunnels.
---
--- See: doc/spec/network.md
 module UmbraVox.Network.Transport.Socks5
     ( Socks5Transport
     , socks5Connect

@@ -50,6 +50,7 @@ import UmbraVox.Protocol.ControlPayload
     ( decodeAcceptNotice, decodeRelayNotice, encodeAcceptNotice, encodeRelayNotice, isAcceptNotice
     , isControlPayload, isRelayNotice, isSessionStart, sessionStartPayload
     , decodeDeliveryAck, encodeDeliveryAck, isDeliveryAck, decodeNameNotice, encodeNameNotice, isNameNotice )
+import GHC.Clock (getMonotonicTimeNSec)
 import UmbraVox.App.Delivery
 import UmbraVox.App.Startup (acceptPersistentContact, adoptContactName)
 import qualified UmbraVox.Chat.Contacts as Contacts
@@ -429,6 +430,7 @@ sendToSessionWith number sId si msg = case siCrypto si of
         Nothing -> anySend t (encodeMessage wire) >> pure SendDelivered
         Just n -> do
             mid <- messageId wire
+            when (confirmable msg) (getMonotonicTimeNSec >>= noteSent (siDelivery si))
             register (siDelivery si) mid n >>= maybe (notSent n) (writeNumbered t wire n)
     notSent n = setState (siHistory si) [n] NotSent >> pure SendUnavailable
     -- A failed write cannot tell what left: delivery unknown.
@@ -766,10 +768,12 @@ recvLoopTUI cfg sid peerName t ref lock histRef tracker = do
                 case result of
                     Nothing -> addHistory histRef [noteEntry "  [Decryption failed]"] >> go names
                     Just plaintext | isControlPayload plaintext -> do
+                        heard tracker
                         receiveControl cfg sid histRef tracker names plaintext
                         flushPending cfg sid
                         go names
                     Just plaintext -> do
+                        heard tracker
                         now <- timestamp
                         let content = either (const "[invalid UTF-8 message]") id (payloadHistoryText plaintext)
                             line = peerEntry now content
@@ -777,14 +781,10 @@ recvLoopTUI cfg sid peerName t ref lock histRef tracker = do
                         shown <- maybe
                             (receivedLine cfg sid peerName histRef line content (BS.length plaintext) >> pure True)
                             (\r -> holdRequestMessage cfg sid r line) pending
-                        when (shown && visibleText plaintext) $ do
+                        when (shown && confirmable plaintext) $ do
                             mid <- messageId payload
                             noteReceived tracker mid >>= (`when` startAcks cfg sid tracker)
                         go names
-    -- A placeholder or an invalid or blank text is not acknowledged.
-    visibleText plaintext = case payloadHistoryText plaintext of
-        Right s -> ackable s && not (encodeStringUtf8 "/file:" `BS.isPrefixOf` plaintext)
-        Left _ -> False
     handler :: SomeException -> IO ()
     handler _ = markDisconnected "transport.connection_lost" "  [Connection lost]"
 
@@ -929,6 +929,13 @@ markSessionOffline cfg sid = do
         -- Only this entry, and only if it is still there.
         atomicModifyIORef' (cfgSessions cfg) $ \m ->
             (Map.adjust (\s -> s { siTransport = Nothing, siRecvTid = Nothing }) sid m, ())
+
+-- | Whether the other side acknowledges this text: a placeholder, an
+-- invalid or a blank one is not.
+confirmable :: BS.ByteString -> Bool
+confirmable plaintext = case payloadHistoryText plaintext of
+    Right s -> ackable s && not (encodeStringUtf8 "/file:" `BS.isPrefixOf` plaintext)
+    Left _ -> False
 
 -- | The history text of a received payload.  A file payload (an older or
 -- hostile peer) is one fixed line: nothing of its path or contents is shown,

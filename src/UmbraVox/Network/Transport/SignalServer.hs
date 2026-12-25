@@ -5,8 +5,6 @@
 -- and the session crypto from "UmbraVox.Bridge.Signal.Session" to
 -- provide a 'TransportHandle' that sends and receives encrypted
 -- Signal protocol messages.
---
--- See: doc/spec/network.md
 module UmbraVox.Network.Transport.SignalServer
     ( SignalServerTransport(..)
     , SignalServerConfig(..)

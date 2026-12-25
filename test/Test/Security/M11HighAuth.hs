@@ -409,7 +409,7 @@ testIA007PQXDHBundleCompletenessCheck = do
 --              while only the recipient — who holds the scan secret key —
 --              can successfully identify that address as theirs.
 --
--- Vulnerability: If scanning required only public keys, any on-chain
+-- Vulnerability: If scanning required only public keys, any public
 --              observer could link all stealth payments to the recipient,
 --              breaking payment unlinkability.  If derivation required a
 --              secret, the recipient could not publish a stable public

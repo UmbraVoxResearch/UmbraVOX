@@ -295,4 +295,9 @@ data AppConfig = AppConfig
     , cfgNameNotice          :: IORef (Maybe String)
       -- ^ A status line waiting to be shown: a contact's name was taken
       -- that no screen had shown (L22-22).  Cleared at lock.
+    , cfgLockClosed          :: IORef Bool
+      -- ^ The last lock closed open chats (L22-24); the empty pane says so.
+    , cfgUnreachable         :: IORef (Maybe Fingerprint)
+      -- ^ The contact the last connect could not reach (L22-24).  Both
+      -- are memory only.
     }

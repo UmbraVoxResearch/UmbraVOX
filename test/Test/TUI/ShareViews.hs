@@ -266,15 +266,19 @@ testOwnFingerprint = withShare "sv-fp" "Ann" $ \st folder -> do
     let payload = if "\ESC]52;c;" `isPrefixOf` out && "\a" `isSuffixOf` out
             then C8.unpack (unbase64 (takeWhile (/= '\a') (drop 7 out))) else ""
     c <- assertEq "the copy is exactly the fingerprint" fp payload
+    -- F9: the next tick must not clear an open full view.
+    _ <- screenAt st 24 80
+    tick <- screenAt st 24 80
+    drawnOnce <- assertEq "a later tick leaves the view drawn" False ("\ESC[2J" `isInfixOf` tick)
     d <- assertEq "the pin parser accepts it" True (sameAs (parseFingerprint payload) fp)
     after <- fullLines st 24 80
     e <- assertEq "the view says others may see it, not that it was copied" (True, False)
-        (any ("Others may see the fingerprint" `isInfixOf`) after, any ("copied" `isInfixOf`) after)
+        (any ("Other programs may read it" `isInfixOf`) after, any ("copied" `isInfixOf`) after)
     handleDialog st (KeyChar 's')
     names <- listDirectory folder
     txt <- mapM (BS.readFile . (folder </>)) (filter (".txt" `isSuffixOf`) names)
     g <- assertEq "the saved text file is still the link alone" [C8.pack (link ++ "\n")] txt
-    pure (and [a, b, c, d, e, g])
+    pure (and [a, b, c, d, drawnOnce, e, g])
   where
     sameAs parsed fp = fmap formatFingerprint parsed == Just fp
 

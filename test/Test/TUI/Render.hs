@@ -244,9 +244,9 @@ testCalcLayoutHistoricalPaneProportion = do
 testCalcLayoutKeepsSafetyRowsVisible :: IO Bool
 testCalcLayoutKeepsSafetyRowsVisible = do
     -- Uses 42 rows so chatH = 32 (inputAreaRows=7, fixed overhead=10).
-    -- With maxIdentityRows=20, separator(1)+QR(14)+header(1)+safety(3)+fp(1) = 20 rows.
+    -- separator, name, heading, 4 fingerprint rows, warning.
     let lay = calcLayout 42 120
-    assertEq "identity panel keeps QR, safety rows, and fingerprints visible" True (lIdentityH lay >= 20)
+    assertEq "identity panel has room for the name and the full fingerprint" 8 (lIdentityH lay)
 
 testStatusBarConnTagNormal :: IO Bool
 testStatusBarConnTagNormal = do

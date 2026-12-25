@@ -166,7 +166,7 @@ ignoreRequest cfg sid = do
         Just r -> do
             closeRequestSession r
             logEvent cfg "request.ignored" [("session_id", show sid)]
-            pure (Right "Ignored; the request is closed")
+            pure (Right "Declined; the request is closed")
 
 -- | Whether the request setting takes a request: with requests set to
 -- card one that came with our card, relay-only or not (a card request

@@ -107,7 +107,7 @@ copyFingerprint :: AppState -> CardText -> String -> IO ()
 copyFingerprint st card fp = do
     putStr (clipboardSequence fp)
     hFlush stdout
-    let said = "Others may see the fingerprint: it was sent to the terminal"
+    let said = copyRequested
     applyRuntimeEvents st [ EventSetStatus said ]
     textView st card [ said ]
 
@@ -141,6 +141,10 @@ base64 = go . BS.unpack
                    in take n [ alphabet !! ((v `shiftR` s) .&. 63) | s <- [18, 12, 6, 0] ]
     alphabet = ['A' .. 'Z'] ++ ['a' .. 'z'] ++ ['0' .. '9'] ++ "+/"
 
+-- | The terminal never answers, so nothing says it was copied.
+copyRequested :: String
+copyRequested = "Copy requested (your terminal may ignore it). Other programs may read it."
+
 -- | Only on a press of the button (D22-35).  The terminal does not answer,
 -- so nothing says the link was copied.
 copyLink :: AppState -> CardText -> IO ()
@@ -148,4 +152,4 @@ copyLink st card = do
     putStr (clipboardSequence (ctLink card))
     hFlush stdout
     applyRuntimeEvents st
-        [ EventSetStatus "Others may see the link: it was sent to the terminal" ]
+        [ EventSetStatus copyRequested ]

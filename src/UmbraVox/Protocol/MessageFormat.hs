@@ -5,8 +5,6 @@
 -- cannot distinguish short messages from long ones on the wire.
 --
 -- Format: @[4-byte BE length][payload][PKCS7 padding to 1024]@
---
--- See: doc/spec/protocol.md
 module UmbraVox.Protocol.MessageFormat
   ( MessageBlock (..)
   , blockSize

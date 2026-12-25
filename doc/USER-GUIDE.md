@@ -100,9 +100,11 @@ store file because of a wrong passphrase.
 - **Top: menu bar.** Press F1 Help, F2 Prefs, F3 Identity, F4 Contacts, or
   click a title. Click **Quit** to quit. F5 opens **Privacy and
   Connectivity**.
-- **Left: conversations,** with your own fingerprint and key information
-  below. (F3, **Toggle Key Info** hides or shows that panel.)
+- **Left: conversations,** with your own name and fingerprint below. (F3,
+  **Toggle Key Info** hides or shows that panel.)
 - **Right: the messages** of the selected conversation and the message box.
+  With no chat open, this side says how to open one, that locking closed your
+  chats, or that a contact could not be reached.
 - **Bottom: status bar.** It shows the last message of the app and, on the
   right, facts such as `IDENTITY STORED ON THIS DEVICE`, `MESSAGES NOT
   SAVED`, `REQUESTS: NONE · DHT OFF · LAN OFF · IN OFF`. A click on it opens
@@ -429,8 +431,8 @@ reads it again.
   unlocked.
 - **Quit** (Ctrl+Q or Ctrl+D, or click **Quit**): ends the program. If it asks,
   choose **Quit anyway** or **Close**; Enter alone does not quit. Below 80x24
-  press Q to quit or Esc to stay. Ctrl+Q, Ctrl+D and Ctrl+L work in every
-  dialog.
+  press Q to quit or Esc to stay, and F1 for a short help. Ctrl+Q, Ctrl+D and
+  Ctrl+L work in every dialog.
 
 Lock cannot promise that no copy of a secret is left in memory, swap or your
 terminal's scrollback. When you leave the computer, quit, and clear the
@@ -605,6 +607,9 @@ firewall or provider may keep records of their own.
 | "No conversation: press Ctrl+N" | Choose a conversation first. |
 | "Session offline: reconnect first" | Open the chat again (F4, Manage Contacts, Open Chat). |
 | "Request pending: not accepted yet" | They have not accepted you. Wait or send again. |
+| "Not confirmed yet by their app. They may be offline." and a half dot | Nothing came back for 30 seconds after your message. Wait, or ask them another way. You can keep writing. |
+| "... cannot be reached" | Their app may be closed or locked, or their address or identity changed. Try again later. A new card from the same identity offers **Update addresses**; if it does not, check with them by voice or in person. |
+| "Refused a connection: no chat (blocked or not allowed)." | Somebody you blocked, or whom your request setting does not allow, tried to connect. There is nothing to do. |
 | "You are offline" / "Offline: go online first" | F5, then **o**. |
 | "Queued until ...'s first message" | The message waits for the other side's first message. |
 | "Card expired on ..." or "Card is dated ..." | Ask for a new card, or set your computer's clock. |

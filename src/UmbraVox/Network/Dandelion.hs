@@ -11,8 +11,6 @@
 -- Epoch rotation selects a new stem peer every 'dsEpochLen' seconds,
 -- preventing long-lived stem paths from becoming traffic-analysis targets.
 --
--- See: doc/spec/network.md
---
 -- The DHT stem of presence publication (Dandelion++ for 'Store's,
 -- doc/recovery/NODE-EXCHANGE.md section 4) is "UmbraVox.Network.DHT.Stem":
 -- it takes this module's coin, jitter and unbiased index, and keeps its own

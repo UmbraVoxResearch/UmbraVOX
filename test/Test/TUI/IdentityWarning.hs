@@ -54,7 +54,7 @@ runTests = withLoopback $ do
     and <$> sequence
         [ testTypedMismatch, testTypedUnknownStillLearns, testGoodRouteAfterBad, testOnlyBadRoute
         , testContactRelay, testCardDirect, testCardRelay, testGroupPeer, testBlockedNeverDialled
-        , testBlockDuringDial, testClosedDialNoLookup, testWarningDialog, testWarningWaitsAndLock
+        , testBlockDuringDial, testUnreachable, testClosedDialNoLookup, testWarningDialog, testWarningWaitsAndLock
         , testSafetyNumberAgrees ]
 
 -- Peers -------------------------------------------------------------------
@@ -483,6 +483,28 @@ testBlockDuringDial = do
             r <- (,) <$> readIORef count <*> sessionCount me2
             assertEq "blocked during the first route: the next is not dialled" (True, (0, 0)) (came, r)
     pure (mid && later)
+
+-- | The empty pane's "cannot be reached" (L22-24) only where nobody
+-- answered; another identity has its warning instead.
+testUnreachable :: IO Bool
+testUnreachable = do
+    me <- mkPeer "gone-me"
+    bob <- mkPeer "gone-bob"
+    contact me bob ContactAccepted [local 19697]
+    connectToContact (pSt me) (pFp bob)
+    a <- assertEq "nobody there: said of that contact" True
+        =<< waitFor 15000 ((== Just (pFp bob)) <$> readIORef (cfgUnreachable (asConfig (pSt me))))
+    me2 <- mkPeer "gone-me2"
+    dan <- mkPeer "gone-dan"
+    eve <- mkPeer "gone-eve"
+    contact me2 dan ContactAccepted [local 19698]
+    b <- withImpostor 19698 (pIk eve) (pure ()) $ \_ -> do
+        connectToContact (pSt me2) (pFp dan)
+        came <- warned me2
+        threadDelay 500000
+        said <- readIORef (cfgUnreachable (asConfig (pSt me2)))
+        assertEq "another identity: the warning, not the pane text" (True, Nothing) (came, said)
+    pure (a && b)
 
 -- The dialog ------------------------------------------------------------------
 

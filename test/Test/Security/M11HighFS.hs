@@ -661,13 +661,13 @@ testMT003NonceNotSequential = do
 --             fresh ephemeral X25519 keypair for each stealth address
 --             derivation.  Two derivations from the same recipient
 --             meta-address must produce different one-time addresses;
---             otherwise an on-chain observer can link payments to the same
+--             otherwise a public observer can link payments to the same
 --             recipient.
 --
 -- Vulnerability: If deriveStealthAddress returned the same address on each
 --             call (e.g. due to a fixed ephemeral key), all payments to the
 --             same recipient would share the same one-time address, directly
---             linking them on-chain and defeating the unlinkability goal.
+--             linking them in public and defeating the unlinkability goal.
 --
 -- Fix:        deriveStealthAddress (StealthAddress.hs) calls randomBytes(32)
 --             for each derivation, producing a fresh ephemeral keypair.

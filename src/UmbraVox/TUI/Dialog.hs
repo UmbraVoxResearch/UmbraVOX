@@ -43,6 +43,7 @@ module UmbraVox.TUI.Dialog
     , bridgeContactsOverlayLines
     , renderBridgeContactsOverlay
     , discoverySourceLabel
+    , lockedPromptLines
     ) where
 
 import UmbraVox.App.SessionTrust (sessionShownName)
@@ -78,6 +79,7 @@ import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..))
 import qualified Data.Set as Set
 import qualified UmbraVox.Version
 import UmbraVox.TUI.Types
+import UmbraVox.TUI.Contacts.View (nameAfterAccept)
 import Data.Maybe (fromMaybe, listToMaybe)
 import UmbraVox.App.LanConsent (lanShown)
 import UmbraVox.Network.LocalNet (LanState(..), NetInfo(..), showIPv4)
@@ -526,6 +528,21 @@ helpOverlayLines =
     , "   Ctrl+U / Ctrl+K  Underline / link"
     , "   Ctrl+R / Ctrl+E  Color / emoji"
     , "   Ctrl+X           Clear the message box"
+    , ""
+    , " Safety"
+    , "   Identity change: another identity that answers for a contact is"
+    , "   refused. It gets no chat, nothing about the contact changes and no"
+    , "   button accepts it. A contact who reinstalled often just looks"
+    , "   unreachable. A new identity is a new, unverified contact: check by"
+    , "   voice or in person."
+    , ""
+    , "   Relay: it sees your network address, when and how long you connect,"
+    , "   how much data (sizes rounded up) and who talks with whom. It cannot"
+    , "   read or change messages or pose as your contact. It can delay or"
+    , "   cut the connection."
+    , ""
+    , "   Unblock only lifts the block; it does not restore the contact or a"
+    , "   verified mark."
     , ""
     , "[ Close ]" ]
   where
@@ -1162,12 +1179,9 @@ keysOverlayLines st = do
         Just ik -> do
             let x25519Lines  = renderFingerprint (ikX25519Public ik)
                 ed25519Lines = renderFingerprint (ikEd25519Public ik)
-                safetyNum = generateSafetyNumber (ikX25519Public ik) (ikX25519Public ik)
-                qrLines = renderQRCode (generateQRCode safetyNum)
             pure $
                 [ "X25519 fingerprint:" ] ++ x25519Lines ++
                 [ "", "Ed25519 fingerprint:" ] ++ ed25519Lines ++
-                [ "", "QR Code (X25519):" ] ++ map ("  " ++) qrLines ++
                 [ "" ]
                 ++ keysDialogActions
 
@@ -1176,9 +1190,9 @@ keysOverlayLines st = do
 keysDialogActions :: [String]
 keysDialogActions
     | capabilityAllowed CapIdentityExport =
-        ["[ Regenerate (r) ]  [ Export Keys ]  [ Import Keys ]  [ Close ]"]
+        ["[ Reset Identity (r) ]  [ Export Keys ]  [ Import Keys ]  [ Close ]"]
     | otherwise =
-        ["[ Regenerate (r) ]  [ Close ]"]
+        ["[ Reset Identity (r) ]  [ Close ]"]
 
 exportWarnOverlayLines :: Bool -> [String]
 exportWarnOverlayLines checked =
@@ -1376,6 +1390,9 @@ promptOverlayLines title buf =
   where
     help | any (`isPrefixOf` title) ["Add relay", "Add node"] =
              ["A name is looked up by your system's", "name service, an address is not.", ""]
+         -- Connect by address (L22-22): no name goes with the request.
+         | "host[:port], a contact card" `isPrefixOf` title =
+             ["To a typed address:", nameAfterAccept, ""]
          | otherwise = []
     -- The end of a long value: a pasted link must not push [ OK ] off screen.
     shown = if length buf > 500 then "..." ++ drop (length buf - 500) buf else buf
@@ -1384,16 +1401,23 @@ promptOverlayLines title buf =
 -- character (at most 32) and never echoed; the buttons are Unlock (OK)
 -- and Cancel.
 passphraseOverlayLines :: String -> Int -> [String]
-passphraseOverlayLines _ n =
+passphraseOverlayLines title n =
     [ "Enter the identity store passphrase (not shown):"
     , "\x25B8 " ++ replicate (min 32 n) '\x25CF' ++ "\x2588"
     , ""
-    , "[ Unlock ]  [ Cancel ]" ]
+    , "[ " ++ (if "Unlock" `isPrefixOf` title then "Unlock" else "Continue") ++ " ]  [ Cancel ]" ]
 
 -- | The locked screen's passphrase prompt: the review mark (L22-02) above
 -- the prompt, so that the buttons stay the last line.
 lockedPassphraseLines :: String -> Int -> [String]
 lockedPassphraseLines title n = reviewNoticeLines ++ passphraseOverlayLines title n
+
+-- | 'lockedPassphraseLines' under the status @status@: a refused passphrase
+-- is said inside the box too.
+lockedPromptLines :: String -> String -> Int -> [String]
+lockedPromptLines status title n =
+    [ "Wrong passphrase: still locked." | "Wrong passphrase" `isPrefixOf` status ]
+    ++ lockedPassphraseLines title n
 
 renderPromptOverlay :: Layout -> String -> String -> Int -> IO ()
 renderPromptOverlay lay title buf scrollOff =
@@ -1418,14 +1442,14 @@ regenKeyOverlayLines checked =
         | checked   = "[x] I understand this action is irreversible"
         | otherwise = "[ ] I understand this action is irreversible"
     buttonLine
-        | checked   = "[ Yes, Regenerate ]  [ Cancel ]"
+        | checked   = "[ Yes, Reset ]  [ Cancel ]"
         | otherwise = "  (check the box to enable)   [ Cancel ]"
 
 renderRegenKeyOverlay :: Layout -> AppState -> Int -> IO ()
 renderRegenKeyOverlay lay st scrollOff = do
     checked <- readIORef (asRegenCheckbox st)
     lns <- regenKeyOverlayLines checked
-    showOverlayColoredScrolled lay "Regenerate Identity Key" lns scrollOff 31  -- red warning
+    showOverlayColoredScrolled lay "Reset Identity" lns scrollOff 31  -- red warning
 
 -- | Lines for the Insert Link modal.
 -- focusIx: 0=Text field, 1=URL field, 2=Insert btn, 3=Cancel btn.

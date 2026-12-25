@@ -31,6 +31,7 @@ import Control.Concurrent (ThreadId)
 import Control.Concurrent.MVar (MVar, newMVar)
 import Data.ByteString (ByteString)
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
+import Data.Word (Word64)
 import UmbraVox.Chat.OutboundQueue (OutboundQueue)
 import UmbraVox.Chat.Session (ChatSession)
 import UmbraVox.Network.ProviderCatalog (TransportProviderId)
@@ -153,6 +154,8 @@ data Delivery = Delivery
     , dvAcks    :: [ByteString]          -- ^ ids to acknowledge, oldest first
     , dvSending :: Bool                  -- ^ a sender thread runs
     , dvEnded   :: Bool                  -- ^ the session is over
+    , dvUnheard :: Maybe Word64          -- ^ monotonic time of the oldest own text
+                                         -- sent since a frame last arrived (L22-23)
     }
 
 data Tracker = Tracker
@@ -162,7 +165,7 @@ data Tracker = Tracker
 
 -- | @True@ for a request: nothing is acknowledged before Accept.
 newTracker :: Bool -> IO Tracker
-newTracker holding = Tracker <$> newIORef (Delivery 0 [] holding [] [] False False) <*> newMVar ()
+newTracker holding = Tracker <$> newIORef (Delivery 0 [] holding [] [] False False Nothing) <*> newMVar ()
 
 -- | The entry as it is written to an export file, without the delivery
 -- state: further lines of a text are indented and other control characters

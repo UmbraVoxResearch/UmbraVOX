@@ -2,7 +2,6 @@
 -- | Message chunking and reassembly
 --
 -- For MVP: single-chunk messages (< 64 KB).
--- See: doc/spec/chat.md
 module UmbraVox.Chat.Message
   ( chunkMessage
   , reassemble

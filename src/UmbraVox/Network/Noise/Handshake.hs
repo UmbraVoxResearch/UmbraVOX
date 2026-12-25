@@ -7,8 +7,6 @@
 --
 -- After handshake, both sides share symmetric send/recv keys
 -- derived via HKDF from the chained DH outputs.
---
--- See: doc/spec/network.md
 module UmbraVox.Network.Noise.Handshake
   ( noiseHandshakeInitiator
   , noiseHandshakeInitiatorWhy

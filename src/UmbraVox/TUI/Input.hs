@@ -31,7 +31,7 @@ import UmbraVox.TUI.Privacy (privacyCommand, privacyRowKey)
 import UmbraVox.TUI.Draft (moveSelection, notePrompt, promptStillHere, selectRow, syncComposer, touched)
 import UmbraVox.TUI.Composer (whenComposer)
 import UmbraVox.TUI.Render
-    (paneNow, render, lockScreenLines, messagesSavedFlag, placedLines, smallScreenLines)
+    (paneNow, render, lockScreenLines, messagesSavedFlag, placedLines, smallScreenNow)
 import UmbraVox.TUI.Menu (toggleMenu, handleMenu, openMenu, closeMenu, executeMenuItem)
 import UmbraVox.TUI.RuntimeCommand (runRuntimeCommand, wrapSelectionMarkersLink)
 import UmbraVox.TUI.Dialog
@@ -40,7 +40,7 @@ import UmbraVox.TUI.Dialog
     , overlayScrollbarBounds, settingsOverlayLines
     , helpOverlayLines, aboutOverlayLines, newConnOverlayLines
     , verifyOverlayLines, keysOverlayLines, promptOverlayLines
-    , passphraseOverlayLines, lockedPassphraseLines, lockBoxLines, lockButtonAtLine
+    , passphraseOverlayLines, lockedPromptLines, lockBoxLines, lockButtonAtLine
     , SettingsTab(..), settingsTabAt, settingsTabLabels
     , regenKeyOverlayLines, exportWarnOverlayLines, exportKeysOverlayLines
     , privacyOverlayLines
@@ -89,20 +89,6 @@ toolbarButtonSpecs _richEnabled =
     , ("[ Emoji ]", CmdInsertEmoji)
     ]
 
-contactsToolbarWideSpecs :: [(String, RuntimeCommand)]
-contactsToolbarWideSpecs =
-    [ ("[ New ]", CmdOpenNewConversation)
-    , ("[ Rename ]", CmdRenameContact)
-    , ("[ Browse ]", CmdOpenBrowse)
-    , ("[ Verify ]", CmdOpenVerify)
-    ]
-
-contactsToolbarTopSpecs :: [(String, RuntimeCommand)]
-contactsToolbarTopSpecs = take 2 contactsToolbarWideSpecs
-
-contactsToolbarBottomSpecs :: [(String, RuntimeCommand)]
-contactsToolbarBottomSpecs = drop 2 contactsToolbarWideSpecs
-
 buttonRowText :: [(String, RuntimeCommand)] -> String
 buttonRowText = unwords . map fst
 
@@ -118,9 +104,11 @@ buttonAtColumn specs col0 = go col0 specs
         | otherwise = go (c - length label - 1) rest
 
 contactsToolbarButtonRows :: Int -> [[(String, RuntimeCommand)]]
-contactsToolbarButtonRows width
-    | width >= length (buttonRowText contactsToolbarWideSpecs) = [contactsToolbarWideSpecs]
-    | otherwise = [contactsToolbarTopSpecs, contactsToolbarBottomSpecs]
+contactsToolbarButtonRows width = withCommands commands (Layout.contactsToolbarLabels width)
+  where
+    commands = [CmdOpenNewConversation, CmdRenameContact, CmdOpenBrowse, CmdOpenVerify]
+    withCommands _ [] = []
+    withCommands cmds (row : rows) = zip row cmds : withCommands (drop (length row) cmds) rows
 
 contactsToolbarTotalRows :: Int -> Int
 contactsToolbarTotalRows width = 1 + length (contactsToolbarButtonRows width)
@@ -332,6 +320,30 @@ handleEvent st key = do
     case key of
         KeyIgnored -> pure ()
         _ | locked -> handleLockedInput st key
+        _ -> unlockedEvent st key
+
+-- | 'handleEvent' while unlocked.  Below 80x24, F1 shows and closes a
+-- short help (A4b); while it shows, no unseen menu entry can be chosen.
+unlockedEvent :: AppState -> InputEvent -> IO ()
+unlockedEvent st key = do
+    small <- smallTerm st
+    menu <- readIORef (asMenuOpen st)
+    quitting <- maybe False isQuitDialog <$> readIORef (asDialogMode st)
+    let helping = small && menu == Just MenuHelp
+    case key of
+        KeyF1 | small, not quitting -> writeIORef (asMenuOpen st) (if helping then Nothing else Just MenuHelp)
+        KeyEscape | helping, not quitting -> writeIORef (asMenuOpen st) Nothing
+        KeyMouseLeft _ _ -> route st key
+        _ | helping, not quitting -> do
+                -- Lock and quit still work; anything else waits.
+                when (key `elem` [KeyCtrlL, KeyCtrlQ, KeyCtrlD]) $ do
+                    writeIORef (asMenuOpen st) Nothing
+                    route st key
+          | otherwise -> route st key
+
+route :: AppState -> InputEvent -> IO ()
+route st key =
+    case key of
         KeyMouseLeft row col -> handleClick st row col
         KeyMouseDrag row col -> handleMouseDrag st row col
         KeyMouseRelease _ _ -> pure ()
@@ -377,7 +389,7 @@ handleClick st row col = do
     case dlg of
         Just (DlgFull view) -> clickHint st row col (zip3 [1 ..] (repeat 1) (fvDraw view rows cols))
         _ | not (sizeValid rows cols) ->
-                clickHint st row col (placedLines rows cols (smallScreenLines cols rows dlg))
+                smallScreenNow st cols rows >>= clickHint st row col . placedLines rows cols
           | otherwise -> handleMouseClick st row col
 
 -- | Press the key named by the hint under the pointer.
@@ -408,6 +420,7 @@ hintKey :: String -> Maybe InputEvent
 hintKey part = case words part of
     "Esc" : _ -> Just KeyEscape
     "Ctrl+Q" : _ -> Just KeyCtrlQ
+    "F1" : _ -> Just KeyF1
     [c] : _ : _ | c >= 'A' && c <= 'Z' -> Just (KeyChar (toLower c))
     _ -> Nothing
 
@@ -727,16 +740,16 @@ dialogButtons st dlg = own ++ [("close", closeDialog st) | dlg /= DlgExportWarn]
             [ ("private", handleNewConnDlg st (KeyChar '1')), ("single", handleNewConnDlg st (KeyChar '2'))
             , ("group", handleNewConnDlg st (KeyChar '3')), cancel ]
         DlgKeys ->
-            [ ("regenerate (r)", runRuntimeCommand st CmdOpenRegenKey)
+            [ ("reset identity (r)", runRuntimeCommand st CmdOpenRegenKey)
             , ("export keys", runRuntimeCommand st CmdOpenExportWarn)
             , ("import keys", runRuntimeCommand st CmdOpenImportKey) ]
         DlgAnnouncedRelays ->
             [ ("add selected", addAnnouncedRelay st), ("list again", listAnnouncedRelaysAgain st) ]
         DlgPrompt _ cb -> promptButtons st cb "ok"
         DlgPassphrase _ cb ->
-            [ (label, handlePassphraseDlg st KeyEnter cb) | label <- ["unlock", "ok"] ]
+            [ (label, handlePassphraseDlg st KeyEnter cb) | label <- ["unlock", "continue", "ok"] ]
             ++ [ ("cancel", writeIORef (asDialogBuf st) "" >> closeDialog st) ]
-        DlgRegenKey -> [ ("yes, regenerate", resetIdentityKey st), cancel ]
+        DlgRegenKey -> [ ("yes, reset", resetIdentityKey st), cancel ]
         DlgExportWarn ->
             [ ("continue export", writeIORef (asDialogMode st) (Just DlgExportKeys)), cancel ]
         DlgInsertLink -> [ ("insert", submitInsertLink st), cancel ]
@@ -1494,7 +1507,8 @@ handleLockedPassphraseClick st row col = do
     case dlg of
         Just (DlgPassphrase title cb) -> do
             n <- length <$> readIORef (asDialogBuf st)
-            let lns = lockedPassphraseLines title n
+            status <- readIORef (asStatusMsg st)
+            let lns = lockedPromptLines status title n
                 lineIx = length (lockBoxLines lay lns) - 1
             if lockButtonHit lay lns lineIx row col "unlock"
                 then handlePassphraseDlg st KeyEnter cb

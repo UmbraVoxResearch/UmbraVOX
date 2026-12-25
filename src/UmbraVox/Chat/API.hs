@@ -5,8 +5,6 @@
 -- for simplicity: the client opens a TCP socket, sends a single
 -- newline-terminated JSON-RPC request, reads the response, then the
 -- server closes the connection.
---
--- See: doc/spec/chat.md
 module UmbraVox.Chat.API
   ( startAPI
   , startAPIWithToken

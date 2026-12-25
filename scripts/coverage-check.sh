@@ -48,10 +48,6 @@ classify_target() {
         UmbraVox.TUI.*|UmbraVox.App.*|UmbraVox.Chat.*|UmbraVox.Storage.*|UmbraVox.Tools.*|UmbraVox.Bridge.*|UmbraVox.Plugin.*|UmbraVox.BuildProfile|UmbraVox.Version|UmbraVox.Runtime.*)
             echo "80"
             ;;
-        UmbraVox.Consensus.*|UmbraVox.Economics.*)
-            # Stub/deferred modules — lower bar
-            echo "50"
-            ;;
         *)
             # Unknown module — default to 80%
             echo "80"

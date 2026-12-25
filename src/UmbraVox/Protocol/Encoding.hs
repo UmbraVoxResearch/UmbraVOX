@@ -1,8 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- | Shared encoding utilities for big-endian serialization,
 -- string splitting, and safe port parsing.
---
--- See: doc/spec/protocol.md
 module UmbraVox.Protocol.Encoding
   ( putWord16BE
   , getWord16BE

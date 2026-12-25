@@ -5,8 +5,6 @@
 -- ciphertext payload base16-encoded in a custom <umbravox/> extension
 -- element.  Connects to an XMPP server over TCP with XML stream
 -- framing.
---
--- See: doc/spec/network.md
 module UmbraVox.Network.Transport.XMPP
     ( XMPPTransport(..)
     , XMPPConfig(..)

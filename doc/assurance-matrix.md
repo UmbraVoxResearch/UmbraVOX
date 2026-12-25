@@ -2,6 +2,10 @@
 
 ## Current Assurance Statement
 
+Revision of 2026-12-25 (comments only; no code, primitive, algorithm, proof or
+level changes): the comment lines "See: doc/spec/..." are removed from six
+modules under `src/UmbraVox/Crypto/`, because that directory does not exist.
+
 Revision of 2026-12-24 (F* proof repairs, decisions L22-11 and L22-12; no
 runtime code, primitive or level changes).  Where a passage below differs in a
 count or in what is proved, this entry holds until that passage is corrected:

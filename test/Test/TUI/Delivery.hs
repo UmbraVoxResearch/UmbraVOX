@@ -9,10 +9,14 @@ import UmbraVox.Chat.Session (initChatSession)
 import qualified Data.ByteString as BS
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
+import Data.List (isInfixOf)
 import System.Timeout (timeout)
+import GHC.Clock (getMonotonicTimeNSec)
+import Test.TUI.Screens (screenLines, shot)
 import Test.TUI.Sim.Util (addTestSession, mkTestState)
 import Test.Util (assertEq, strToBS)
 import UmbraVox.App.Delivery
+import UmbraVox.TUI.Composer (composerBlock, notConfirmed)
 import UmbraVox.Chat.Wire (encodeInnerPayload)
 import UmbraVox.Network.Transport.Loopback (newLoopbackPair)
 import UmbraVox.Network.TransportClass (AnyTransport(..), TransportHandle(..))
@@ -29,7 +33,7 @@ runTests = do
     results <- sequence
         [ testAckCodec, testTable, testRequestHold, testEnd, testText, testFrameSize, testLive, testRefused
         , testEndBeforeRegister, testEndBeforeWrite, testThrowing
-        , testRefusedLengths, testLargestLength, testSlowPeer, testTooLong, testInsertBound ]
+        , testRefusedLengths, testLargestLength, testSlowPeer, testTooLong, testInsertBound, testNotConfirmed ]
     pure (and results)
 
 idOf :: Int -> BS.ByteString
@@ -158,7 +162,11 @@ testLive = do
             -- The most the composer takes: 4096 characters of 4 bytes.
             say alice (replicate 4096 '\x1D11E')
             c <- waitFor 20000 (delivered alice)
-            assertEq "short and longest messages are delivered" (True, True, True) (a, b, c)
+            now <- getMonotonicTimeNSec
+            left <- mapM (\si -> unheard (siDelivery si) (now + 2 * unheardAfterNs)) . Map.elems
+                =<< readIORef (cfgSessions (asConfig alice))
+            assertEq "short and longest messages are delivered; nothing stays unheard" (True, True, True, [False])
+                (a, b, c, left)
         _ -> assertEq "handshake over the loopback pair" True False
 
 testRefused :: IO Bool
@@ -340,3 +348,34 @@ testInsertBound = do
     wrapSelectionMarkersLink st "text" "https://example.org"
     short <- length <$> readIORef (asInputBuf st)
     assertEq "inserted markup never passes the composer's limit" (4090, True) (full, short > 1)
+
+-- | L22-23: a text without a confirmation for 30 seconds is said above the
+-- box and in the list; nothing is blocked.
+testNotConfirmed :: IO Bool
+testNotConfirmed = do
+    (st, si, hook) <- hooked
+    writeIORef hook (pure ())
+    let cfg = asConfig st
+        tr = siDelivery si
+        late = (+ 2 * unheardAfterNs) <$> getMonotonicTimeNSec
+    row <- maybe (ioError (userError "no row")) pure . Map.lookupMin =<< readIORef (cfgSessions cfg)
+    sendCurrentMessage st
+    soon <- getMonotonicTimeNSec >>= \now -> notConfirmed cfg now row
+    after <- late >>= \now -> notConfirmed cfg now row
+    free <- composerBlock st
+    a <- assertEq "not before 30 seconds, then said; the box stays open" (False, True, Nothing)
+        (soon, after, free)
+    writeIORef (siStatus si) Offline
+    off <- late >>= \now -> notConfirmed cfg now row
+    b <- assertEq "not for an ended session" False off
+    writeIORef (siStatus si) Online
+    modifyIORef' (trState tr) (\d -> d { dvUnheard = Just 0 })
+    drawn <- unwords . screenLines (24, 80) <$> shot st (24, 80)
+    c <- assertEq "the line above the box and the half dot" (True, True)
+        ( "Not confirmed yet by their app. They may be offline." `isInfixOf` drawn, '\x25D0' `elem` drawn )
+    heard tr
+    d <- assertEq "gone when anything arrives" False =<< (late >>= unheard tr)
+    writeIORef (asInputBuf st) "/file:x"
+    sendCurrentMessage st
+    e <- assertEq "a /file: text never starts it" False =<< (late >>= unheard tr)
+    pure (and [a, b, c, d, e])

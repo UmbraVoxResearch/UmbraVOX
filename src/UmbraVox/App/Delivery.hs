@@ -17,6 +17,10 @@ module UmbraVox.App.Delivery
     , endDelivery
     , unconfirmed
     , sessionEndNote
+    , noteSent
+    , heard
+    , unheard
+    , unheardAfterNs
     ) where
 
 import Control.Monad (when)
@@ -24,6 +28,7 @@ import qualified Data.ByteString as BS
 import Data.Char (isSpace)
 import Data.IORef (IORef, atomicModifyIORef', readIORef)
 import qualified Data.Map.Strict as Map
+import Data.Word (Word64)
 import UmbraVox.App.Types
 import qualified UmbraVox.Crypto.Generated.FFI.SHA256 as SHA256FFI
 import UmbraVox.Protocol.ControlPayload (deliveryIdSize, maxAckIds)
@@ -128,6 +133,25 @@ endDelivery si = do
 
 sessionEndNote :: String
 sessionEndNote = "[Some messages may not have arrived. UmbraVOX will not send them again.]"
+
+-- | A text that their app should confirm goes out now (L22-23).  Before
+-- the write, so that no answer can come first.
+noteSent :: Tracker -> Word64 -> IO ()
+noteSent tr now = atomicModifyIORef' (trState tr) $ \d ->
+    (d { dvUnheard = maybe (Just now) Just (dvUnheard d) }, ())
+
+-- | An authenticated frame of theirs arrived.
+heard :: Tracker -> IO ()
+heard tr = atomicModifyIORef' (trState tr) $ \d -> (d { dvUnheard = Nothing }, ())
+
+unheardAfterNs :: Word64
+unheardAfterNs = 30 * 1000000000
+
+-- | Whether a text has had nothing back for 30 seconds at time @now@.
+unheard :: Tracker -> Word64 -> IO Bool
+unheard tr now = maybe False late . dvUnheard <$> readIORef (trState tr)
+  where
+    late since = now >= since && now - since >= unheardAfterNs
 
 -- | Whether a message of this session is waiting or sent.
 unconfirmed :: SessionInfo -> IO Bool

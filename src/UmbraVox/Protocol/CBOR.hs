@@ -2,7 +2,6 @@
 -- | Simple length-prefixed serialization for MVP
 --
 -- Prepends a 4-byte big-endian length header to each message.
--- See: doc/spec/protocol.md
 module UmbraVox.Protocol.CBOR
   ( encodeMessage
   , decodeMessage

@@ -3,7 +3,7 @@
 -- back into a screen of cells, at each size.  Nothing is drawn past an edge,
 -- no dialog line is cut, hostile text reaches no control sequence, and a
 -- click hits the row that is drawn there.
-module Test.TUI.Screens (runTests, Screen, shot, textAt, base, dialogs, sizes) where
+module Test.TUI.Screens (runTests, Screen, shot, reshot, screenLines, textAt, base, dialogs, sizes) where
 
 import Control.Exception (bracket)
 import Control.Monad (forM, forM_)
@@ -87,10 +87,13 @@ screenLines (rows, cols) sc = [ textAt sc r 1 cols | r <- [1 .. rows] ]
 
 -- | What one 'render' writes, read as a screen of this size.
 shot :: AppState -> (Int, Int) -> IO Screen
-shot st size@(rows, cols) = do
+shot st size = writeIORef (asLastRenderToken st) Nothing >> reshot st size
+
+-- | The next 'render' alone: only what it writes, over what was drawn.
+reshot :: AppState -> (Int, Int) -> IO Screen
+reshot st size@(rows, cols) = do
     writeIORef (asTermSize st) size
     writeIORef (asLayout st) (calcLayout rows cols)
-    writeIORef (asLastRenderToken st) Nothing
     dir <- getProjectTmpDir
     let path = dir </> ("screen-" ++ show rows ++ "x" ++ show cols ++ ".txt")
     bracket (openFile path WriteMode) hClose $ \file -> do
@@ -287,8 +290,8 @@ safetyMessages =
         "Nodes see your address: Internet discovery ON, port 6881", "Nodes see your address")
     , (tui "RuntimeFindable.hs", "\"Findable off: address may remain",
         "Findable off: address may remain for about an hour", "address may remain")
-    , (tui "Contacts/ShareViews.hs", "\"Others may see the link",
-        "Others may see the link: it was sent to the terminal", "Others may see the link")
+    , (tui "Contacts/ShareViews.hs", "\"Copy requested",
+        "Copy requested (your terminal may ignore it). Other programs may read it.", "Copy requested")
     , (tui "Actions/Export.hs", "\"Passphrase printed to stderr",
         "Passphrase printed to stderr (BIP39 export ready)", "Passphrase printed")
     , (tui "Actions/Session.hs", "\"NOT SAVED: Private Notes",

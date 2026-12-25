@@ -225,10 +225,6 @@ func coverageTarget(mod string) int {
 		mod == "UmbraVox.Version",
 		strings.HasPrefix(mod, "UmbraVox.Runtime."):
 		return 80
-	case strings.HasPrefix(mod, "UmbraVox.Consensus."),
-		strings.HasPrefix(mod, "UmbraVox.Economics."):
-		// Stub/deferred modules — lower bar
-		return 50
 	default:
 		// Unknown module — default to 80%
 		return 80

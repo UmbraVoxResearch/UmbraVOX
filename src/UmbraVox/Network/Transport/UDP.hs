@@ -40,8 +40,6 @@
 --
 -- No shipped executable imports this module (MVP reachability); only the
 -- test suite does.
---
--- See: doc/spec/network.md
 module UmbraVox.Network.Transport.UDP
     ( UDPTransport
     , newUDPTransport

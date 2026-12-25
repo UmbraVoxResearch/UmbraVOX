@@ -50,8 +50,6 @@
 --            Pure API preserved; no cascade to the 5 production callers
 --            (Network/Noise.hs, Network/Noise/Handshake.hs, Network/Relay.hs,
 --            Protocol/Handshake.hs, Protocol/WireFormat.hs).
---
--- See: doc/spec/crypto.md
 module UmbraVox.Crypto.ChaChaPoly
     ( chachaPolyEncrypt
     , chachaPolyDecrypt

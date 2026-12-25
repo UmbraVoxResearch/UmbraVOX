@@ -4,8 +4,6 @@
 -- Encodes UmbraVox messages as Discord channel messages using the bot
 -- HTTP API (POST /api/v10/channels/{channel}/messages).  The ciphertext
 -- payload is base16-encoded in the message content field.
---
--- See: doc/spec/network.md
 module UmbraVox.Network.Transport.Discord
     ( DiscordTransport(..)
     , DiscordConfig(..)

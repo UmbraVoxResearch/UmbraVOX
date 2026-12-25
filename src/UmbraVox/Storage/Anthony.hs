@@ -21,8 +21,6 @@
 -- Verified: All 15+ exported functions now use 'withStatement' + bind*;
 -- no SQL string interpolation of user data remains.  The exported API
 -- is unchanged — callers do not need modification.
---
--- See: doc/spec/storage.md
 module UmbraVox.Storage.Anthony
     ( AnthonyDB(..)
     , openDB

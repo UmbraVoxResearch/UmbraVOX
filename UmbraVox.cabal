@@ -195,7 +195,6 @@ library
       UmbraVox.Network.Transport.Loopback
       UmbraVox.Network.Transport.Intercept
       UmbraVox.Network.Transport.UDP
-      UmbraVox.Network.Transport.Blockchain
       UmbraVox.Network.Transport.SignalServer
       UmbraVox.Network.Transport.XMPP
       UmbraVox.Network.Transport.Discord
@@ -303,6 +302,7 @@ library
       UmbraVox.TUI.Text
       UmbraVox.TUI.Composer
       UmbraVox.TUI.Draft
+      UmbraVox.TUI.EmptyPane
       UmbraVox.ReviewMark
       UmbraVox.App.DisplayName
       UmbraVox.TUI.InputBuffer

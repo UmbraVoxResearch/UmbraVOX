@@ -16,8 +16,6 @@
 --   finish within their 10 s bound.  dht-transport's non-DHT check, which
 --   had read a 200 ms timeout as "no response", now sees the server's close
 --   (the read ends with no frame) and asserts that.
---
--- See: doc/spec/network.md
 module UmbraVox.Network.Transport.Loopback
     ( LoopbackTransport(..)
     , newLoopbackPair

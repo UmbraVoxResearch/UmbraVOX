@@ -4,8 +4,6 @@
 -- Encodes UmbraVox messages as Matrix m.room.message events with a
 -- custom msgtype ("org.umbravox.encrypted") and base16-encoded body.
 -- Uses HTTP PUT/GET against the Matrix client-server API (/_matrix/client/).
---
--- See: doc/spec/network.md
 module UmbraVox.Network.Transport.Matrix
     ( MatrixTransport(..)
     , MatrixConfig(..)

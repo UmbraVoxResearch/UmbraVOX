@@ -10,8 +10,6 @@
 --
 -- This module re-exports the public API from the sub-modules
 -- for backward compatibility.
---
--- See: doc/spec/network.md
 module UmbraVox.Network.Noise
   ( -- * Types and state
     NoiseState(..)

@@ -253,7 +253,7 @@ func (r *tnRun) uatDeclineIt(fps map[string]string) bool {
 		r.step("a1's request shows a2's full fingerprint",
 			showsFingerprint(t1, "Contact Request", "Fingerprint:", fps["a2"])) &&
 		r.step("a1 declines", t1.Press("Contact Request", "Decline")) &&
-		r.step("a1 reports the request closed", t1.WaitText("Ignored; the request is closed", 30*time.Second)) &&
+		r.step("a1 reports the request closed", t1.WaitText("Declined; the request is closed", 30*time.Second)) &&
 		r.step("a1 stored no contact", contactsDialog(t1, "Manage Contacts", "No contacts yet.")) &&
 		r.step("a2 is still pending after the decline", noConversation(t2))
 }

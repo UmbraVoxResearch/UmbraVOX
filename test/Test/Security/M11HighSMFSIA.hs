@@ -833,7 +833,7 @@ testMT008DandelionAnonymityInfo = do
 --             address as P = H(x25519(scanSecret, ephR))*G + spendPub.
 --             Each derivation uses a fresh random ephemeral key (ephR),
 --             making successive one-time addresses unlinkable: an observer
---             who sees P1 and P2 on-chain cannot determine they share the
+--             who sees P1 and P2 cannot determine they share the
 --             same recipient without knowledge of scanSecret.
 --
 -- Vulnerability: If two stealth addresses for the same recipient used the

@@ -5,14 +5,16 @@ module UmbraVox.TUI.Render
     , getTermSize, clampSize, sizeValid, calcLayout
     , showOverlay, padR, isPfx
     , statusBarConnTag, statusBarTags, statusBarText, sizeWarningLines
-    , placedLines, smallScreenLines
+    , placedLines, smallScreenLines, smallScreenNow
     , privacyTag, sessionPathLabel
     , fullFingerprintLines
     , messagesSavedFlag, lockScreenLines, menuBarFill
     , paneNow
     ) where
 
-import Control.Monad (forM_, when)
+import Control.Applicative ((<|>))
+import Control.Monad (filterM, forM_, when)
+import GHC.Clock (getMonotonicTimeNSec)
 import Data.Bits (shiftR, (.&.))
 import qualified Data.ByteString as BS
 import Data.IORef (atomicModifyIORef', readIORef, writeIORef)
@@ -27,8 +29,10 @@ import qualified Data.Map.Strict as Map
 import System.IO (hFlush, stdout)
 import UmbraVox.TUI.ChatWrap
 import UmbraVox.TUI.Composer
-    (composerBlock, rowWaits, unconfirmedContacts, waitingForApp, waitingForWhom)
+    ( composerBlock, notConfirmed, notConfirmedNotice, rowWaits, unconfirmedContacts, waitingForApp
+    , waitingForWhom )
 import UmbraVox.TUI.Types
+import UmbraVox.TUI.EmptyPane (emptyPaneLines)
 import UmbraVox.TUI.Draft (syncComposer)
 import UmbraVox.App.SessionTrust
     (clipShownName, contactLabelNow, isMarkedUnverified, markUnverified, nameSessions, sessionShownName)
@@ -60,8 +64,7 @@ import UmbraVox.TUI.Dialog (privacySettingLabel, showOverlay, renderHelpOverlay,
     bridgeSelectOverlayLines, renderBridgeSelectOverlay,
     bridgeAuthOverlayLines, renderBridgeAuthOverlay,
     bridgeContactsOverlayLines, renderBridgeContactsOverlay,
-    lockOverlayBounds, lockBoxLines, passphraseOverlayLines, lockedPassphraseLines, showBareOverlay)
-import UmbraVox.Protocol.QRCode (generateSafetyNumber, renderFingerprint, generateQRCode, renderQRCode)
+    lockOverlayBounds, lockBoxLines, passphraseOverlayLines, lockedPromptLines, showBareOverlay)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Identity.Pin (formatFingerprint, identityFingerprint)
 import UmbraVox.Version (versionFull)
@@ -122,12 +125,22 @@ placedLines rows cols lns =
     first = max 1 ((rows - length lns) `div` 2)
 
 -- | The lines shown below the minimum size: the quit question when it is
--- open (no dialog can be drawn there), else the warning.
-smallScreenLines :: Int -> Int -> Maybe DialogMode -> [String]
-smallScreenLines cols rows dlg
-    | maybe False isQuitDialog dlg =
-        map (trimToWidth cols) ["Unsent text or a chat would be lost.", "Q quits, Esc stays."]
-    | otherwise = sizeWarningLines cols rows (maybe False isShareScreen dlg)
+-- open (no dialog can be drawn there), else the short help (F1) or the
+-- warning.  @draft@: there is typed text.
+smallScreenLines :: Int -> Int -> Bool -> Bool -> Maybe DialogMode -> [String]
+smallScreenLines cols rows help draft dlg
+    | maybe False isQuitDialog dlg = cut ["Unsent text or a chat would be lost.", "Q quits, Esc stays."]
+    | help = cut
+        [ "Make the window 80x24 or larger."
+        , "Chats stay open while it is small."
+        , "Ctrl+L locks."
+        , "Esc close, Ctrl+Q quit" ]
+    | otherwise = concatMap more (sizeWarningLines cols rows (maybe False isShareScreen dlg))
+  where
+    cut = map (trimToWidth cols)
+    more line
+        | line == "Ctrl+Q quit" = cut (["Your draft is kept." | draft] ++ ["F1 help, Ctrl+Q quit"])
+        | otherwise = [line]
 
 -- | The warning below the minimum size, in lines short enough for a narrow
 -- terminal and cut to it.
@@ -227,8 +240,8 @@ isUmbraClawBridge :: BridgeState -> Bool
 isUmbraClawBridge bs = bsProviderId bs == ProviderUmbraClaw
 
 -- | Render a single contact row (left pane content)
-renderContactCell :: Layout -> [(SessionId, SessionInfo)] -> Int -> Pane -> Int -> Int -> IO ()
-renderContactCell lay entries sel focus cScroll row = do
+renderContactCell :: Layout -> [(SessionId, SessionInfo)] -> [SessionId] -> Int -> Pane -> Int -> Int -> IO ()
+renderContactCell lay entries quiet sel focus cScroll row = do
     let lw = lLeftW lay
         chatH' = lChatH lay
         contactsH = chatH' - lIdentityH lay
@@ -237,7 +250,7 @@ renderContactCell lay entries sel focus cScroll row = do
     let showScrollbar = total > contactsH
         scrollbarChar = contactScrollbarChar contactsH total cScroll row
     if idx >= 0 && idx < length entries
-        then renderContactEntry lw idx sel focus showScrollbar scrollbarChar (entries !! idx)
+        then renderContactEntry lw idx sel focus showScrollbar scrollbarChar quiet (entries !! idx)
         else do
             let fillW = lw - (if showScrollbar then 3 else 2)
             putStr (replicate fillW ' ')
@@ -253,9 +266,12 @@ contactScrollbarChar contactsH total cScroll row =
     in if row >= thumbPos && row < thumbPos + thumbSz then '\x2588' else '\x2502'
 
 -- | Draw one contact list entry: status tag, selection marker, pending count and scrollbar.
-renderContactEntry :: Int -> Int -> Int -> Pane -> Bool -> Char -> (SessionId, SessionInfo) -> IO ()
-renderContactEntry lw idx sel focus showScrollbar scrollbarChar (_, si) = do
-    tag <- statusTag <$> readIORef (siStatus si)
+renderContactEntry :: Int -> Int -> Int -> Pane -> Bool -> Char -> [SessionId] -> (SessionId, SessionInfo)
+                   -> IO ()
+renderContactEntry lw idx sel focus showScrollbar scrollbarChar quiet (sid, si) = do
+    online <- statusTag <$> readIORef (siStatus si)
+    -- Half filled: no confirmation for a text (L22-23).
+    let tag = if sid `elem` quiet then " \x25D0" else online
     pending <- queueSize (siOutboundQueue si)
     let pfx = sessionPrefix (siCrypto si)
         mk = if idx == sel then " \x25B8 " else "   "
@@ -271,23 +287,23 @@ renderContactEntry lw idx sel focus showScrollbar scrollbarChar (_, si) = do
 -- | Build the lines for the inline identity panel given an optional IdentityKey.
 -- Returns exactly 'identityH - 1' content lines (the separator row is drawn separately).
 -- Layout (top to bottom):
---   1. One QR code centered (derived from combined X25519+Ed25519 safety number)
---   2. Standard header centered under QR
---   3. Safety number rows (up to 5 groups per row, auto-fitted to pane width)
---   4. Two-column fingerprints: " X25519:" | " Ed25519:", then rows side by side
---   5. In ephemeral mode: warning "⚠ Ephemeral — verify fingerprint out-of-band"
+--   1. The user's own name (none when none is set)
+--   2. The full identity fingerprint
+--   3. In ephemeral mode: warning "⚠ Ephemeral — verify fingerprint out-of-band"
 --   No blank lines between sections.
+--
+-- No number and no QR code (L22-25): a number made of the user's own keys
+-- only was taken for a contact's safety number.
 --
 -- Finding (MVP-07/AT-16, 2026-12-16): the panel showed the safety number and
 -- the fingerprint of each key, but never the full identity fingerprint that
 -- other screens ask for, so a user could not learn the value to give a
 -- contact.
--- It now comes first (rows of up to four groups), above the QR code, so a
--- short panel never cuts it off.
-identityPanelLines :: Layout -> Maybe IdentityKey -> Maybe String -> Pane -> Bool -> [String]
-identityPanelLines lay mIk mFull _focus isEphemeral =
+-- It now comes first (rows of up to four groups), so a short panel never
+-- cuts it off.  The per-key fingerprints are in the keys window only.
+identityPanelLines :: Layout -> Maybe IdentityKey -> String -> Maybe String -> Pane -> Bool -> [String]
+identityPanelLines lay mIk name mFull _focus isEphemeral =
     let innerW   = lLeftW lay - 2
-        qrStdText = "Standard: X3DH safety number"
         available = lIdentityH lay - 1
         ephemeralWarn = padR innerW "\x26A0 Ephemeral \x2014 verify fingerprint out-of-band"
         noIdLines = padR innerW "No identity yet."
@@ -303,23 +319,27 @@ identityPanelLines lay mIk mFull _focus isEphemeral =
             in take available bodyWithWarn
     in case mIk of
         Nothing -> noIdLines
-        Just ik ->
-            let x25519Lns = renderFingerprint (ikX25519Public ik)
-                ed25519Lns = renderFingerprint (ikEd25519Public ik)
-                -- One combined safety number from both keys
-                safetyNum  = generateSafetyNumber (ikX25519Public ik) (ikEd25519Public ik)
-                qrLns      = renderQRCode (generateQRCode safetyNum)
-                body       = identityBody innerW x25519Lns ed25519Lns qrLns qrStdText safetyNum
-            in finalize (maybe body (panelFingerprint innerW available body) mFull)
+        Just _ ->
+            let named = ownNameLines innerW name
+            in finalize (maybe named (panelFingerprint innerW available named) mFull)
 
--- | The fingerprint in a panel of @rows@ rows, above the rest; where it does
+-- | "Your name: Robin", cut with a mark; nothing without a name.
+ownNameLines :: Int -> String -> [String]
+ownNameLines _ "" = []
+ownNameLines innerW name
+    | displayWidth line <= innerW = [padR innerW line]
+    | otherwise = [trimToWidth (innerW - 1) line ++ "\x2026"]
+  where
+    line = " Your name: " ++ name
+
+-- | The fingerprint in a panel of @rows@ rows, under the name; where it does
 -- not fit whole the panel collapses to where to see it.  Never a cut value.
 panelFingerprint :: Int -> Int -> [String] -> String -> [String]
-panelFingerprint innerW rows body formatted
-    | length whole <= rows = whole ++ body
-    | otherwise = map (padR innerW) [" Your full", " fingerprint:", " F3, My Identity"]
+panelFingerprint innerW rows named formatted
+    | length whole > rows = named ++ map (padR innerW) [" Your full", " fingerprint:", " F3, My Identity"]
+    | otherwise = whole
   where
-    whole = fullFingerprintLines innerW formatted
+    whole = named ++ fullFingerprintLines innerW formatted
 
 -- | The full identity fingerprint ("xxxx:xxxx:..."), headed, in rows of as
 -- many four-digit groups as the panel width holds (at most four).
@@ -333,36 +353,6 @@ fullFingerprintLines innerW formatted =
     splitOnColon str = case break (== ':') str of
         (g, [])       -> [g]
         (g, _ : rest) -> g : splitOnColon rest
-
--- | Content body for the identity panel (Regenerate button not included).
--- Layout: centered QR code, standard label, safety-number rows,
--- then two-column fingerprint block (X25519 left | Ed25519 right). No blank lines.
-identityBody :: Int -> [String] -> [String] -> [String] -> String -> String -> [String]
-identityBody innerW x25519Lns ed25519Lns qrLns qrStdText safetyNum =
-    map centerLine qrLns
-    ++ [centerUnderQr innerW qrLns qrStdText]
-    ++ map (centerText innerW) (formatSafetyNumberForWidth innerW safetyNum)
-    ++ fpTwoColLines innerW x25519Lns ed25519Lns
-  where
-    centerLine s =
-        centerText innerW s
-
-formatSafetyNumberForWidth :: Int -> String -> [String]
-formatSafetyNumberForWidth innerW safetyNum =
-    map (intercalate " ") (groupN perRow groups5)
-  where
-    groups5 = groupN 5 safetyNum
-    -- width of k groups is 6k-1 (5 digits + 1 space separators)
-    perRow = max 1 (min 5 ((innerW + 1) `div` 6))
-
-centerUnderQr :: Int -> [String] -> String -> String
-centerUnderQr innerW qrLns label =
-    let qrW = maximum (1 : map displayWidth qrLns)
-        qrPad = max 0 ((innerW - qrW) `div` 2)
-        labelW = displayWidth label
-        labelPadInQr = max 0 ((qrW - labelW) `div` 2)
-        totalPad = max 0 (min (innerW - labelW) (qrPad + labelPadInQr))
-    in padR innerW (replicate totalPad ' ' ++ label)
 
 centerText :: Int -> String -> String
 centerText innerW s = centerTextOffset innerW 0 s
@@ -383,56 +373,43 @@ groupN n xs
         let (a, b) = splitAt n xs
         in a : groupN n b
 
--- | Two-column fingerprint block: header row then rows zipped from each fingerprint.
-fpTwoColLines :: Int -> [String] -> [String] -> [String]
-fpTwoColLines innerW x25519Lns ed25519Lns =
-    let colW  = (innerW - 2) `div` 2
-        sep   = "  "
-        hdr   = padR innerW (padR colW " X25519:" ++ sep ++ padR colW " Ed25519:")
-        zipRows ls rs =
-            let maxLen = max (length ls) (length rs)
-                blank  = replicate colW ' '
-                padCol col = col ++ replicate (maxLen - length col) blank
-            in zipWith (\l r -> padR colW l ++ sep ++ padR colW r)
-                       (padCol ls) (padCol rs)
-    in hdr : zipRows x25519Lns ed25519Lns
-
 -- | Render one content row: left contact + divider + right chat
-renderPaneRow :: Layout -> RenderGrid -> [(SessionId, SessionInfo)] -> PaneView
+renderPaneRow :: Layout -> RenderGrid -> [(SessionId, SessionInfo)] -> [SessionId] -> PaneView
               -> Int -> Bool -> Pane -> Int -> Int -> IO ()
-renderPaneRow lay grid entries view sel richEnabled focus cScroll row = do
-    renderPaneRowLeft lay grid entries sel focus cScroll row
+renderPaneRow lay grid entries quiet view sel richEnabled focus cScroll row = do
+    renderPaneRowLeft lay grid entries quiet sel focus cScroll row
     renderPaneRowRight lay grid view richEnabled focus row
 
 -- | The shown conversation as rows, at the current scroll position.
 paneNow :: AppState -> Layout -> Maybe (SessionId, SessionInfo) -> IO PaneView
 paneNow st lay mSel = do
     rich <- readIORef (asRichText st)
+    none <- Map.null <$> readIORef (cfgSessions (asConfig st))
+    empty <- if none then emptyPaneLines (asConfig st) else pure []
     (sid, hist) <- case mSel of
-        Nothing -> pure (-1, [])
+        -- Bare lines, newest first; no markup is read in them.
+        Nothing -> pure (-1, [ HistoryEntry Nothing ByPeer "" l Nothing Nothing | l <- reverse empty ])
         Just (sid, si) -> do
             entries <- readIORef (siHistory si)
             name <- sessionShownName (asConfig st) sid
             pure (sid, maybe entries (\n -> map (fromPeer n) entries) name)
     syncPane (asPane st) (asChatScroll st) sid hist
-        (PaneShape (lRightW lay) (lChatH lay) rich)
+        (PaneShape (lRightW lay) (lChatH lay) (rich && not none))
   where
     -- The peer's lines carry the name the contact has now.
     fromPeer n e
         | heAuthor e == ByPeer && not (null (heName e)) = e { heName = n }
         | otherwise = e
 
-renderPaneRowLeft :: Layout -> RenderGrid -> [(SessionId, SessionInfo)] -> Int -> Pane -> Int -> Int -> IO ()
-renderPaneRowLeft lay grid entries sel focus cScroll row = do
+renderPaneRowLeft :: Layout -> RenderGrid -> [(SessionId, SessionInfo)] -> [SessionId] -> Int -> Pane
+                  -> Int -> Int -> IO ()
+renderPaneRowLeft lay grid entries quiet sel focus cScroll row = do
     let contentRow = gContentTop grid + row
         chatH' = lChatH lay
         contactsH = chatH' - lIdentityH lay
         innerW = lLeftW lay - 2
         -- Contacts toolbar: separator line + 1-2 button rows
-        allFour :: String
-        allFour = "[ New ] [ Rename ] [ Browse ] [ Verify ]"
-        btnRows = if innerW >= length allFour then 1 else 2
-        toolbarRows = 1 + btnRows  -- 1 separator + button rows
+        toolbarRows = 1 + length (Layout.contactsToolbarLabels innerW)  -- 1 separator + button rows
         toolbarStart = max 0 (contactsH - toolbarRows)
         isContactRow = row < toolbarStart
         isToolbarRow = row >= toolbarStart && row < contactsH
@@ -443,7 +420,7 @@ renderPaneRowLeft lay grid entries sel focus cScroll row = do
         else setFg 35 >> putStr "\x2502" >> resetSGR
     -- Content: contacts, then toolbar (with separator), then blank/identity rows
     if isContactRow
-        then renderContactCell lay entries sel focus cScroll row
+        then renderContactCell lay entries quiet sel focus cScroll row
         else if isToolbarRow
         then renderContactsToolbarRow innerW (row - toolbarStart)
         else putStr (replicate innerW ' ')
@@ -489,12 +466,13 @@ renderIdentityPanel lay grid st mIk = do
     let mFull = fmap formatFingerprint mFp
     focus <- readIORef (asFocus st)
     isEphemeral <- readIORef (cfgEphemeral (asConfig st))
+    name <- readIORef (cfgDisplayName (asConfig st))
     let lw = lLeftW lay
         chatH' = lChatH lay
         contactsH = chatH' - lIdentityH lay
         sepRow = gContentTop grid + contactsH
         innerW = lw - 2
-        panelLines = identityPanelLines lay mIk mFull focus isEphemeral
+        panelLines = identityPanelLines lay mIk name mFull focus isEphemeral
         active = focus == IdentityPane
         withPanelFrame action =
             if active
@@ -748,40 +726,23 @@ renderInputBottomBorder rw = do
         else putStr (replicate rw '\x2500')
     resetSGR
 
--- | Render the editor toolbar content (without the trailing border character).
--- 'bodyW' is the available width for toolbar text, excluding the right border.
--- Rich/Plain toggles are in Prefs; only formatting buttons are shown here, centered.
--- | Render the contacts toolbar: [ New ] [ Rename ] [ Browse ] [ Verify ] centered in the given width.
--- If width is too narrow, show abbreviated buttons.
--- | Render one row of the contacts toolbar.  Row 0 is a thin separator line.
--- Button rows follow: when wide, all four on row 1.  When narrow, stacked
--- into rows 1 and 2.  Full button names are always preferred.
+-- | Render one row of the contacts toolbar: row 0 is a thin separator line,
+-- then the button rows ('Layout.contactsToolbarLabels'), centred.
 renderContactsToolbarRow :: Int -> Int -> IO ()
 renderContactsToolbarRow w row
     | row == 0 = do
-        -- Thin separator line (─ across the pane)
+        -- Thin separator line (\x2500 across the pane)
         setFg 35; putStr (replicate w '\x2500'); resetSGR
     | otherwise = do
-        let btnRow = row - 1  -- 0-based button row index
-            allFour = "[ New ] [ Rename ] [ Browse ] [ Verify ]"
-            topTwo  = "[ New ] [ Rename ]"
-            botTwo  = "[ Browse ] [ Verify ]"
+        let text = maybe "" unwords (listToMaybe (drop (row - 1) (Layout.contactsToolbarLabels w)))
+            padLeft = max 0 ((w - length text) `div` 2)
         setFg 35
-        if w >= length allFour
-            then if btnRow == 0
-                then putStr (padR w (center w allFour))
-                else putStr (replicate w ' ')
-            else if btnRow == 0
-                then putStr (padR w (center w topTwo))
-                else if btnRow == 1
-                then putStr (padR w (center w botTwo))
-                else putStr (replicate w ' ')
+        putStr (padR w (replicate padLeft ' ' ++ text))
         resetSGR
-  where
-    center totalW s =
-        let padLeft = max 0 ((totalW - length s) `div` 2)
-        in replicate padLeft ' ' ++ s
 
+-- | Render the editor toolbar content (without the trailing border character).
+-- 'bodyW' is the available width for toolbar text, excluding the right border.
+-- Rich/Plain toggles are in Prefs; only formatting buttons are shown here, centered.
 renderEditorToolbar :: Int -> Bool -> IO ()
 renderEditorToolbar bodyW _richEnabled = do
     let buttons = ["[ Bold ]", "[ Italic ]", "[ Color ]", "[ Link ]", "[ Emoji ]"]
@@ -1015,19 +976,34 @@ renderUnlocked st = do
     (rawRows, rawCols) <- readIORef (asTermSize st)
     lastToken <- readIORef (asLastRenderToken st)
     dlgNow <- readIORef (asDialogMode st)
+    -- After the locked screen or a full view.  Not while a full view is
+    -- open: 'renderFull' draws only on change, so a clear here left the
+    -- screen blank.
     case lastToken of
-        Just t | any (`isPrefixOf` t) ["lock|", "full|"] -> clearScreen
+        Just t | "lock|" `isPrefixOf` t || ("full|" `isPrefixOf` t && not (isFull dlgNow)) -> clearScreen
         _ -> pure ()
     case dlgNow of
         Just (DlgFull view) -> renderFull st view rawRows rawCols lastToken
         _ | not (sizeValid rawRows rawCols) -> do
             -- Share My Card can still be saved (D22-02).
-            let lns = smallScreenLines rawCols rawRows dlgNow
-                warnToken = "warn|" ++ show (rawRows, rawCols, lns)
+            lns <- smallScreenNow st rawCols rawRows
+            let warnToken = "warn|" ++ show (rawRows, rawCols, lns)
             when (lastToken /= Just warnToken) $ do
                 writeIORef (asLastRenderToken st) (Just warnToken)
                 renderSizeWarning rawRows rawCols lns
           | otherwise -> renderMain st rawRows rawCols lastToken
+
+isFull :: Maybe DialogMode -> Bool
+isFull (Just (DlgFull _)) = True
+isFull _ = False
+
+-- | 'smallScreenLines' for what is open now.
+smallScreenNow :: AppState -> Int -> Int -> IO [String]
+smallScreenNow st cols rows = do
+    menu <- readIORef (asMenuOpen st)
+    buf <- readIORef (asInputBuf st)
+    dlg <- readIORef (asDialogMode st)
+    pure (smallScreenLines cols rows (menu == Just MenuHelp) (not (null buf)) dlg)
 
 isShareScreen :: DialogMode -> Bool
 isShareScreen (DlgModal m) = "share-" `isPrefixOf` mdId m
@@ -1036,11 +1012,12 @@ isShareScreen _ = False
 -- | A full-screen view: the screen is cleared and its lines drawn.
 renderFull :: AppState -> FullView -> Int -> Int -> Maybe String -> IO ()
 renderFull st view rows cols lastToken = do
-    let token = "full|" ++ show (fvId view, rows, cols)
+    let drawn = take rows (fvDraw view rows cols)
+        token = "full|" ++ show (fvId view, rows, cols, quickHash (unlines drawn))
     when (lastToken /= Just token) $ do
         writeIORef (asLastRenderToken st) (Just token)
         clearScreen
-        forM_ (zip [1 ..] (take rows (fvDraw view rows cols))) $ \(r, line) -> goto r 1 >> putStr line
+        forM_ (zip [1 ..] drawn) $ \(r, line) -> goto r 1 >> putStr line
         resetSGR
         hFlush stdout
 
@@ -1071,6 +1048,7 @@ renderMain st rawRows rawCols lastToken = do
         dlg <- readIORef (asDialogMode st)
         dlgBuf <- readIORef (asDialogBuf st)
         mIk <- readIORef (cfgIdentity (asConfig st))
+        ownName <- readIORef (cfgDisplayName (asConfig st))
         regenCb <- readIORef (asRegenCheckbox st)
         inOnNow <- maybe False (const True) <$> readIORef (cfgListenerThread (asConfig st))
         offlineNow <- readIORef (cfgOffline (asConfig st))
@@ -1092,21 +1070,26 @@ renderMain st rawRows rawCols lastToken = do
             cScroll' = clampInt 0 contactMaxOff cScroll
             selectedEntry = if sel' >= 0 && sel' < nSessions then Just (entries !! sel') else Nothing
             selSi = snd <$> selectedEntry
-            identityToken = maybe "nokey" (\ik -> show (ikX25519Public ik)) mIk
+            identityToken = maybe "nokey" (\ik -> show (ikX25519Public ik, ownName)) mIk
         view <- paneNow st lay ((,) <$> (fst <$> selectedEntry) <*> selSi)
         let scroll' = pvScroll view
         when (cScroll' /= cScroll) $
             writeIORef (asContactScroll st) cScroll'
         why <- composerBlock st
         sessionTokens <- mapM sessionRenderToken entries
+        monotonic <- getMonotonicTimeNSec
+        quiet <- map fst <$> filterM (notConfirmed (asConfig st) monotonic) entries
         title <- maybe (pure Nothing) (sessionShownName (asConfig st) . fst) selectedEntry
         let separator = midLabel lay title selSi
+            -- The line above the message box; 'why' alone disables it.
+            notice = why <|> if maybe False ((`elem` quiet) . fst) selectedEntry
+                then Just notConfirmedNotice else Nothing
         let leftToken =
                 show (rows, cols, focus, sel', cScroll', maybe False (const True) mIk, regenCb,
-                      sessionTokens, showIdentity)
+                      sessionTokens, showIdentity, quiet)
             rightToken =
                 show (rows, cols, sel', scroll', inputScroll, inputCursor, focus, richEnabled, buf,
-                      pvGen view, pvTotal view, mSelStart, why)
+                      pvGen view, pvTotal view, mSelStart, why, notice)
             chromeToken =
                 show (rows, cols, mOpen, menuIdx, dlg, dlgBuf, status, dialogToken, dlgScroll,
                       privacyTag stopNow dhtOnNow lanOnNow inOnNow offlineNow, separator)
@@ -1127,23 +1110,23 @@ renderMain st rawRows rawCols lastToken = do
                 goto 1 1
                 renderMenuBar lay mOpen
                 forM_ [0..chatH'-1] $ \row ->
-                    renderPaneRow lay grid entries view sel' richEnabled focus cScroll' row
+                    renderPaneRow lay grid entries quiet view sel' richEnabled focus cScroll' row
                 when (lIdentityH lay > 0) $
                     renderIdentityPanel lay grid st mIk
                 renderMidBorder lay grid separator
-                renderInputRow lay grid focus richEnabled buf inputCursor inputScroll mSelStart why
+                renderInputRow lay grid focus richEnabled buf inputCursor inputScroll mSelStart notice
                 renderBottomBorder lay grid
                 renderStatusBar lay st status richEnabled nSessions
             else do
                 when leftChanged $ do
                     forM_ [0..chatH'-1] $ \row ->
-                        renderPaneRowLeft lay grid entries sel' focus cScroll' row
+                        renderPaneRowLeft lay grid entries quiet sel' focus cScroll' row
                     when (lIdentityH lay > 0) $
                         renderIdentityPanel lay grid st mIk
                 when rightChanged $ do
                     forM_ [0..chatH'-1] $ \row ->
                         renderPaneRowRight lay grid view richEnabled focus row
-                    renderInputRow lay grid focus richEnabled buf inputCursor inputScroll mSelStart why
+                    renderInputRow lay grid focus richEnabled buf inputCursor inputScroll mSelStart notice
             -- Dropdown menu (rendered on top of content)
             renderOpenDropdown st lay mOpen menuIdx
             -- Overlays
@@ -1208,7 +1191,7 @@ renderLockedScreen st = do
             clearScreen
             case dlg of
                 Just (DlgPassphrase title _) ->
-                    let unlockLines = lockedPassphraseLines title (length dlgBuf)
+                    let unlockLines = lockedPromptLines status title (length dlgBuf)
                     in showBareOverlay (lockOverlayBounds lay (length unlockLines)) title unlockLines
                 _ -> pure ()
             when (dlg == Nothing) $

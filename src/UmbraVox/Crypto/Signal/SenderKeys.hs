@@ -22,8 +22,6 @@
 -- 'sksChainKey', 'sksSigningKey', 'skdChainKey', and 'skdSigningKey'
 -- are stored as 'SecureBytes' (pinned, zeroed-on-free).  Functions
 -- that operate on these fields now live in IO.
---
--- See: doc/spec/signal-protocol.md
 module UmbraVox.Crypto.Signal.SenderKeys
     ( SenderKeyState(..)
     , SenderKeyMessage(..)

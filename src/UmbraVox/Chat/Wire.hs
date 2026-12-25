@@ -2,7 +2,6 @@
 -- | Wire format encoding/decoding for chat messages
 --
 -- Handles on-the-wire message framing: header (40 bytes) || ciphertext || tag (16 bytes).
--- See: doc/spec/chat.md
 module UmbraVox.Chat.Wire
   ( encodeWire
   , decodeWire

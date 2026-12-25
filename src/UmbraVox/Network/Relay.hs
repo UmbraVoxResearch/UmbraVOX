@@ -10,8 +10,6 @@
 -- Messages are held for a configurable TTL (default 7 days) and pruned
 -- on poll.  Maximum relay message size defaults to 4096 bytes.
 --
--- See: doc/spec/relay.md (planned)
---
 -- M40.49: this module performs stealth-address point arithmetic with the
 -- pure Haskell Ed25519 reference (variable-time scalarMul).  It is excluded
 -- from the MVP (USABLE-MVP.md: not equivalent to live NAT relay) and has no

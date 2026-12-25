@@ -46,6 +46,7 @@ module UmbraVox.TUI.RuntimeRelay
     , cardParkInputs
     , tuiCallbacks
     , tuiCallbacksSince
+    , relayRefusedStatus
     ) where
 
 import UmbraVox.App.SessionTrust (contactLabelNow)
@@ -57,7 +58,7 @@ import Data.ByteString (ByteString)
 import Data.Char (isSpace)
 import qualified Data.ByteString as BS
 import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
-import Data.List (intercalate)
+import Data.List (intercalate, isInfixOf)
 import Data.Maybe (fromMaybe)
 import qualified Data.Map.Strict as Map
 import Data.Time.Clock.POSIX (getPOSIXTime)
@@ -92,7 +93,7 @@ import UmbraVox.Chat.Session (ChatSession)
 import UmbraVox.App.KnockKeys (contactKnockEntry, knockPolicyFor, knockTargetFor)
 import UmbraVox.Protocol.Handshake
     ( InboundPeer(..), KnockPolicy(..), KnockTarget(..), handshakeInitiatorPinned
-    , handshakeInitiatorTo, handshakeResponderWith )
+    , handshakeInitiatorTo, handshakeResponderWith, untrustedRefusal )
 import UmbraVox.Protocol.Knock (cardKnockEntry)
 import UmbraVox.TUI.Draft (announceSession)
 import UmbraVox.TUI.Actions.Session (addSessionSince, sendRelayNotice)
@@ -519,7 +520,7 @@ acceptContactRelayed st g ik c t = do
   where
     refused why = do
         logEvent (asConfig st) "relay.inbound.refused" [("reason", why)]
-        emitStatus st ("Relayed connection refused: " ++ why)
+        emitStatus st (relayRefusedStatus why)
         void (try (anyClose t) :: IO (Either SomeException ()))
 
 -- | The card's slot (A5, 2026-12-19): the responder handshake under the
@@ -564,8 +565,16 @@ acceptCardRelayed st g ik token t = do
   where
     refused why = do
         logEvent (asConfig st) "relay.inbound.refused" [("reason", why)]
-        emitStatus st ("Relayed connection refused: " ++ why)
+        emitStatus st (relayRefusedStatus why)
         void (try (anyClose t) :: IO (Either SomeException ()))
+
+-- | What the status says of a refused relayed connection; our own
+-- decision is not shown as an error.
+relayRefusedStatus :: String -> String
+relayRefusedStatus why
+    | untrustedRefusal `isInfixOf` why =
+        "Refused a connection: no chat (blocked or not allowed)."
+    | otherwise = "Relayed connection refused: " ++ why
 
 -- | Reach a contact through the relays its presence names: for each relay
 -- the slot's id of the current, next and previous epoch, then the pinned

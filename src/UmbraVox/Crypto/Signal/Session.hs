@@ -4,8 +4,6 @@
 -- Provides persistent session state that wraps a 'RatchetState' together
 -- with peer identity metadata.  Serialization uses the same length-prefixed
 -- binary encoding as 'UmbraVox.Protocol.CBOR'.
---
--- See: doc/spec/signal-protocol.md
 module UmbraVox.Crypto.Signal.Session
   ( SessionState(..)
   , initSession

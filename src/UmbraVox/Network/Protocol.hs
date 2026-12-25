@@ -2,8 +2,6 @@
 -- | P2P wire protocol message types.
 --
 -- Binary format: @[type:1][length:4BE][payload:N]@
---
--- See: doc/spec/network.md
 module UmbraVox.Network.Protocol
   ( P2PMessage(..)
   , HandshakePayload(..)

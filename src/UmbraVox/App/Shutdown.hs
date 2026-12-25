@@ -336,7 +336,8 @@ lockedSince cfg g = do
 -- this number is there already (none is ever replaced), or a lock came since
 -- generation @g@ (an entry that got in after the lock's wipe is taken out and
 -- its keys zeroed).  The flag is read after the insertion, so a lock that
--- comes later finds the entry.
+-- comes later finds the entry.  A session that went in ends what the empty
+-- pane says about chats a lock closed or a contact not reached.
 registerSession :: AppConfig -> Int -> SessionId -> SessionInfo -> IO Bool
 registerSession cfg g sid si = do
     added <- atomicModifyIORef' (cfgSessions cfg) $ \m ->
@@ -345,6 +346,9 @@ registerSession cfg g sid si = do
     when (added && stale) $ do
         ours <- atomicModifyIORef' (cfgSessions cfg) (\m -> (Map.delete sid m, Map.lookup sid m))
         mapM_ wipeSession ours
+    when (added && not stale) $ do
+        writeIORef (cfgLockClosed cfg) False
+        writeIORef (cfgUnreachable cfg) Nothing
     pure (added && not stale)
 
 -- | Shown (and thrown) when a connection that began before the lock would

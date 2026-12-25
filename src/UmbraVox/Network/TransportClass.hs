@@ -2,10 +2,8 @@
 {-# LANGUAGE ExistentialQuantification #-}
 -- | Abstract transport interface
 --
--- Any communication channel (TCP, UDP, blockchain, Signal server,
+-- Any communication channel (TCP, UDP, Signal server,
 -- XMPP, Discord, etc.) implements 'TransportHandle'.
---
--- See: doc/spec/network.md
 module UmbraVox.Network.TransportClass
     ( TransportHandle(..)
     , AnyTransport(..)

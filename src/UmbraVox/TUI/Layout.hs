@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 module UmbraVox.TUI.Layout
     ( clampSize, sizeValid, calcLayout, dropdownCol, inputAreaRows
-    , chatPaneBounds, contactsPaneBounds, actionsPaneBounds, inputToolbarBounds, inputEntryBounds
+    , chatPaneBounds, contactsPaneBounds, contactsToolbarLabels, actionsPaneBounds, inputToolbarBounds, inputEntryBounds
     ) where
 
 import UmbraVox.TUI.Constants
@@ -22,26 +22,18 @@ sizeValid :: Int -> Int -> Bool
 sizeValid rows cols = rows >= minTermRows && rows <= maxTermRows
                    && cols >= minTermCols && cols <= maxTermCols
 
--- | Height of the identity panel (including the leading separator row).
--- Buttons removed (now in F5 Identity menu); panel shows QR, safety number,
--- and fingerprints only.  Fixed at exact content height to waste no rows.
--- Content: 14 QR + 1 safety label + safetyRows + 1 fp header + 2 fp rows
--- plus 1 separator = total identityPanelH.
+-- | Height of the identity panel (including the leading separator row): the
+-- name, the full fingerprint in groups of four as the width allows and the
+-- ephemeral warning.
 identityPanelH :: Int -> Int -> Int
 identityPanelH chatH leftW = max 0 (min maxAllowed exactRows)
   where
-    qrRows = 14
-    headerRows = 1       -- "Standard: X3DH safety number"
-    fpHeaderRows = 1     -- "X25519:          Ed25519:"
-    fpDataRows = 2       -- two rows of hex fingerprints
     innerW = max 1 (leftW - 2)
-    groupsPerRow = max 1 (min 5 ((innerW + 1) `div` 6))
-    safetyRows = (12 + groupsPerRow - 1) `div` groupsPerRow
-    -- 1 separator + exact content rows — zero padding
-    exactRows = 1 + qrRows + headerRows + safetyRows + fpHeaderRows + fpDataRows
-    -- Contacts get at least 7 visible rows (+ 2-3 toolbar rows = 10 total).
-    -- Identity gets the rest (up to exactRows).
-    -- On tall terminals everything fits; on short ones QR truncates from bottom.
+    perRow = max 1 (min 4 ((innerW + 1) `div` 5))
+    fpRows = (16 + perRow - 1) `div` perRow
+    -- separator, name, heading, fingerprint, warning
+    exactRows = 1 + 1 + 1 + fpRows + 1
+    -- Contacts get at least 7 visible rows, toolbar included.
     minContacts = 7
     maxAllowed = max 0 (chatH - minContacts)
 
@@ -69,7 +61,7 @@ calcLayout rows cols = Layout
     chatH = case resolveTrackSizes rows rowTracks of
         (_ : _ : h : _) -> h
         _ -> 0
-    -- Left pane: just wide enough for QR (~27 chars) and fingerprints (~40 chars).
+    -- Left pane: just wide enough for the fingerprints (~40 chars).
     -- Formula: max 20 (min 42 (cols/4)) — compact but usable.
     minRightW = 48
     leftW = max minLeftPaneW (min 42 (min (cols `div` 4) (cols - minRightW)))
@@ -140,3 +132,15 @@ inputToolbarBounds lay =
         c0 = lLeftW lay + 1
         w = max 1 (lRightW lay - 1)
     in (inputTop, c0, w, 1)
+
+-- | The button rows under the contact list, @width@ columns wide: one row,
+-- else two; the second loses its inner spaces where it would be cut (80x24).
+contactsToolbarLabels :: Int -> [[String]]
+contactsToolbarLabels width
+    | fits (top ++ bottom) = [top ++ bottom]
+    | fits bottom = [top, bottom]
+    | otherwise = [top, ["[Browse]", "[Verify]"]]
+  where
+    top = ["[ New ]", "[ Rename ]"]
+    bottom = ["[ Browse ]", "[ Verify ]"]
+    fits labels = length (unwords labels) <= width

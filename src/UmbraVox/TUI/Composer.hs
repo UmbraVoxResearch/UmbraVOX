@@ -5,6 +5,7 @@
 module UmbraVox.TUI.Composer
     ( waitingForApp, waitingFor, waitingForWhom, unconfirmedContacts, rowWaits
     , composerBlock, rowBlock, whenComposer
+    , notConfirmed, notConfirmedNotice
     ) where
 
 import Control.Applicative ((<|>))
@@ -12,7 +13,10 @@ import qualified Data.ByteString as BS
 import Data.IORef (readIORef, writeIORef)
 import Data.List (stripPrefix)
 import qualified Data.Map.Strict as Map
+import Data.Maybe (isNothing)
+import Data.Word (Word64)
 
+import UmbraVox.App.Delivery (unheard)
 import UmbraVox.Identity.Pin (Fingerprint(..))
 import UmbraVox.Identity.Store
     ( ContactState(..), StoredContact(..), identityStoreContacts, lookupContact )
@@ -50,6 +54,19 @@ sessionBlock cfg sid si = do
     waiting <- rowWaits cfg (sid, si)
     let waits = if waiting then Just waitingForApp else Nothing
     pure (statusBlock status offline pending <|> waits)
+
+-- | Whether the row's chat has a text without a confirmation for 30 seconds
+-- at @now@ (L22-23): only a live chat that takes text, so never before
+-- acceptance.  It is shown, and blocks nothing.
+notConfirmed :: AppConfig -> Word64 -> (SessionId, SessionInfo) -> IO Bool
+notConfirmed cfg now (sid, si) = do
+    status <- readIORef (siStatus si)
+    blocked <- sessionBlock cfg sid si
+    late <- unheard (siDelivery si) now
+    pure (status == Online && isNothing blocked && late)
+
+notConfirmedNotice :: String
+notConfirmedNotice = "Not confirmed yet by their app. They may be offline."
 
 -- | Whether the row's chat waits for their app to confirm.
 rowWaits :: AppConfig -> (SessionId, SessionInfo) -> IO Bool

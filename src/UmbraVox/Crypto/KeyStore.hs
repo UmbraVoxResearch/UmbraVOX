@@ -1,8 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- | Identity key persistence for the MVP.
 --
--- See: doc/spec/crypto.md
---
 -- Finding:     M10.1.2 — Identity keys were written as raw bytes to disk;
 --              the `_passphrase` parameter of `openKeyStore` was silently
 --              ignored, leaving all key material unprotected at rest.

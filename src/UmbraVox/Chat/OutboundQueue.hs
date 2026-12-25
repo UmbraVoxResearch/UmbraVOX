@@ -6,8 +6,6 @@
 -- configurable maximum depth (default 100) and maximum message age
 -- (default 86400 seconds / 24 hours).  When the queue is full the oldest
 -- entry is dropped to make room.
---
--- See: doc/spec/chat.md
 module UmbraVox.Chat.OutboundQueue
     ( OutboundQueue
     , QueueEntry(..)

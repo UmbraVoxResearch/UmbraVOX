@@ -71,15 +71,19 @@ chunks _ [] = []
 chunks n xs = take n xs : chunks n (drop n xs)
 
 linkView :: AppState -> Shared -> Int -> IO ()
-linkView st shared@(Shared store uri addresses expires days) page = do
+linkView st shared page = linkViewSaying st shared page ["This is your own contact card."]
+
+-- | 'linkView' with @heading@ as its first rows.
+linkViewSaying :: AppState -> Shared -> Int -> [String] -> IO ()
+linkViewSaying st shared@(Shared store uri addresses expires days) page heading = do
     fingerprint <- identityStoreFingerprint store
     policy <- readIORef (cfgRequestPolicy (asConfig st))
     name <- readIORef (cfgDisplayName (asConfig st))
     let pages = chunks pageRows (chunks rowChars uri)
         page' = max 0 (min page (length pages - 1))
         body =
-            [ "This is your own contact card."
-            , "Public: your keys, " ++ (if null name then "no name" else "your name") ++ ", "
+            heading ++
+            [ "Public: your keys, " ++ (if null name then "no name" else "your name") ++ ", "
                 ++ show addresses ++ " address(es)."
             , "No private key. Whoever gets it can send"
             , "you a request. Valid until " ++ expires ++ "."
@@ -95,10 +99,16 @@ linkView st shared@(Shared store uri addresses expires days) page = do
         actions = pageButtons 1 page' (length pages) (linkView st shared)
             ++ [ (takes, toggleRequestPolicy st >> linkView st shared page')
                , ("Show QR", openQrView st card False), ("Text", openTextView st card)
-               , ("Save", saveCard st card False), ("Copy Link", copyLink st card)
+               , ("Save", saveCard st card False)
+               , ("Copy Link", copyLink st card >> linkViewSaying st shared page' copyRows)
                , ("About it", aboutView st shared), ("Lifetime", lifetimeView st shared)
                , ("New card", confirmRenew st store days (linkView st shared 0)) ]
     showModal st (plainModal ("share-" ++ show page') "Share My Card" body actions)
+
+-- | What the dialog says after Copy Link: the status line is cut at 80
+-- columns.
+copyRows :: [String]
+copyRows = [ "Copy requested (your terminal may ignore it).", "Other programs may read it." ]
 
 aboutView :: AppState -> Shared -> IO ()
 aboutView st shared = showModal st (plainModal "share-about" "About Your Card"

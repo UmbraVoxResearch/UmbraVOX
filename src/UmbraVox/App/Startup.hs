@@ -259,6 +259,8 @@ newDefaultAppConfig = do
         <*> newIORef 0                   -- cfgLockGeneration: no lock yet
         <*> newIORef emptyLookupCache    -- cfgLookupCache: nothing looked up
         <*> newIORef Nothing  -- cfgNameNotice
+        <*> newIORef False               -- cfgLockClosed
+        <*> newIORef Nothing             -- cfgUnreachable
 
 initializeLocalIdentity :: AppConfig -> IO IdentityKey
 initializeLocalIdentity cfg = do

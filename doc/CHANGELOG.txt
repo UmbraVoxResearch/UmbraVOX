@@ -1,3 +1,18 @@
+Findings of the first usability session (2026-12-25; UNRELEASED)
+- When a message is not confirmed for 30 seconds, a notice says that the other
+  person may be offline, and the list shows a half dot. You can keep writing.
+- With no chat open, the app says what to do next: after a lock, at the start,
+  or when a contact could not be reached.
+- The panel on the left shows your own name and full fingerprint. The "safety
+  number" and QR code that stood there are gone: they were made of your own keys
+  only and could be taken for a contact's safety number.
+- Fixed: Show QR and the text view went blank after a moment.
+- A window that is too small offers a short help and says that your draft is
+  kept.
+- Help explains identity changes, what a relay sees, and what Unblock does.
+- Clearer texts: a refused connection, a declined request, a wrong passphrase
+  on the lock screen, Copy Link, and Reset Identity, which has one name now.
+
 A contact request shows a name (2026-12-25; UNRELEASED)
 - A request made with a contact card now carries the sender's display name. It is
   shown in quotes as a claim that nobody checked, with a warning when another

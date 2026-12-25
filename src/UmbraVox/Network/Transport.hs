@@ -1,7 +1,5 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- | TCP connection management
---
--- See: doc/spec/network.md
 module UmbraVox.Network.Transport
   ( TCPTransport(..)
   , TCPListener

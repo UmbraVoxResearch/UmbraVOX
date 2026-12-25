@@ -66,7 +66,7 @@ func TestUATTextsMatchSource(t *testing.T) {
 		"src/UmbraVox/TUI/Render.hs":                   {"unlock with the passphrase"},
 		"src/UmbraVox/TUI/Input.hs":                    {"Unlock: enter the passphrase"},
 		"src/UmbraVox/TUI/Dialog.hs":                   {`panelSetting 2 "Relay-only:" "ON"`},
-		"src/UmbraVox/TUI/Requests.hs":                 {"Ignored; the request is closed"},
+		"src/UmbraVox/TUI/Requests.hs":                 {"Declined; the request is closed"},
 		"src/UmbraVox/TUI/Contacts/AddContact.hs":      {`("Save only", save)`},
 		"src/UmbraVox/TUI/Contacts/Requests.hs":        {`("Send again", resend)`, "Outgoing, not accepted yet: "},
 		"src/UmbraVox/TUI/Contacts/Manage.hs":          {`("Block now", block st fp)`, "No contacts yet.", "Accepted contact."},

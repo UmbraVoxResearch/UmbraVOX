@@ -5,7 +5,7 @@ module UmbraVox.Protocol.Handshake
     , handshakeProbe
     , handshakeResponderWith, handshakeResponderOpen
     , KnockPolicy(..), openKnockPolicy, KnockTarget(..), KnockKind(..), InboundPeer(..)
-    , knockRefused, noReplyWithoutKnock
+    , knockRefused, noReplyWithoutKnock, untrustedRefusal
     , NearbyGate(..), handshakeInitiatorNearby
     , genIdentity, genSignedPreKey, genPQPreKey
     , serializeBundle, deserializeBundle
@@ -469,6 +469,10 @@ noReplyWithoutKnock =
 knockRefused :: String
 knockRefused = "handshake: no knock of a contact (closed without a reply)"
 
+-- | The responder's refusal of an identity its own policy does not take.
+untrustedRefusal :: String
+untrustedRefusal = "Connection rejected: peer not trusted"
+
 -- | Responder.  Without a matching knock under a policy that requires one,
 -- it fails before sending anything (the caller closes the connection) and
 -- before any expensive step.
@@ -518,7 +522,7 @@ handshakeResponderWith t bobIK policy trustCheck = do
             fail "handshake: the identity differs from the contact that knocked"
         _ -> pure ()
     trusted <- trustCheck (InboundPeer xI edI (if nearby then KnockedNearby else knockKindOf matched))
-    unless trusted $ fail "Connection rejected: peer not trusted"
+    unless trusted $ fail untrustedRefusal
     spkSecretBS <- toByteString (kpSecret spk)
     shared <- orFail "PQXDH: DH returned all-zero (low-order point rejected)"
         =<< pqxdhRespond bobIK spkSecretBS Nothing pqDK xI ekI pqCt

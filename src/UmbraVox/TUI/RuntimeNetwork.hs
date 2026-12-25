@@ -1370,6 +1370,7 @@ redialContact st fp = contactConnect st Nothing fp
 contactConnect :: AppState -> Maybe Int -> Fingerprint -> IO ()
 contactConnect st asked fp = do
     let cfg = asConfig st
+    writeIORef (cfgUnreachable cfg) Nothing
     mStore <- readIORef (cfgIdentityStore cfg)
     offline <- readIORef (cfgOffline cfg)
     locked <- readIORef (cfgLocked cfg)
@@ -1456,8 +1457,8 @@ connectToContactPrivate st asked fp c = do
             else do
                 emitStatus st ("Connecting to " ++ shortFingerprint fp ++ " through a relay...")
                 void $ forkIO (contactDialThread st
-                    (newMismatchLog >>= \mismatches -> joinContactRelays st asked g fp known
-                        ("Relays of " ++ shortFingerprint fp ++ " did not connect") mismatches))
+                    (newMismatchLog >>= \mismatches -> void (joinContactRelays st asked g fp known
+                        ("Relays of " ++ shortFingerprint fp ++ " did not connect") mismatches)))
 
 -- | Fast, route order D22-37: the known addresses (cached, then stored), a
 -- lookup only when none of them connected, then the relays.
@@ -1517,18 +1518,36 @@ contactRoutes st asked fp c g mismatches cachedDirect known = do
             if not (null relays)
                 then do
                     emitStatusIfCurrent st g ("Connecting to " ++ shortFingerprint fp ++ " through a relay...")
-                    joinContactRelays st asked g fp relays
+                    failed <- joinContactRelays st asked g fp relays
                         ("Endpoints and relays of " ++ shortFingerprint fp ++ " did not connect") mismatches
+                    when failed (notReached st g fp mismatches)
                 else if not (null known && null new)
-                    then dialFailed st g fp mismatches
-                        ("Endpoints of " ++ shortFingerprint fp ++ " did not connect" ++ notLooked mHints)
-                    else emitStatusIfCurrent st g $ case mHints of
+                    then do
+                        notReached st g fp mismatches
+                        dialFailed st g fp mismatches
+                            ("Endpoints of " ++ shortFingerprint fp ++ " did not connect" ++ notLooked mHints)
+                    else do
+                      case mHints of
+                        Nothing -> pure ()
+                        Just (NotLooked _) -> pure ()
+                        Just _ -> notReached st g fp mismatches
+                      emitStatusIfCurrent st g $ case mHints of
                         Nothing -> "No presence transport enabled and no stored address for "
                             ++ shortFingerprint fp
                         Just (NotLooked why) -> "No stored address for " ++ shortFingerprint fp
                             ++ ", and it was " ++ notAskedText why
                         Just _ -> "No presence record and no stored address for "
                             ++ shortFingerprint fp ++ " (peer offline?)"
+
+-- | The empty pane says that @fp@ could not be reached (L22-24), unless
+-- another identity answered (its warning comes first) or the dial is from
+-- before a lock.  It shows only while no chat is open.
+notReached :: AppState -> Int -> Fingerprint -> MismatchLog -> IO ()
+notReached st g fp mismatches = do
+    let cfg = asConfig st
+    current <- epochCurrent cfg g
+    clean <- (== "") <$> mismatchNotice mismatches
+    when (current && clean) $ writeIORef (cfgUnreachable cfg) (Just fp)
 
 -- | Dial a contact's addresses in turn, each pinned to its identity;
 -- 'Nothing' when the dial is over (a session, or a lock), else the addresses
@@ -1580,7 +1599,8 @@ dialContactAt st asked mismatches g fp deadline e rest = do
 -- under lock generation @g@ (WF-09): after a lock the thread says nothing,
 -- and 'joinViaRelays' throwing 'StaleWork' past a lock ends it silently.
 -- @failed@ is the status when no relay connected.
-joinContactRelays :: AppState -> Maybe Int -> Int -> Fingerprint -> [RelayEntry] -> String -> MismatchLog -> IO ()
+joinContactRelays :: AppState -> Maybe Int -> Int -> Fingerprint -> [RelayEntry] -> String -> MismatchLog
+                  -> IO Bool  -- ^ no relay reached the contact
 joinContactRelays st asked g fp relays failed mismatches = do
     let cfg = asConfig st
     r <- try $ do
@@ -1596,14 +1616,18 @@ joinContactRelays st asked g fp relays failed mismatches = do
             when current (announceSession st asked sid)
             notice <- mismatchNotice mismatches
             emitStatusIfCurrent st g (notice ++ "Connected to " ++ shortFingerprint fp ++ " via " ++ lbl)
+            pure False
         Right (Left reason) -> do
             logEvent cfg "transport.contact.relay.failed" [("reason", reason)]
             let Fingerprint fpb = fp
             dropLookup cfg (ContactLookup fpb)
             dialFailed st g fp mismatches failed
-        Left (ex :: SomeException)
-            | isStaleWork ex -> logEvent cfg "connect.contact.ignored" [("reason", "lock")]
-            | otherwise -> emitStatusIfCurrent st g ("Failed: " ++ renderRuntimeError ex)
+            pure True
+        Left (ex :: SomeException) -> do
+            if isStaleWork ex
+                then logEvent cfg "connect.contact.ignored" [("reason", "lock")]
+                else emitStatusIfCurrent st g ("Failed: " ++ renderRuntimeError ex)
+            pure False
 
 -- | A contact's dial thread: what it reports goes through the generation
 -- it started under, so nothing of a pre-lock dial is shown after a lock
