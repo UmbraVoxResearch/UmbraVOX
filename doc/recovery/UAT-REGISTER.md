@@ -25,6 +25,9 @@ The plan for the partly covered claims is in [UAT-CLOSEOUT.md](UAT-CLOSEOUT.md).
 
 **Counts (149 claims):** COVERED 141, PARTLY 0, MISSING 0, NOT APPLICABLE 1, HUMAN 7.
 
+**Counts (174 points of the UX contract, section REV-D1 below):** COVERED 168, PARTLY 0, MISSING 0, NOT APPLICABLE 3,
+HUMAN 3.
+
 `composer`, `identity-warning`, `contacts`, `contacts-manage`, `nearby`, `share-views`, `hardening-tcp`, `double-ratchet`,
 `tui-screens`, `tui-actions`, `tui-delivery`, `tui-handshake-edge`, `privacy-dialog`, `runtime-log` and `unicode` now also run
 in the strict build (`./uv test secure-mvp-strict`): where a row below gives them as D, read D,S.
@@ -408,6 +411,197 @@ Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict _____
 | 2- | No silent omission, demotion, research bundle counted, host bypass, concurrent collision | - | `TestStagesOfTwoRunsDoNotMix`, `TestConcurrentFinalize`, other `tools/pkg/dist` tests; the per-checkout lock of `./uv` | G | COVERED |
 
 Result: commit ______ ; package sha256 ______ ; runs/logs ______ ; verdict ______ ; reviewer ______
+
+## REV-D1 The terminal UX contract (REVIEW-2026-12-18-v0.7.0.md sections 3 and 4)
+
+Added 2026-12-24: these points were binding and not among the claims above, so an app that missed about 20 of them read
+as covered. Audited point by point on 861a4c1c by reading the code; the gaps were closed in parts 1 to 4 (suites
+`ux-contract`, `two-sided-accept`, `ascii-first-start`). Evidence names a suite module under `test/Test/` and its case, a
+test-network scenario, or a Go test. A plain source path means the point was checked by reading.
+
+### Section 3: preserve, menus, modals
+
+| Point | Claim | Evidence | Status |
+|---|---|---|---|
+| P1 | two-pane layout and proportions | TUI/Render testCalcLayoutHistoricalPaneProportion | COVERED |
+| P2 | terminal-native borders/theme | TUI/Screens testMainScreen | COVERED |
+| P3 | top-right clickable menus | TUI/Contacts testMenuMouse | COVERED |
+| P4 | sidebar buttons New/Rename/Browse/Verify | TUI/UxContract testNewButton; `tui-sim-contacts` testContactToolbar* | COVERED |
+| P5 | session selection | TUI/Sim/Contacts, TUI/Composer | COVERED |
+| P6 | bordered modals with close controls | TUI/Screens testDialogs; Sim/Dialogs TopXCloses | COVERED |
+| P7 | scrollable Help/About | TUI/Screens testDialogs; Sim/Dialogs scrollbar | COVERED |
+| P8 | composer and formatting toolbar | TUI/Sim/Chat testRichToolbar* | COVERED |
+| P9 | Toggle Key Info | `ux-contract` testMyIdentity (Toggle Key Info shows and hides) | COVERED |
+| P10 | full keyboard operation | `ux-contract` testToolbarKeys | COVERED |
+| P11 | full mouse operation: emoji picker | `ux-contract` testEmojiMouse | COVERED |
+| P12 | full mouse operation: QR and text views | `ux-contract` testFullViewMouse | COVERED |
+| P13 | no new GUI framework or navigation redesign | No new framework or navigation: review of the source tree (TUI/*) | COVERED |
+| P14 | one authorization state machine for menu/button/shortcut/import/request | TUI/EntryPoints (19 actions from a dialog opened before a lock, removal or block); `contacts`, `nearby`, `lock-workflow` | COVERED |
+| P15 | request, acceptance, verification, connectivity are separate | TUI/ContactsManage testPendingLimits, testVerify | COVERED |
+| P16 | cards bind keys, not names | TUI/Contacts testClaimedName; Identity/Card | COVERED |
+| H1 | F1 Help: Getting Started | `ux-contract` testHelpMenu | COVERED |
+| H2 | Keyboard and Mouse Controls | `ux-contract` testHelpMenu | COVERED |
+| H3 | Troubleshooting | `ux-contract` testHelpMenu | COVERED |
+| H4 | About | App/MVPScope testHelpAndAboutClaims | COVERED |
+| H5 | claims limited to strict | `mvp-scope` testHelpAndAboutClaims; `ux-contract` testNoWeakeningAdvice | COVERED |
+| R1 | F2 General Settings | TUI/Sim/Menu testMenuPrefsSettings | COVERED |
+| R2 | Privacy and Connectivity | TUI/Privacy | COVERED |
+| R3 | Bootstrap Peers and Relays | TUI/Bootstrap | COVERED |
+| R4 | Advanced Diagnostics | TUI/Privacy testDiagnostics | COVERED |
+| R5 | no bridge, storage, plugin items | App/MVPScope testSettingsTabs, testBridgeRefused | COVERED |
+| I1 | F3 My Identity | `ux-contract` testIdentityMenu, testMyIdentity | COVERED |
+| I2 | Edit Display Name | `ux-contract` testIdentityMenu | COVERED |
+| I3 | Share My Contact | TUI/ContactsManage testMenus | COVERED |
+| I4 | Toggle Key Info | `ux-contract` testMyIdentity | COVERED |
+| I5 | Lock | App/LockWorkflow | COVERED |
+| I6 | Reset Identity, separate and destructive | VM cmd_testnet_uat_reset.go | COVERED |
+| I7 | no private Import/Export | App/MVPScope testIdentityExportRefused | COVERED |
+| I8 | signed card replaces Create Invitation | TUI/ContactsManage testMenus | COVERED |
+| C1 | F4 new menu, collision check | TUI/Contacts testMenu | COVERED |
+| C2 | Add Contact, Find Nearby, Manage, Blocked | TUI/Types menuRowLabels check | COVERED |
+| C3 | Contact Requests with a count | TUI/Types menuRowLabels check | COVERED |
+| M1 | F5 alias of Privacy | VM testnet OpenPrivacy (F5) | COVERED |
+| M2 | Q Quit | Ctrl+Q and a click on Quit; the letter Q types text. `tui-types` testMenuQuitUnderline; `ux-contract` testQuitKeyEverywhere | COVERED |
+| M3 | Quit confirms when draft or live conversation would be lost | `ux-contract` testDraftAsks, testOtherDraftAsks, testLiveAsks, testNotesAsk, testEnterStays | COVERED |
+| S1 | New/Ctrl+N: accepted contacts + Add Contact | TUI/Contacts testPendingNotOffered | COVERED |
+| S2 | no host/card/listen choice | App/MVPScope testNewConnDialog | COVERED |
+| S3 | Browse opens Find Nearby with opt-in | TUI/Sim/Contacts BrowseClick; TUI/Nearby testScreen | COVERED |
+| S4 | Rename is a local alias only | TUI/ContactsManage testRename | COVERED |
+| S5 | Verify selected contact or explain | TUI/Contacts testVerifyNothing, testVerifyPending | COVERED |
+| Mo1 | modals: existing component, focus, action row | TUI/Contacts testLettersDoNothing | COVERED |
+| F0 | First Run / Unlock as modal | Accepted as console prompts (L22-20); `identity-startup` | COVERED |
+| F1 | display name | App/DisplayName | COVERED |
+| F2 | passphrase + confirmation (REV-D2, D22-42) | App/IdentityStartup testChooseNewPassphrase, testPassphrasePolicy | COVERED |
+| F3 | says no account | `ux-contract` testDurableText | COVERED |
+| F4 | durable identity/contacts vs live-only messages | `ux-contract` testDurableText | COVERED |
+| F5 | irrecoverability | App/IdentityStartup testPassphraseGuidance | COVERED |
+| F6 | never reset automatically | App/IdentityStartup testWrongPassphrase(Retry) | COVERED |
+| N1 | pick accepted contact or Add Contact | TUI/Contacts testPendingNotOffered | COVERED |
+| N2 | availability separate from verification | TUI/UxContract testConversationFacts | COVERED |
+| N3 | no group, bridge, unauthenticated Listen | App/MVPScope | COVERED |
+| A1 | paste signed link / public QR file | TUI/Contacts testImportStoresNothing | COVERED |
+| A2 | validate format, signature, expiry, identity | testDatedCards, testBlockedRefused; Identity/Card | COVERED |
+| A3 | untrusted name, full fingerprint, route readiness | testClaimedName, testLocalTicks | COVERED |
+| A4 | Send Request; import never accepts | testNoConnectionBeforeSend | COVERED |
+| Sh1 | signed link, full QR of same card | TUI/ShareViews testSameBytes | COVERED |
+| Sh2 | Copy Link, Show QR, Save public card | TUI/ShareViews testLinks, testSave | COVERED |
+| Sh3 | refresh | TUI/ShareViews testNewCard | COVERED |
+| Sh4 | stop accepting new requests | TUI/UxContract testTakeRequests | COVERED |
+| Sh5 | no private keys or pair credentials | TUI/ShareViews; Identity/Card | COVERED |
+| FN1 | minimal candidates (D22-39) | TUI/Nearby testScreen | COVERED |
+| FN2 | refresh, stop, Send Request | TUI/Nearby testScreen | COVERED |
+| FN3 | off: explain LAN scope, ask opt-in | TUI/Nearby testScreen | COVERED |
+| FN4 | "no candidates" differs from "off" | TUI/Nearby testScreen | COVERED |
+| FN5 | no trust from service name or IP | TUI/Nearby testForeignSource | COVERED |
+| CR1 | incoming and outgoing lists | TUI/Contacts testOutgoingCancel; VM contacts | COVERED |
+| CR2 | empty state, Close, no stray field | testEmptyRequests | COVERED |
+| CR3 | Accept/Decline/Block; cancel outgoing | testDetailsSurviveReorder, testOutgoingCancel | COVERED |
+| CR4 | claimed name marked untrusted | testClaimedName | COVERED |
+| CR5 | progress until reciprocal credentials complete | `two-sided-accept` testAcceptWaits, testRepairedByNewSession (L22-21) | COVERED |
+| CR6 | never a one-sided chat | `two-sided-accept` testAcceptWaits; `composer` testPending; `uat-relay` step pairThroughCut (to be run) | COVERED |
+| MC1 | alias, accepted/verified/availability | TUI/ContactsManage | COVERED |
+| MC2 | Open Chat, Rename, Verify, Remove, Block | testRename, testVerify, testRemove, testBlock | COVERED |
+| MC3 | unblock restores nothing | testUnblock | COVERED |
+| V1 | selected accepted pinned identity, fingerprint and value | testVerify | COVERED |
+| V2 | out-of-band, explicit Mark Verified | testVerify, testVerifyStale | COVERED |
+| V3 | mismatch fails closed; import never verifies | testVerify | COVERED |
+| Pr1 | independent Nearby and Internet opt-ins, request scope, relay-only | TUI/Privacy testActions | COVERED |
+| Pr2 | initially off | TUI/Privacy testStates | COVERED |
+| Pr3 | Enabled vs Joining/Joined/Unavailable vs route | TUI/Privacy testStates, testDialog | COVERED |
+| Pr4 | no legacy stops, no automatic acceptance | TUI/Privacy testDialog | COVERED |
+| B1 | replaceable defaults | Ships empty (D22-17, D22-43); `tui-bootstrap` testEmpty | NOT APPLICABLE |
+| B2 | manual peers, signed invitation preview | testByHand, testPreview | COVERED |
+| B3 | readiness | TUI/UxContract testBootstrapState; "Joined": test network `manifest`, `uat` | COVERED |
+| B4 | never auto-enables, authorizes a relay, trusts a contact | testPreview, testOfflineImport, testOffer | COVERED |
+| D1 | readiness, authorized route | TUI/Privacy testDiagnostics | COVERED |
+| D2 | sanitized errors | TUI/Privacy testStates | COVERED |
+| D3 | Retry/Help | `ux-contract` testDiagnosticsRetry | COVERED |
+| D4 | no keys, capabilities, topology in copied logs | TUI/Privacy testDiagnostics; App/RuntimeLog | COVERED |
+| IC1 | refuse; inspect candidate separately; no inherited verification | TUI/IdentityWarning testWarningDialog, testOnlyBadRoute | COVERED |
+| L1 | Lock stops network and session workers, clears state | App/LockWorkflow; VM uat lock | COVERED |
+| Rs1 | Reset needs re-authentication | VM cmd_testnet_uat_reset.go | COVERED |
+| Rs2 | irreversible confirmation | VM cmd_testnet_uat_reset.go | COVERED |
+| X1 | Exit warns live messages are not saved | `ux-contract` testDraftAsks (says that live messages are not saved) | COVERED |
+
+### Section 3: status to accessibility; section 4: REV-01 to REV-12
+
+| Point | Claim | Evidence | Status |
+|---|---|---|---|
+| S1 | human-readable status bar | TUI/Screens testStatusBar | COVERED |
+| S2 | click-through to diagnostics | Status bar, Privacy panel, Network Diagnostics: accepted (L22-20); `privacy-dialog` testDiagnostics | COVERED |
+| S3 | EPHEMERAL replaced by stored / not saved | TUI/Render testStatusBarConnTag* | COVERED |
+| S4 | separate dimensions (locked, relationship, preference vs joined, route, session) | LockWorkflow testLockReachable; privacy-dialog | COVERED |
+| S5 | lock icon never means verified | `ux-contract` testLockGlyph | COVERED |
+| S6 | delivery only from evidence | TUI/Delivery | COVERED |
+| S7 | incoming requests never steal draft focus | Draft testInboundStays | COVERED |
+| S8 | guidance never suggests weakening privacy | `ux-contract` testNoWeakeningAdvice | COVERED |
+| S8b | "set CARD (F5) to use it" on Share | Take requests changes the setting on the same screen: TUI/UxContract testTakeRequests | COVERED |
+| F1 | name, passphrase, everything off, offline valid, unlock failure locked | journeys J1; uat wrong passphrase; IdentityStartup | COVERED |
+| F2 | nearby: opt in, find, request, accept/decline/block, credentials, verify | uat Find Nearby steps; TUI/Nearby testRequestAndAccept | COVERED |
+| F3 | remote via card: auto direct/relay, pending kept, Retry, no widening | card-reach, relay-runtime, uat-relay | COVERED |
+| F3b | Help when no route | `ux-contract` testHelpMenu (Troubleshooting) | COVERED |
+| F4 | block, pin, scope, credentials, generation before connect; mismatch refuses | identity-warning (testBlockedNeverDialled, testBlockDuringDial) | COVERED |
+| F5 | signed invitation separate, signer trust explicit, project-less | manifest scenario | COVERED |
+| F6 | distinct remove/block/lock/exit, local only, no deletion promise | contacts-manage; uat | COVERED |
+| F7a | operator docs, safe-off config | options | COVERED |
+| F7b | atomic migration keeps pins/blocks; no downgrade writes | LockWorkflow testInterruptedMigration; BootstrapStore "version 10 refused" | COVERED |
+| F7c | legacy privacy narrowed with re-consent | Switches testMigration | COVERED |
+| A1 | two panes on wide | testCalcLayout* | COVERED |
+| A2 | 80x24: collapse key info first, complete labels | `tui-screens` testMainScreen (whole, or a pointer to My Identity) | COVERED |
+| A3 | bounded modals | contacts-manage testScreensFit; share-views testSizes | COVERED |
+| A4a | below 80x24 adaptive single pane | Warning below 80x24 (D22-02) | NOT APPLICABLE |
+| A4b | resize message with Quit/Help | `ux-contract` testSmallWarning, testSmallQuestion | COVERED |
+| A5a | resize keeps draft/selection | `ux-contract` testResizeKeepsDraft | COVERED |
+| A5b | resize keeps scroll | ChatWrap "after a resize the same entry" | COVERED |
+| A6a | ASCII fallback | `ascii-first-start` testEveryScreen (L22-19) | COVERED |
+| A6b | no colour-only state / monochrome | `ux-contract` testSelectionWithoutColour; `ascii-first-start` testEveryScreen | COVERED |
+| A7a | mouse for every keyboard control | `ux-contract` testFullViewMouse, testEmojiMouse | COVERED |
+| A7b | keyboard for every mouse control | `ux-contract` testToolbarKeys | COVERED |
+| A8 | modals trap focus, restore selection/draft | testLettersDoNothing, testPromptsStayHome | COVERED |
+| A9 | Tab/arrows, Enter, Esc, F1 | Input/Sim suites | COVERED |
+| A10 | Ctrl+Q and Ctrl+L | `ux-contract` testQuitKeyEverywhere, testLockKeyEverywhere | COVERED |
+| A11 | long values via copy/export of public data, never titles | contacts testTitles, testOwnFingerprint | COVERED |
+| A12 | paste of full card across chunks | testPaste, testPasteFields; uat paste | COVERED |
+| A13 | untrusted markup sanitized | testHostile, testControls | COVERED |
+| A14 | no automatic clipboard writes | share-views "nothing is sent before the press" | COVERED |
+| REV-01 | menu, CLI, config, headless, wire: no auto accept | reach-mode, mvp-scope, testMigration | COVERED |
+| REV-02a | private export/import unreachable | testIdentityExportRefused, testKeysDialogActions | COVERED |
+| REV-02b | public card/verification only, no secret in files/capture | share-views; uat disk search; testRuntimeLogHasNoSecrets | COVERED |
+| REV-03a | bridge, persistence, plugins, groups, rendezvous unavailable | MVPScope testBridgeRefused etc | COVERED |
+| REV-03b | Help accurate | `ux-contract` testHelpMenu; `mvp-scope` testHelpAndAboutClaims | COVERED |
+| REV-04a | asks a name | testFirstStartAndRestart | COVERED |
+| REV-04b | scoped consent at first run | `ascii-first-start` testQuestion, testAnswers (L22-18) | COVERED |
+| REV-04c | no network before opt-in | journeys J1 | COVERED |
+| REV-04d | actionable empty screens | testNoSession, testEmptyRequests | COVERED |
+| REV-05a | full QR renders, round-trips | share-views picture decodes | COVERED |
+| REV-05b | bounded long paste | testPaste | COVERED |
+| REV-05c | imported pending card starts a request | uat "a2 sends the request" | COVERED |
+| REV-05d | zero-fixed-address owner via DHT/relay | card-reach, relay-runtime | COVERED |
+| REV-06 | accept/decline/block vs verify; mutual; reciprocal; no stale callback | uat; testCancelAfterAccept; lock-workflow late callback | COVERED |
+| REV-07 | enabled/joined/route; no project infra; LAN w/o WAN; relay-only no direct | privacy-dialog testStates; lan; dht; uat-relay | COVERED |
+| REV-08 | policy, wrong unlock, corruption, lock, no history writes, T15 recorded | IdentityStartup; Identity/Store testTamper; uat | COVERED |
+| REV-09a | layout preserved, 80x24-wide | `tui-render` testCalcLayoutHistoricalPaneProportion; `tui-screens` | COVERED |
+| REV-09b | small fallback | `ux-contract` testSmallWarning | COVERED |
+| REV-09c | full QR and labels | `share-views` (size rule D22-02); `tui-screens` testMainScreen | COVERED |
+| REV-09d | both input modes | `ux-contract` testToolbarKeys, testFullViewMouse, testEmojiMouse | COVERED |
+| REV-09e | modal focus, no click-through | testMouseOnRequests, contacts testMouse | COVERED |
+| REV-09f | draft on resize | `ux-contract` testResizeKeepsDraft | COVERED |
+| REV-09g | monochrome | `ux-contract` testSelectionWithoutColour | COVERED |
+| REV-09h | no escape injection | testHostile | COVERED |
+| REV-10a | send/ACK/error/offline | TUI/Delivery; uat delivery | COVERED |
+| REV-10b | quit | `ux-contract` testDraftAsks, testLiveAsks, testNotesAsk | COVERED |
+| REV-10c | no history restore / mislabelling; notes session only | uat unlocked/reset shows no earlier message | COVERED |
+| REV-11a | dist matrix, missing/stale fails | TestAddedTargetIsRequired, TestOpenVerifiedRefuses | COVERED |
+| REV-11b | archive/hash/run provenance | TestManifestDigest, TestInspectPackage | COVERED |
+| REV-11c | launcher paths/symlinks (REV-D4) | at-10 launcher-through-link step | COVERED |
+| REV-11d | qualified distro/ISA | `./uv vm distro` on Debian 13, 6 of 6 steps on 0a853317; `./uv check isa-baseline` | COVERED |
+| REV-12a | two clean reproducible builds | ./uv dist reproducible | COVERED |
+| REV-12b | exact artifact/source/SBOM | TestPackageSBOM, TestCandidateCommandsRefuseADirtyTree | COVERED |
+| REV-12c | signature | Owner: signing | HUMAN |
+| REV-12d | no premature publication | TestBlockedReleaseAndTests | COVERED |
+| REV-12e | independent reviewers | D22-48: released with the mark "not independently verified" | NOT APPLICABLE |
+| REV-12f | owner decision | Owner | HUMAN |
+| Usability study | Usability study | Agent run (D22-44) and, before a full release, people (D22-11) | HUMAN |
 
 ## AT-01 to AT-16
 

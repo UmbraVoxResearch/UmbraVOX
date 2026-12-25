@@ -207,6 +207,8 @@ import qualified Test.TUI.Paths as TUIPaths
 import qualified Test.TUI.Render as TUIRender
 import qualified Test.TUI.Composer as TUIComposer
 import qualified Test.TUI.UxContract as TUIUxContract
+import qualified Test.TUI.Confirm as TUIConfirm
+import qualified Test.TUI.Ascii as TUIAscii
 import qualified Test.TUI.Screens as TUIScreens
 import qualified Test.TUI.ChatWrap as TUIChatWrap
 import qualified Test.TUI.Delivery as TUIDelivery
@@ -655,6 +657,8 @@ coreSuites =
     , Suite "contacts" TUIContacts.runTests
     , Suite "contacts-manage" TUIContactsManage.runTests
     , Suite "ux-contract" TUIUxContract.runTests
+    , Suite "two-sided-accept" TUIConfirm.runTests
+    , Suite "ascii-first-start" TUIAscii.runTests
     , Suite "nearby" TUINearby.runTests
     , Suite "privacy-dialog" TUIPrivacy.runTests
     , Suite "share-views" TUIShareViews.runTests
@@ -846,6 +850,8 @@ secureMVPSuites =
     , Suite "contacts" TUIContacts.runTests
     , Suite "contacts-manage" TUIContactsManage.runTests
     , Suite "ux-contract" TUIUxContract.runTests
+    , Suite "two-sided-accept" TUIConfirm.runTests
+    , Suite "ascii-first-start" TUIAscii.runTests
     , Suite "nearby" TUINearby.runTests
     , Suite "share-views" TUIShareViews.runTests
     , Suite "hardening-tcp" HardeningTCP.runTests
@@ -906,6 +912,8 @@ coreTUISuites =
     , Suite "contacts" TUIContacts.runTests
     , Suite "contacts-manage" TUIContactsManage.runTests
     , Suite "ux-contract" TUIUxContract.runTests
+    , Suite "two-sided-accept" TUIConfirm.runTests
+    , Suite "ascii-first-start" TUIAscii.runTests
     , Suite "nearby" TUINearby.runTests
     , Suite "privacy-dialog" TUIPrivacy.runTests
     , Suite "share-views" TUIShareViews.runTests

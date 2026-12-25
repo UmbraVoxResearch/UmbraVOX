@@ -8,6 +8,7 @@ module UmbraVox.App.DisplayName
     ( NamePrompt
     , checkDisplayName
     , chooseDisplayName
+    , displayNameIntro
     , askDisplayName
     , loadDisplayName
     , keepDisplayName

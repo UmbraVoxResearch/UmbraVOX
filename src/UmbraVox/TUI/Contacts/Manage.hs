@@ -13,6 +13,7 @@ import Control.Monad (forM_, unless, void)
 import Data.IORef (readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
 
+import UmbraVox.TUI.Composer (unconfirmedContacts, waitingForApp)
 import UmbraVox.Network.LookupCache (forgetOwner)
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.App.Startup
@@ -41,18 +42,20 @@ openManageContacts st = listView st 0
 listView :: AppState -> Int -> IO ()
 listView st page = do
     contacts <- contactListToList <$> readIORef (cfgContacts (asConfig st))
+    waiting <- unconfirmedContacts (asConfig st)
     let (page', shown) = paged pageSize page contacts
         body
             | null contacts = [ "No contacts yet.", "", "Add one with Add Contact (F4)." ]
-            | otherwise = "Your contacts:" : "" : map contactLine shown
+            | otherwise = "Your contacts:" : "" : map (contactLine waiting) shown
         actions =
             [ ("View " ++ show n, detailView st (contactFingerprint c)) | (n, c) <- shown ]
             ++ pageButtons pageSize page' (length contacts) (listView st)
     showModal st (plainModal ("manage-" ++ show page') "Manage Contacts" body actions)
 
-contactLine :: (Int, Contact) -> String
-contactLine (n, c) = show n ++ ". " ++ claimedName 14 (contactDisplayName c) ++ " "
-    ++ shortFingerprint (contactFingerprint c) ++ " " ++ stateWord c
+contactLine :: [Fingerprint] -> (Int, Contact) -> String
+contactLine waiting (n, c) = show n ++ ". " ++ claimedName 14 (contactDisplayName c) ++ " "
+    ++ shortFingerprint (contactFingerprint c) ++ " "
+    ++ (if contactFingerprint c `elem` waiting then waitingForApp else stateWord c)
 
 stateWord :: Contact -> String
 stateWord c
@@ -81,6 +84,7 @@ withAccepted st fp act = withContact st fp $ \c ->
 detailView :: AppState -> Fingerprint -> IO ()
 detailView st fp = withContact st fp $ \c -> do
     live <- liveSession st fp
+    waiting <- unconfirmedContacts (asConfig st)
     let accepted = contactState c == ContactAccepted
         body =
             [ "Name (yours, or claimed by them; no proof):"
@@ -89,6 +93,8 @@ detailView st fp = withContact st fp $ \c -> do
             [ if accepted then "Accepted contact." else "Pending: they have not accepted you yet."
             , if contactVerified c then "Verified." else "Not verified."
             , if maybe False (const True) live then "Connected now." else "Not connected." ]
+            ++ concat [ [ waitingForApp, "If this stays, ask them to choose Send again", "while you are online." ]
+                      | fp `elem` waiting ]
         actions =
             [ ("Open Chat", openChat st fp) | accepted ]
             ++ [ ("Rename", askName st fp) ]

@@ -1394,6 +1394,10 @@ contactConnect st asked fp = do
 -- looks the owner's published address up first.
 requestPendingContact :: AppState -> Maybe Int -> StoredContact -> IO ()
 requestPendingContact st asked c
+    -- A nearby or typed address request has no card: dial the address
+    -- again, where their accepted contact row answers with its notice.
+    | BS.null (scCardToken c), not (null (scEndpoints c)) =
+        connectToContactFast st asked (scFingerprint c) c
     | BS.null (scCardToken c) = emitStatus st (shortFingerprint (scFingerprint c)
         ++ " has not accepted you yet and there is no card to send a request with; import its contact card")
     | otherwise = void . forkIO $ dialCard st asked ContactCard

@@ -86,12 +86,13 @@ data Options = Options
       --   clients' records without being announced (L22-03; off by default).
     , optRelayDHTPort       :: Maybe Int
       -- ^ @relay_dht_port@: the announcing node's DHT listen port.
+    , optAscii              :: Maybe Bool  -- ^ @ascii@: draw with ASCII only
     } deriving stock (Eq, Show)
 
 noOptions :: Options
 noOptions = Options Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing
     Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing
-    Nothing Nothing Nothing
+    Nothing Nothing Nothing Nothing
 
 {-# NOINLINE optionsRef #-}
 optionsRef :: IORef Options
@@ -120,7 +121,9 @@ data OptionKey = OptionKey
 
 optionKeys :: [OptionKey]
 optionKeys =
-    [ intKey "port" "listening port" (\v o -> o { optPort = v }) 1 65535
+    [ flagKey "ascii" "draw with ASCII only and no colour, other characters as ? (off by default)"
+        (\v o -> o { optAscii = v })
+    , intKey "port" "listening port" (\v o -> o { optPort = v }) 1 65535
     , flagKey "debug_log" "write the runtime log to DATA/umbravox.log (off by default; event names, no content)"
         (\v o -> o { optDebugLog = v })
     , strKey "peers" "host:port,... to connect to at start" (\v o -> o { optPeers = v })

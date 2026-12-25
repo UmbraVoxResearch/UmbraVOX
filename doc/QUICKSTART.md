@@ -271,7 +271,7 @@ only with an inbound path, DHT and LAN only if their switches are on;
 nothing that was off is turned on). A client that was offline before the
 lock is still offline after the unlock (Go online with Privacy panel o).
 
-**Reset** (F3 > Regenerate Key) asks for the passphrase first
+**Reset** (F3 > Reset Identity) asks for the passphrase first
 (review R06), then confirms irreversibly: a new identity replaces the old
 one in the store (your contacts stay), every session ends, the listener
 and the relays move to the new identity.
@@ -296,3 +296,13 @@ it before you lock, and prefer Quit over Lock when you leave the machine.
 ## Release posture
 
 Linux x86-64 is the approved first target. The extraction chains of owner decision D06-C (own code for AES-256-GCM and SHA-256; portable mlkem-native for ML-KEM-768; portable HACL* for the rest; each third-party one with independent oracles) are required before first production release; all twelve become our own afterwards. Additional platform lanes and remaining full-charter goals continue afterward under recovery/POST-MVP.md. Do not publish sensitive-use binaries until all selected gates pass, exact artifacts are independently reviewed and owner authorizes release. Historical research materials remain under doc/ and attic/.
+
+## Good to know
+
+- No account or registration is needed.
+- A new store asks once whether holders of your card may ask to be your contact
+  (default: no).
+- After accepting a request, wait for **Waiting for their app to confirm** to go
+  before you write.
+- Quitting asks first if something would be lost.
+- `--ascii` draws with ASCII only and no colour.

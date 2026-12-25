@@ -59,6 +59,7 @@ import UmbraVox.TUI.Requests (acceptRequest, blockRequest, closeAllRequests, ign
 import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..))
 import UmbraVox.App.SessionTrust (markUnverified)
 import UmbraVox.Chat.Contacts (lookupContact)
+import UmbraVox.TUI.Composer (waitingForApp)
 import qualified UmbraVox.Network.Transport as TCP
 import UmbraVox.TUI.Handshake (genIdentity)
 import UmbraVox.TUI.Input (handleDialog, handleNewConnDlg)
@@ -189,6 +190,9 @@ testTUIBidirectionalRuntime = do
         okConnectedAlice <- assertEq "tui runtime alice connected" True connectedAlice
         okConnectedBob <- assertEq "tui runtime bob connected" True connectedBob
 
+        -- Connected first: a made-up capability would not knock.
+        confirmPair alice bobIk
+        confirmPair bob aliceIk
         writeIORef (asInputBuf bob) "from-bob"
         sendCurrentMessage bob
         bobLoggedSend <- waitForHistoryLine bob "You: from-bob" 5000
@@ -234,6 +238,9 @@ testTUIUtf8Runtime = do
         feedPrompt bob "127.0.0.1:19416"
         connectedAlice <- waitForSessionCount alice 1 5000
         connectedBob <- waitForSessionCount bob 1 5000
+        -- Connected first: a made-up capability would not knock.
+        confirmPair alice bobIk
+        confirmPair bob aliceIk
         writeIORef (asInputBuf bob) msg
         sendCurrentMessage bob
         bobLoggedSend <- waitForHistoryLine bob ("You: " ++ msg) 5000
@@ -848,9 +855,12 @@ testCardRequestAccepted = do
             (length held, any ("held-1" `isInfixOf`) held)
         inMemory <- maybe (pure False)
             (\x -> isJust . lookupContact (scFingerprint x) <$> readIORef (cfgContacts (asConfig bob))) bobContact
+        -- The UNVERIFIED warning is in the confirmation note (L22-21), which
+        -- comes with the other side's notice; Accept itself says to wait.
+        warned <- waitForHistoryLine alice "UNVERIFIED until you compare fingerprints" 5000
         d <- assertEq "accepting: a session in the list, an UNVERIFIED contact (stored and in memory), nothing pending"
-            (True, 1, 0, Just False, True)
-            ("UNVERIFIED" `isInfixOf` answer, afterSessions, pending, scVerified <$> bobContact, inMemory)
+            (True, True, 1, 0, Just False, True)
+            (waitingForApp `isInfixOf` answer, warned, afterSessions, pending, scVerified <$> bobContact, inMemory)
         -- MVP-S04/S05 (UAT-05, UAT-08): Bob's acceptance notice makes Alice's
         -- pending row accepted, and the two sides exchange the capabilities
         -- each issues the other.
@@ -1783,6 +1793,17 @@ requireContact :: AppState -> IdentityKey -> IO ()
 requireContact listener peer = do
     ok <- addTestContact listener peer
     if ok then pure () else ioError (userError "requireContact: contact not added")
+
+-- | Their acceptance notice has arrived (L22-21): the contact holds the
+-- capability they issued, so the composer sends.
+confirmPair :: AppState -> IdentityKey -> IO ()
+confirmPair st peer = do
+    mStore <- readIORef (cfgIdentityStore (asConfig st))
+    mContact <- storedContactFor st peer
+    saved <- case (mStore, mContact) of
+        (Just store, Just c) -> identityStoreSetContactCapability store (scFingerprint c) (BS.replicate 32 4)
+        _ -> ioError (userError "confirmPair: no stored contact")
+    either (ioError . userError . ("confirmPair: " ++) . show) pure saved
 
 addVerified :: AppState -> IdentityKey -> Fingerprint -> InvEndpoint -> IO Bool
 addVerified st ik fp endpoint = do

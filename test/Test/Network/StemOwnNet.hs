@@ -8,6 +8,7 @@ import Control.Monad (forM)
 import qualified Data.ByteString as BS
 import Data.List (nub)
 import Data.Maybe (isJust)
+import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word8, Word64)
 
 import Test.Util (assertEq)
@@ -151,7 +152,10 @@ testUnansweredSeeds = do
             let st = dsvState s
                 count = networkCount (dhStem st) =<< dialableNodes (dhRoutingTable st)
             a <- assertEq "three seeds that never answered count for nothing" 0 =<< count
-            let node = DHTNode (dhSelfId (dsvState o)) (niPublic (dsvIdentity o)) "127.0.24.1:19232" 0 Nothing
+            -- Seen now: the first maintenance round, under way beside this,
+            -- drops a node not seen for long.
+            now <- floor <$> getPOSIXTime
+            let node = DHTNode (dhSelfId (dsvState o)) (niPublic (dsvIdentity o)) "127.0.24.1:19232" now Nothing
             _ <- insertNode (dhRoutingTable st) node
             answer <- dhtSendRPC (dsvTransport s) node (Ping (dhSelfId st))
             d <- assertEq "the node answers" True (isJust answer)

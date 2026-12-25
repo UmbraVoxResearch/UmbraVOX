@@ -22,6 +22,7 @@ import System.IO (hFlush, stdout)
 import UmbraVox.App.SharedFile (SaveResult(..), saveShared)
 import UmbraVox.Protocol.QR.Encode (Level(..), Matrix, encodeQR)
 import UmbraVox.Protocol.QR.Image (pngImage, terminalLines, terminalSize)
+import UmbraVox.App.Options (Options(..), currentOptions)
 import UmbraVox.TUI.Contacts.View (leaveModal)
 import UmbraVox.TUI.Layout (sizeValid)
 import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
@@ -58,9 +59,16 @@ tooSmall rows cols = concatMap (wrapped cols)
     , "S save QR, Esc close" ]
 
 openQrView :: AppState -> CardText -> Bool -> IO ()
-openQrView st card invert =
-    showFull st (if invert then "qr-inverted" else "qr") (qrLines invert (encodeQR LevelL (C8.pack (ctLink card))))
+openQrView st card invert = do
+    ascii <- (== Just True) . optAscii <$> currentOptions
+    if ascii then showFull st "qr" noBlocks [ ('s', saveCard st card False), ('t', openTextView st card) ] else
+      showFull st (if invert then "qr-inverted" else "qr") (qrLines invert (encodeQR LevelL (C8.pack (ctLink card))))
         [ ('i', openQrView st card (not invert)), ('s', saveCard st card False), ('t', openTextView st card) ]
+
+noBlocks :: Int -> Int -> [String]
+noBlocks _ cols = concatMap (wrapped cols)
+    [ "A QR code needs block characters, which ascii mode does not draw."
+    , "", "T text  S save  Esc close" ]
 
 qrLines :: Bool -> Maybe Matrix -> Int -> Int -> [String]
 qrLines invert code rows cols

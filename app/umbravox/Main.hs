@@ -1,18 +1,20 @@
 {-# LANGUAGE CPP #-}
 module Main (main) where
 
-import Control.Exception (SomeException, finally, try)
+import Control.Exception (IOException, SomeException, finally, try)
 import Control.Monad (void, when)
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.List (intercalate, isPrefixOf)
 import qualified Data.ByteString.Char8 as C8
+import UmbraVox.TUI.Ascii (asciiEncoding)
+import UmbraVox.TUI.FirstStart (firstStartQuestion)
 import UmbraVox.App.Capabilities (Capability(..), capabilityAllowed)
 import UmbraVox.App.DisplayName (askDisplayName, keepDisplayName)
 import UmbraVox.App.Cli (UiFlags(..), parseUiArgs, uiUsage, versionLine)
 import UmbraVox.App.Defaults (defaultDHTPort)
 import System.Environment (getArgs)
 import System.Exit (ExitCode(..), exitWith)
-import System.IO (hSetBuffering, hSetEncoding, hFlush, hSetEcho, hPutStr, hPutStrLn, stdout, stdin, stderr, utf8, BufferMode(..))
+import System.IO (hIsTerminalDevice, hSetBuffering, hSetEncoding, hFlush, hSetEcho, hPutStr, hPutStrLn, stdout, stdin, stderr, utf8, BufferMode(..))
 import System.Posix.Signals (installHandler, Handler(Catch))
 import Foreign.C.Types (CInt(..))
 import UmbraVox.App.RuntimeLog (logEvent, runtimeLoggingEnabled)
@@ -279,8 +281,9 @@ promptPassphrase newStore = do
         else "  Identity store passphrase (no echo): "
     hFlush stdout
     _ <- try (hSetEcho stdin False) :: IO (Either SomeException ())
-    result <- try getLine :: IO (Either SomeException String)
-    _ <- try (hSetEcho stdin True) :: IO (Either SomeException ())
+    -- Ctrl+C is not caught: the echo is restored and the start ends.
+    result <- (try getLine :: IO (Either IOException String))
+        `finally` (try (hSetEcho stdin True) :: IO (Either SomeException ()))
     putStrLn ""
     case result of
         Right "" -> pure (Just GeneratePassphrase)
@@ -293,13 +296,20 @@ promptName :: IO (Maybe String)
 promptName = do
     putStr "  Display name (leave empty for a random one): "
     hFlush stdout
-    either (const Nothing) Just <$> (try getLine :: IO (Either SomeException String))
+    readAnswer
+
+-- | One line from the terminal; 'Nothing' at its end.  Ctrl+C is not
+-- caught.
+readAnswer :: IO (Maybe String)
+readAnswer = either (const Nothing) Just <$> (try getLine :: IO (Either IOException String))
 
 runUi :: UiFlags -> IO ()
 runUi flags = do
     -- Ensure stdout handles UTF-8 for Unicode box-drawing characters
     hSetEncoding stdin utf8
-    hSetEncoding stdout utf8
+    ascii <- (== Just True) . optAscii <$> currentOptions
+    hSetEncoding stdout (if ascii then asciiEncoding else utf8)
+    when ascii (hSetEncoding stderr asciiEncoding)
     hSetBuffering stdout (BlockBuffering (Just 8192))
     -- Shared core init (config + identity) via headless runtime.
     -- Layer 1+2: defaults → config file (skipped when --no-config).
@@ -361,6 +371,11 @@ runUi flags = do
             Just n -> do
                 putStrLn ("  Privacy: " ++ n)
                 writeIORef (asStatusMsg st) n
+    -- A new store at a terminal is asked once, before anything starts.
+    isNew <- readIORef newStore
+    terminal <- hIsTerminalDevice stdin
+    when (isNew && terminal) $
+        firstStartQuestion (hFlush stdout >> readAnswer) putStrLn st
     activeListenPort <- readIORef (cfgListenPort cfg)
     putStrLn ""
     -- A listener only with an inbound path, never with relay-only on

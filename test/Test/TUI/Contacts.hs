@@ -543,7 +543,7 @@ testPendingNotOffered = do
     me <- mkPeer "offered"
     ok <- mkIdentity
     waiting <- mkIdentity
-    addContactRow me (row ok (Just "Ann") ContactAccepted)
+    addContactRow me (row ok (Just "Ann") ContactAccepted) { scCapability = BS.replicate 32 4 }
     addContactRow me (row waiting (Just "Pete") ContactPending)
     runRuntimeCommand (pSt me) CmdOpenNewConversation
     t <- titleOf (pSt me)

@@ -109,25 +109,75 @@ func (r *tnRun) acceptRequest(x, y string, fps map[string]string) bool {
 	if !r.step(y+" accepts "+x+"'s request", tt.Press("Contact Request", "Accept")) {
 		return false
 	}
-	if !r.step(y+" reports "+x+" accepted", tt.WaitText("UNVERIFIED: ", 30*time.Second)) {
+	if !r.step(y+" reports waiting for "+x+"'s app", tt.WaitText(tnWaiting, 30*time.Second)) {
 		return false
 	}
-	r.check(y+"'s acceptance message says UNVERIFIED and to compare the fingerprint, in full",
-		acceptWarning(tt.Screen.Text()))
 	return r.step(x+" is told its request was accepted",
-		tf.WaitText("Your request was accepted: you are now contacts", 90*time.Second))
+		tf.WaitText("Your request was accepted: you are now contacts", 90*time.Second)) &&
+		r.step(y+" is told that "+x+"'s app confirmed: UNVERIFIED, compare the fingerprints",
+			tt.WaitFor("the confirmation note, in full", 90*time.Second, confirmedNote))
 }
 
-// acceptWarning checks that the status after Accept says the contact is
-// unverified and how to verify it, whatever the order of the two.
-func acceptWarning(screen string) error {
-	status := testnet.LastLines(screen, 3)
-	for _, want := range []string{"UNVERIFIED", "compare fingerprint"} {
-		if !strings.Contains(status, want) {
-			return fmt.Errorf("%q is cut from the status: %q", want, strings.TrimSpace(status))
+const tnWaiting = "Waiting for their app to confirm"
+
+// confirmedNote: the note of the accepting side is on screen in full, over
+// however many lines of the chat it wraps.
+func confirmedNote(screen string) bool {
+	const note = "[Confirmed by their app: you are now contacts (UNVERIFIED until you compare fingerprints)]"
+	var chat strings.Builder
+	for _, line := range strings.Split(screen, "\n") {
+		if cols := strings.Split(line, "\u2502"); len(cols) > 2 {
+			chat.WriteString(strings.Join(strings.Fields(cols[2]), ""))
 		}
 	}
-	return nil
+	return strings.Contains(chat.String(), strings.ReplaceAll(note, " ", ""))
+}
+
+// pairThroughCut pairs x (asks) and y (accepts) with the link cut right
+// after the request arrived, so the acceptance notice is lost (L22-21): y
+// shows that it waits and cannot send; after both restarted and x chose
+// Send again, both can write.
+func (r *tnRun) pairThroughCut(x, y string, fps map[string]string) bool {
+	card, ok := r.shareCard(y)
+	return ok && r.sendRequest(x, y, card, fps) && r.acceptIntoCut(x, y) &&
+		r.repairBySendAgain(x, y, fps) && r.verifyBoth(x, y, fps)
+}
+
+func (r *tnRun) acceptIntoCut(x, y string) bool {
+	tt := r.terms[y]
+	return r.uatCutLink(x, y) &&
+		r.step(y+" opens Contact Requests", tt.ContactsMenu("Contact Requests")) &&
+		r.step(y+" views the request", tt.Press("Contact Requests", "View 1")) &&
+		r.step(y+" accepts "+x+"'s request", tt.Press("Contact Request", "Accept")) &&
+		r.step(y+" reports waiting for "+x+"'s app", tt.WaitText(tnWaiting, 30*time.Second)) &&
+		r.step(y+" types and presses Enter: nothing is taken or sent", tnHeld(tt, "too early"))
+}
+
+// tnHeld types text and Enter into a message box that is held: the reason
+// stays on its frame and the text is nowhere on the screen.
+func tnHeld(t *testnet.Term, text string) error {
+	if err := focusComposer(t); err != nil {
+		return err
+	}
+	if err := t.Send(text + "\r"); err != nil {
+		return err
+	}
+	t.Settle(2*time.Second, 20*time.Second)
+	screen := t.Screen.Text()
+	if !strings.Contains(screen, "\u2500 "+tnWaiting) {
+		return fmt.Errorf("the message box does not say %q", tnWaiting)
+	}
+	return tnExpectLacks(screen, text)
+}
+
+func (r *tnRun) repairBySendAgain(x, y string, fps map[string]string) bool {
+	tf, tt := r.terms[x], r.terms[y]
+	return r.restartApp(x, "") && r.restartApp(y, "") && r.uatUncutLink() &&
+		r.step(x+" chooses Send again", sendAgain(tf)) &&
+		r.step(x+" is told its request was accepted",
+			tf.WaitText("Your request was accepted: you are now contacts", 4*time.Minute)) &&
+		r.step(y+" opens its chat with "+x, openChat(tt, fps[x])) &&
+		r.exchange("after the repair: ", "cut ", y, x, tf)
 }
 
 // verifyBoth: both open Verify for the other; the shown fingerprints are

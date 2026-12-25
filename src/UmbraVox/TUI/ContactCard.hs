@@ -17,6 +17,7 @@ module UmbraVox.TUI.ContactCard
 
 import Control.Monad (when)
 import qualified Data.ByteString as BS
+import Data.Maybe (isJust)
 import Data.IORef (readIORef)
 import Data.Time.Clock.POSIX (posixSecondsToUTCTime)
 import Data.Time.Format (defaultTimeLocale, formatTime)
@@ -122,15 +123,24 @@ cardStoredContact card fp = StoredContact
 -- contact sends the request with the card's knock.
 addContactFromCard :: AppState -> [InvEndpoint] -> String -> IO ()
 addContactFromCard st ticked raw = do
-    mCard <- parseContactCardURI raw
-    mfp <- maybe (pure Nothing) cardFingerprint mCard
-    case (mCard, mfp) of
-        (Just card, Just fp) -> cardDateRefusal card >>= maybe (do
-            r <- addPendingContact (asConfig st) (cardStoredContact (usableCard ticked card) fp)
-            status st $ either (\e -> "Add contact failed: " ++ show e)
-                (const ("Contact added from a card (pending until accepted): " ++ shortFingerprint fp
-                        ++ "; connect to it to send your request")) r) (status st)
-        _ -> status st "Not a valid contact card (umbravox://card#...)"
+    -- Without an open store the row would only be in memory, also after a
+    -- lock from a preview made before it.
+    locked <- readIORef (cfgLocked (asConfig st))
+    stored <- isJust <$> readIORef (cfgIdentityStore (asConfig st))
+    if locked then status st lockedRefused
+    else if not stored then status st "No identity store is open: nothing was saved"
+    else addCard
+  where
+    addCard = do
+        mCard <- parseContactCardURI raw
+        mfp <- maybe (pure Nothing) cardFingerprint mCard
+        case (mCard, mfp) of
+            (Just card, Just fp) -> cardDateRefusal card >>= maybe (do
+                r <- addPendingContact (asConfig st) (cardStoredContact (usableCard ticked card) fp)
+                status st $ either (\e -> "Add contact failed: " ++ show e)
+                    (const ("Contact added from a card (pending until accepted): " ++ shortFingerprint fp
+                            ++ "; connect to it to send your request")) r) (status st)
+            _ -> status st "Not a valid contact card (umbravox://card#...)"
 
 -- | Take the addresses of a card for the stored contact with the same keys
 -- (the user pressed "Update addresses"): only the addresses change, a local

@@ -82,7 +82,14 @@ You have two choices.
 After three refused or unmatched entries, the start stops and nothing is
 created.
 
-### 3.3 Later starts
+### 3.3 Who may ask you
+
+A new store asks once whether people who have your contact card may ask to be
+your contact. Only `y` or `yes` turns it on; you can change it later (F5). In
+**Share My Card**, **Take requests** and **Stop requests** change the same
+setting.
+
+### 3.4 Later starts
 
 You are asked for the passphrase once ("Identity store passphrase (no
 echo):"). You get three tries; an empty entry counts as one. A wrong passphrase changes nothing. Never delete the
@@ -112,15 +119,29 @@ Keys on the main screen:
 | Enter | In the list: go to the message box. In the box: send. |
 | Ctrl+N | New Conversation. |
 | Ctrl+L | Lock. |
-| Ctrl+Q or Ctrl+D | Quit at once. |
+| Ctrl+Q or Ctrl+D | Quit. It asks first if something would be lost. |
+| Ctrl+B, Ctrl+T, Ctrl+U, Ctrl+K | Bold, italic, underline, link. |
+| Ctrl+R, Ctrl+E, Ctrl+X | Colour, emoji, clear the message box. |
 
-Careful: in the identity panel, Enter opens **Regenerate Key** (replace your
-identity). It asks for your passphrase first.
+In the identity panel, Enter opens **My Identity** (your name and full
+fingerprint). Where the panel is too small for the whole fingerprint it says so
+instead of cutting it.
+
+**F1** Help holds Getting Started, Keyboard and Mouse Controls, Troubleshooting
+and About. **F3** holds My Identity, Edit Display Name, Share My Card, Toggle
+Key Info, Lock and Reset Identity.
 
 In a menu, use the arrows and Enter, or the mouse. In a dialog, use Tab or the
 arrows to select a button and Enter to press it. Letters do nothing there.
 Esc or `[X]` closes it. Privacy and Connectivity is different: there, the
 letter or number in `[ ]` acts.
+
+### 4.1 ASCII drawing
+
+`ascii = on` in the configuration file, or `--ascii`, draws with ASCII only and
+without colour. Other characters, also in names and messages, show as `?`;
+what is stored and sent does not change. A QR code cannot be drawn in this
+mode: use the text view or Save.
 
 ## 5. Connecting: how you reach each other
 
@@ -307,6 +328,11 @@ at most 16 at once; their messages are held unseen (at most 8). Choose
 
 Nothing is ever accepted for you.
 
+After you accept, the contact shows **Waiting for their app to confirm** until
+their app has answered. Nothing is sent before that and your draft is kept. If
+this stays, ask them to choose **Send again** (F4, Contact Requests) while you
+are online.
+
 ## 7. Verify a contact
 
 **Unverified** means: the app knows *which key* you are talking to, but you
@@ -342,7 +368,8 @@ above the message box.
   (their app has not answered), **delivered** (their app added it to the
   conversation; not that it was read), **not sent**, or **delivery unknown**
   (the connection ended first). Nothing is sent again by itself.
-- Quitting with unconfirmed messages asks first. Locking never asks.
+- Quitting asks first if there is unsent text, a connected chat, unconfirmed
+  messages or written Private Notes. Locking never asks.
 - Text you typed and did not send is kept per conversation until you lock or
   quit.
 - A paste into the message box goes in whole or not at all (at most 4096
@@ -389,7 +416,10 @@ reads it again.
   are lost.
 - **Offline** (F5, **o**): stops the network only. Your identity stays
   unlocked.
-- **Quit** (Ctrl+Q, or click **Quit**): ends the program.
+- **Quit** (Ctrl+Q or Ctrl+D, or click **Quit**): ends the program. If it asks,
+  choose **Quit anyway** or **Close**; Enter alone does not quit. Below 80x24
+  press Q to quit or Esc to stay. Ctrl+Q, Ctrl+D and Ctrl+L work in every
+  dialog.
 
 Lock cannot promise that no copy of a secret is left in memory, swap or your
 terminal's scrollback. When you leave the computer, quit, and clear the
@@ -412,7 +442,7 @@ saved identity, you get a notice instead.
 
 ### Reset your identity
 
-**Regenerate Key** (F3) makes a new identity in place of your old one. It asks
+**Reset Identity** (F3) makes a new identity in place of your old one. It asks
 for your passphrase first, then for a tick that you understand it cannot be
 undone.
 

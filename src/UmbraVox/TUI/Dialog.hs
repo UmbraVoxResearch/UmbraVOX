@@ -1597,7 +1597,7 @@ renderDropdown lay tab selIdx waiting = do
             setFg 35; bold; putStr "\x2551"; resetSGR
             if i == selIdx then do
                 csi "7m"  -- inverse video
-                putStr (padR (boxW - 2) (" " ++ label))
+                putStr (padR (boxW - 2) ("> " ++ label))
                 resetSGR
             else
                 putStr (padR (boxW - 2) (" " ++ label))

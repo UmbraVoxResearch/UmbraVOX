@@ -482,7 +482,7 @@ func tnUATRelay(r *tnRun) {
 		return
 	}
 	fps, ok := r.fingerprints("a1", "a2")
-	if !ok || !r.pairUp("a1", "a2", fps) || !r.uatNamesKnown(fps) {
+	if !ok || !r.pairThroughCut("a1", "a2", fps) || !r.uatNamesKnown(fps) {
 		return
 	}
 	_ = r.uatDirect(fps) && r.uatRelayOnly(fps)

@@ -550,25 +550,39 @@ receiveAcceptNotice cfg sid histRef payload = do
                         [("session_id", show sid), ("saved", either show (const "yes") r)]
                     case r of
                         Right () -> do
-                            keepCapability cfg store sid (Fingerprint fpb) cap
+                            _ <- confirmContact cfg store sid histRef (Fingerprint fpb) cap
                             addHistory histRef
                                 [ noteEntry "  [Your request was accepted: you are now contacts \
                                            \(UNVERIFIED until you compare fingerprints)]" ]
                             sendAcceptNotice cfg sid
                             sendRelayNotice cfg sid
-                        Left _ -> pure ()
-                Just c | scCapability c /= cap -> keepCapability cfg store sid (Fingerprint fpb) cap
+                        Left e -> addHistory histRef
+                            [ noteEntry ("  [Their acceptance could not be saved: " ++ show e ++ "]") ]
+                Just c | scCapability c /= cap -> do
+                    saved <- confirmContact cfg store sid histRef (Fingerprint fpb) cap
+                    when (saved && BS.null (scCapability c)) $ addHistory histRef
+                        [ noteEntry "  [Confirmed by their app: you are now contacts \
+                                    \(UNVERIFIED until you compare fingerprints)]" ]
                 Just _ -> pure ()
                 Nothing -> logEvent cfg "relationship.accept.refused" [("reason", "not stored")]
         _ -> logEvent cfg "relationship.accept.refused" [("reason", "no pinned contact")]
 
 -- | Keep the capability an accepted contact issued us (MVP-S05: the
 -- reciprocal discovery credential, exchanged only after both accepted).
-keepCapability :: AppConfig -> IdentityStore -> SessionId -> Fingerprint -> BS.ByteString -> IO ()
-keepCapability cfg store sid fp cap = do
+-- It also confirms the contact (L22-21): 'False', and said, when it cannot
+-- be saved.
+confirmContact :: AppConfig -> IdentityStore -> SessionId -> IORef [HistoryEntry] -> Fingerprint
+               -> BS.ByteString -> IO Bool
+confirmContact cfg store sid histRef fp cap = do
     r <- identityStoreSetContactCapability store fp cap
     logEvent cfg "relationship.capability.received"
         [("session_id", show sid), ("saved", either show (const "yes") r)]
+    case r of
+        Right () -> pure True
+        Left e -> do
+            addHistory histRef
+                [ noteEntry ("  [Their confirmation could not be saved: " ++ show e ++ "]") ]
+            pure False
 
 -- | Derive the 32-byte sender identity hash from the local identity key.
 -- Returns all-zero bytes when no identity is loaded (loopback / test).

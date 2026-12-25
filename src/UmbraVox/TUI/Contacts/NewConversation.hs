@@ -13,6 +13,7 @@ import Data.Maybe (listToMaybe)
 import Data.IORef (readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
 
+import UmbraVox.TUI.Composer (unconfirmedContacts, waitingForApp)
 import UmbraVox.BuildProfile (mvpStrictProfile)
 import UmbraVox.Chat.Contacts (Contact(..), contactListToList, lookupContact)
 import UmbraVox.Identity.Pin (Fingerprint(..), shortFingerprint)
@@ -36,7 +37,8 @@ listView st addContact page = do
     contacts <- filter ((== ContactAccepted) . contactState) . contactListToList
         <$> readIORef (cfgContacts (asConfig st))
     let (page', shown) = paged pageSize page contacts
-    rows <- mapM (contactLine st) shown
+    waiting <- unconfirmedContacts (asConfig st)
+    rows <- mapM (contactLine st waiting) shown
     let body
             | null contacts = [ "No accepted contacts yet.", ""
                               , "Add Contact, then send a request." ]
@@ -49,13 +51,15 @@ listView st addContact page = do
             ++ [ ("Other...", writeIORef (asDialogMode st) (Just DlgNewConn)) | not mvpStrictProfile ]
     showModal st (plainModal ("conversation-" ++ show page') "New Conversation" body actions)
 
-contactLine :: AppState -> (Int, Contact) -> IO String
-contactLine st (n, c) = do
+contactLine :: AppState -> [Fingerprint] -> (Int, Contact) -> IO String
+contactLine st waiting (n, c) = do
     live <- liveSession st (contactFingerprint c)
+    let state
+            | contactFingerprint c `elem` waiting = " " ++ waitingForApp
+            | otherwise = (if contactVerified c then " verified" else " unverified")
+                ++ maybe "" (const ", connected") live
     pure (show n ++ ". " ++ claimedName 14 (contactDisplayName c) ++ " "
-        ++ shortFingerprint (contactFingerprint c)
-        ++ (if contactVerified c then " verified" else " unverified")
-        ++ (maybe "" (const ", connected") live))
+        ++ shortFingerprint (contactFingerprint c) ++ state)
 
 -- | A connected session with @fp@.
 liveSession :: AppState -> Fingerprint -> IO (Maybe SessionId)

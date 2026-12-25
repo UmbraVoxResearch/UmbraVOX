@@ -16,6 +16,7 @@ module UmbraVox.Network.Listener
     , InboundDecision(..)
     , inboundDecision
     , registerRequestInbound
+    , requestNotice
     , registerInboundPeer
       -- * Per-peer rate limiting (M23.1.1h)
     , SessionRateLimiter
@@ -48,7 +49,7 @@ import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.App.State (CoreState(..))
 import UmbraVox.Crypto.ConstantTime (constantEq)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
-import UmbraVox.Identity.Pin (Fingerprint(..))
+import UmbraVox.Identity.Pin (Fingerprint(..), identityFingerprint, shortFingerprint)
 import UmbraVox.Identity.Store
     (StoredContact(..), identityStoreAcceptedContacts, identityStoreIdentity, identityStoreIsBlocked)
 import UmbraVox.Network.ProviderCatalog (TransportProviderId, providerIdLabel)
@@ -289,8 +290,16 @@ withNearby cfg source policy act = do
     act policy { kpNearby = fmap gate <$> nearbyGate cfg source } noRequest
         `finally` (readIORef heldRef >>= (`when` releaseNearby cfg))
 
--- | Register a contact request: out of the session list, shown in the
--- Privacy panel (F5, r) for the user to accept, decline or block.
+-- | What a new request says: the same short identity fingerprint Contact
+-- Requests shows, and the way there.
+requestNotice :: ByteString -> ByteString -> IO String
+requestNotice ed x = do
+    who <- maybe "?" shortFingerprint <$> identityFingerprint ed x
+    pure ("Contact request from " ++ who
+        ++ ": accept, decline or block it in F4 Contacts > Contact Requests")
+
+-- | Register a contact request: out of the session list, shown in Contact
+-- Requests for the user to accept, decline or block.
 registerRequestInbound :: AppConfig -> ListenerCallbacks -> AnyTransport -> ChatSession -> InboundPeer -> IO ()
 registerRequestInbound cfg cbs at session p = do
     now <- (round <$> getPOSIXTime) :: IO Int
@@ -309,8 +318,7 @@ registerRequestInbound cfg cbs at session p = do
             -- handshake ran (A8).  The ten minutes running out closes nothing.
             open <- nearbyAllowed cfg
             unless open $ void (closeRequestsWhere cfg prByNearby)
-            lcOnStatus cbs ("Contact request from " ++ take 8 (fingerprint (ipX25519 p))
-                ++ ": accept, block or ignore it in the Privacy panel (F5, r)")
+            requestNotice (ipEd25519 p) (ipX25519 p) >>= lcOnStatus cbs
 
 -- | Register an authenticated inbound session.
 registerInbound

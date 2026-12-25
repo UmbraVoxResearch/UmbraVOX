@@ -3,9 +3,11 @@
 -- session or the local notes.  Otherwise it takes and sends nothing, keeps
 -- the typed draft and says why.
 module UmbraVox.TUI.Composer
-    ( composerBlock, rowBlock, whenComposer
+    ( waitingForApp, unconfirmedContacts, composerBlock, rowBlock, whenComposer
     ) where
 
+import Control.Applicative ((<|>))
+import qualified Data.ByteString as BS
 import Data.IORef (readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
 
@@ -43,7 +45,9 @@ sessionBlock cfg sid si = do
     status <- readIORef (siStatus si)
     offline <- readIORef (cfgOffline cfg)
     pending <- peerPending cfg sid
-    pure (statusBlock status offline pending)
+    unconfirmed' <- peerUnconfirmed cfg sid
+    let waits = if status /= Local && unconfirmed' then Just waitingForApp else Nothing
+    pure (statusBlock status offline pending <|> waits)
 
 -- | The notes are local, so they take text in every state but locked.
 statusBlock :: ContactStatus -> Bool -> Bool -> Maybe String
@@ -53,6 +57,24 @@ statusBlock status offline pending
     | pending = Just "Request pending: not accepted yet"
     | status == Offline = Just "Session offline: reconnect first"
     | otherwise = Nothing
+
+-- | Acceptance is two-sided (L22-21): what is said until their notice came.
+waitingForApp :: String
+waitingForApp = "Waiting for their app to confirm"
+
+-- | The contacts we accepted whose own acceptance notice has not arrived
+-- (no capability of theirs yet).  A session or a delivery ACK is not one.
+unconfirmedContacts :: AppConfig -> IO [Fingerprint]
+unconfirmedContacts cfg = readIORef (cfgIdentityStore cfg) >>= maybe (pure []) (\store ->
+    map scFingerprint . filter waits <$> identityStoreContacts store)
+  where
+    waits c = scState c == ContactAccepted && BS.null (scCapability c)
+
+peerUnconfirmed :: AppConfig -> SessionId -> IO Bool
+peerUnconfirmed cfg sid = do
+    peer <- Map.lookup sid <$> readIORef (cfgSessionPeers cfg)
+    waiting <- unconfirmedContacts cfg
+    pure (maybe False ((`elem` waiting) . Fingerprint) peer)
 
 -- | The session's contact has not accepted us yet.
 peerPending :: AppConfig -> SessionId -> IO Bool

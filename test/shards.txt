@@ -127,6 +127,8 @@ privacy-switches
 options
 mvp-scope
 ux-contract
+two-sided-accept
+ascii-first-start
 review-mark
 display-name
 identity-startup

@@ -103,15 +103,20 @@ Last updated: 2026-12-24 20:20 (all work is in `main`; `nearby` passed; gaps aga
   Edit Display Name; Ctrl+Q and Ctrl+L dead in some dialogs; at 80x24 the panel cuts the fingerprint's last group.
   One coding agent closes them (folder `build/worktrees/fix`, base 861a4c1c, patches `contract-p1..p3.patch` in its
   `build/test-tmp/agents/`). **Parts 1 and 2 are on `main`** (2026-12-24: quit question, keys, help, identity menu,
-  diagnostics, small terminals; suite `ux-contract`; 32 affected suites and the strict build passed); parts 4 and 3
-  follow, with the guides (they still say "Regenerate Key" for Reset Identity). Decided after expert agent review: L22-18 (one question at the first start), L22-19 (ASCII
+  diagnostics, small terminals; suite `ux-contract`; 32 affected suites and the strict build passed; `manual` 98, `uat`
+  338 and `uat-relay` 118 on the installed app of 212e3263). **Parts 4 and 3 are on `main` too**: L22-18, L22-19, L22-21
+  (threat A109), the three faults of the lab trial, the guides; suites `two-sided-accept`, `ascii-first-start`; strict
+  build passed; on the installed app `journeys` 127, `uat` 336, `nearby` 158, and `uat-relay` 130
+  with its new step (acceptance lost in a cut link, repaired by Send again). **The contract is complete**: its 174
+  points are in UAT-REGISTER.md (section REV-D1), none PARTLY or MISSING; the last tests are in `ux-contract` with
+  Test.TUI.EntryPoints (every contact action from a dialog opened before a lock, removal or block). Still to do: full
+  gates on `main`. Ctrl+C at the start prompts was not tried at a real terminal. Decided after expert agent review: L22-18 (one question at the first start), L22-19 (ASCII
   display), L22-20, and L22-21, a product fault: the accepting side can write although its acceptance never arrived.
-  REV-11 "qualified distro" has its first passed run (below). Then: the contract's points as
-  claims in UAT-REGISTER.md, and a new candidate.
+  REV-11 "qualified distro" has its first passed run (below). Then a new candidate.
 - Installed-app tool for the agent usability run (`./uv vm testnet study`, `scripts/dev/study.sh`): on `main`,
   tried in VMs 2026-12-24 (first start, card, request, chat, resize, link cut, restart, partner identities). Fixed: the
-  lab took the participant's first start itself; the partner identity switch stopped at its first line. To be adapted
-  to the new first start and menus. The trial found three small app faults, given to the coding agent: the status line
+  lab took the participant's first start itself; the partner identity switch stopped at its first line. Plan
+  and control map for the new menus: [UX-STUDY-LAB.md](UX-STUDY-LAB.md). The trial found three small app faults, given to the coding agent: the status line
   keeps "pending until accepted" after the acceptance; the request notice shows an ID that Contact Requests does not
   show; it names the Privacy panel instead of Contact Requests.
 - **The package runs on an unmodified Debian 13** (`./uv vm distro`, REV-11), 2026-12-24, all 6 steps, 69 s: package of

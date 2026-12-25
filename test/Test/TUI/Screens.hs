@@ -3,7 +3,7 @@
 -- back into a screen of cells, at each size.  Nothing is drawn past an edge,
 -- no dialog line is cut, hostile text reaches no control sequence, and a
 -- click hits the row that is drawn there.
-module Test.TUI.Screens (runTests, Screen, shot, textAt) where
+module Test.TUI.Screens (runTests, Screen, shot, textAt, base, dialogs, sizes) where
 
 import Control.Exception (bracket)
 import Control.Monad (forM, forM_)
@@ -253,7 +253,7 @@ testStatusBar = do
 -- makes, the warning that must show).
 safetyMessages :: [(FilePath, String, String, String)]
 safetyMessages =
-    [ (tui "Requests.hs", accepted, accepted, accepted)
+    [ (tui "Composer.hs", "\"" ++ waits ++ "\"", waits, waits)
     , (tui "RuntimeNetwork.hs", "\"WARNING: identity changed at \"",
         "Failed: WARNING: identity changed at 192.168.100.200:19000", "WARNING: identity changed")
     , (tui "RuntimeNetwork.hs", "\"UNVERIFIED: \"",
@@ -299,7 +299,7 @@ safetyMessages =
         "Messages are NOT SAVED (live only): no storage settings in this build", "NOT SAVED") ]
   where
     tui = ("src/UmbraVox/TUI/" ++)
-    accepted = "UNVERIFIED: compare fingerprint"
+    waits = "Waiting for their app to confirm"
 
 testStatusMessages :: IO Bool
 testStatusMessages = do

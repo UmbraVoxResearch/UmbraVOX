@@ -110,6 +110,9 @@ func (t *Term) StartupNamed(name, passphrase string, timeout time.Duration) erro
 	return fmt.Errorf("%w waiting for the main screen", ErrTimeout)
 }
 
+// RequestsPromptText ends the first start's question (TUI/FirstStart.hs).
+const RequestsPromptText = "change this later (F5). [y/N]"
+
 // NamePromptText is the first start's name prompt (Main.hs promptName).
 const NamePromptText = "Display name (leave empty"
 
@@ -131,7 +134,7 @@ func (t *Term) answerName(name string, timeout time.Duration) error {
 }
 
 // startupPrompts is which of the further launch prompts were answered.
-type startupPrompts struct{ confirmed, answered bool }
+type startupPrompts struct{ confirmed, answered, requests bool }
 
 func (p *startupPrompts) answer(t *Term, screen, passphrase string) error {
 	if !p.confirmed && strings.Contains(screen, "Enter the same passphrase again") {
@@ -141,12 +144,23 @@ func (p *startupPrompts) answer(t *Term, screen, passphrase string) error {
 		}
 		p.confirmed = true
 	}
-	if !p.answered && strings.Contains(screen, "Enable persistent storage?") {
-		if err := t.Send("n\r"); err != nil {
-			return err
-		}
-		p.answered = true
+	// A new store is asked about contact requests; the scenarios turn
+	// them on in the Privacy panel, so the answer is the default.
+	if err := sendOnce(t, &p.requests, screen, RequestsPromptText, "\r"); err != nil {
+		return err
 	}
+	return sendOnce(t, &p.answered, screen, "Enable persistent storage?", "n\r")
+}
+
+// sendOnce types reply the first time the screen shows prompt.
+func sendOnce(t *Term, done *bool, screen, prompt, reply string) error {
+	if *done || !strings.Contains(screen, prompt) {
+		return nil
+	}
+	if err := t.Send(reply); err != nil {
+		return err
+	}
+	*done = true
 	return nil
 }
 

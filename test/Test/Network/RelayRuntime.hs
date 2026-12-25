@@ -45,6 +45,7 @@ import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Data.Bits ((.&.))
 import System.Posix.Files (fileMode, getFileStatus, setFileMode)
 import System.Timeout (timeout)
+import UmbraVox.TUI.Composer (waitingForApp)
 import UmbraVox.TUI.Types
 import UmbraVox.TUI.Input (handleSettingsDlg)
 
@@ -506,6 +507,7 @@ testCardSlot = do
                         writeIORef (cfgRelayOnly aliceCfg) False
                         accepted <- answerFirst 0 acceptRequest bobCfg
                         aliceAccepted <- waitForStoredContact aliceSt bob ((== ContactAccepted) . scState) 10000
+                        warned <- waitFor 10000 (saidUnverified aliceSt)
                         reparked <- waitFor 10000 ((== paddedSlotCount 1) . fst <$> relayCounts rs)
                         checks <- sequence
                             [ assertEq "a card without an address; requests none: nothing parked for it"
@@ -530,7 +532,7 @@ testCardSlot = do
                                         ++ "(Alice's stays)") (True, 1)
                                 ("Blocked" `isInfixOf` answer, stillOne)
                             , assertEq "accepting: the holder's row becomes accepted through the circuit" True
-                                (isJust' aliceAccepted && "UNVERIFIED" `isInfixOf` accepted)
+                                (isJust' aliceAccepted && waitingForApp `isInfixOf` accepted && warned)
                             , assertEq "the card's slot is parked again after the joins" True reparked ]
                         pure (aliceSessions && and checks)
         _ -> do
@@ -638,6 +640,13 @@ waitForStatus st needle ms
         if needle `isInfixOf` status
             then pure status
             else threadDelay 20000 >> waitForStatus st needle (ms - 20)
+
+-- | Some conversation's history says the contact is UNVERIFIED.
+saidUnverified :: AppState -> IO Bool
+saidUnverified st = do
+    sessions <- readIORef (cfgSessions (asConfig st))
+    histories <- mapM (readIORef . siHistory) (Map.elems sessions)
+    pure (any (("UNVERIFIED until you compare fingerprints" `isInfixOf`) . heText) (concat histories))
 
 -- | The stored contact of @ik@.
 storedContactOf :: AppState -> IdentityKey -> IO (Maybe StoredContact)

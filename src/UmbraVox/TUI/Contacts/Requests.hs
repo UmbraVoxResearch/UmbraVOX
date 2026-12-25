@@ -26,7 +26,7 @@ import UmbraVox.Chat.Contacts
     (Contact(..), contactListToList, lookupContact)
 import UmbraVox.Identity.Pin (Fingerprint(..), identityFingerprint, shortFingerprint)
 import qualified UmbraVox.Identity.Store as Store
-import UmbraVox.Identity.Store (ContactState(..), StoredContact(scCardToken))
+import UmbraVox.Identity.Store (ContactState(..))
 import UmbraVox.TUI.Contacts.View
 import UmbraVox.TUI.IdentityWarning (fingerprintRows)
 import UmbraVox.TUI.Requests (acceptRequest, blockRequest, ignoreRequest)
@@ -130,23 +130,28 @@ whilePending st fp act =
 
 outgoingView :: AppState -> Fingerprint -> IO ()
 outgoingView st fp = whilePending st fp $ \c -> do
-    sendable <- hasCard st fp
+    sendable <- hasRoute st fp
     let body =
             [ "Claimed name (untrusted): " ++ claimedName 24 (contactDisplayName c)
             , "Fingerprint:" ] ++ map ("  " ++) (fingerprintRows fp) ++
             "" : if sendable
                 then ["Not accepted yet. You can send the request again."]
-                else ["No contact card is stored, so no request can", "be sent: add their contact card."]
+                else ["No contact card or address is stored, so no", "request can be sent: add their contact card."]
         resend = whilePending st fp (\_ -> leaveModal st >> connectToContact st fp)
     showModal st (plainModal ("outgoing-" ++ shortFingerprint fp) "Outgoing Request" body
         ([ ("Send again", resend) | sendable ]
          ++ [ ("Cancel request", confirmCancel st fp), ("Back", listView st 0) ]))
 
-hasCard :: AppState -> Fingerprint -> IO Bool
-hasCard st fp = do
+-- | A request can go out again: by their card, or (a nearby or typed
+-- address request) to the stored address.
+hasRoute :: AppState -> Fingerprint -> IO Bool
+hasRoute st fp = do
     mStore <- readIORef (cfgIdentityStore (asConfig st))
     rows <- maybe (pure []) Store.identityStoreContacts mStore
-    pure (maybe False (not . BS.null . scCardToken) (Store.lookupContact fp rows))
+    pure (maybe False routed (Store.lookupContact fp rows))
+
+  where
+    routed c = not (BS.null (Store.scCardToken c)) || not (null (Store.scEndpoints c))
 
 confirmCancel :: AppState -> Fingerprint -> IO ()
 confirmCancel st fp = whilePending st fp $ \_ ->

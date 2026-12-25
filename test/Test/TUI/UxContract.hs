@@ -3,16 +3,21 @@
 -- quitting asks, and the keys every dialog answers.
 module Test.TUI.UxContract (runTests) where
 
-import Control.Monad (forM)
+import Control.Monad (forM, when)
 import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Char (toLower)
-import Data.List (findIndex, isInfixOf, isPrefixOf, tails)
+import Data.List (findIndex, isInfixOf, isPrefixOf, isSuffixOf, tails)
 import qualified Data.Map.Strict as Map
 
+import qualified Test.TUI.EntryPoints as EntryPoints
+import Test.TUI.Contacts (Peer(..), addContactRow, mkIdentity, mkPeer, row, storeOf)
 import Test.TUI.Sim.Util (addTestSession, mkTestState)
+import Test.TUI.Screens (shot, textAt)
 import Test.Util (assertEq)
 import UmbraVox.TUI.Dialog (DialogView(..), dialogView, emojiPickerOverlayLines)
 import UmbraVox.TUI.Draft (selectRow, syncComposer)
+import UmbraVox.App.DisplayName (displayNameIntro)
+import UmbraVox.TUI.Modal (modalLines)
 import UmbraVox.TUI.Diagnostics (openDiagnostics)
 import UmbraVox.TUI.Guides (gettingStarted, troubleshooting)
 import UmbraVox.TUI.Input (handleEvent)
@@ -20,6 +25,14 @@ import UmbraVox.TUI.RuntimeCommand (runRuntimeCommand)
 import UmbraVox.TUI.RuntimeNetwork (cardRelayOnlyRefused)
 import UmbraVox.TUI.Render (sizeWarningLines)
 import UmbraVox.TUI.Types
+import qualified Data.ByteString as BS
+import UmbraVox.App.Startup (markPersistentContactVerified, syncContactsFromStore)
+import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
+import UmbraVox.Identity.Pin (Fingerprint(..), shortFingerprint)
+import UmbraVox.Identity.Store
+import UmbraVox.TUI.BootstrapScreen (openBootstrap)
+import UmbraVox.TUI.Composer (waitingForApp)
+import UmbraVox.TUI.RuntimeNetwork (startDHTParticipation, stopDHTParticipation)
 
 runTests :: IO Bool
 runTests = do
@@ -28,7 +41,10 @@ runTests = do
         [ testNothingToLose, testDraftAsks, testOtherDraftAsks, testLiveAsks, testNotesAsk
         , testLockedNeverAsks, testEnterStays, testQuitKeyEverywhere, testLockKeyEverywhere
         , testSmallWarning, testSmallQuestion, testToolbarKeys, testEmojiMouse, testFullViewMouse
-        , testHelpMenu, testIdentityMenu, testMyIdentity, testNoWeakeningAdvice, testDiagnosticsRetry ]
+        , testHelpMenu, testIdentityMenu, testMyIdentity, testNoWeakeningAdvice, testDiagnosticsRetry
+        , testResizeKeepsDraft, testLockGlyph, testDurableText, testSelectionWithoutColour
+        , testNewButton, testTakeRequests, testBootstrapState, testConversationFacts, testRetryOnce
+        , EntryPoints.runTests ]
 
 running :: AppState -> IO Bool
 running = readIORef . asRunning
@@ -298,3 +314,141 @@ testDiagnosticsRetry = do
     press st label () = readIORef (asDialogMode st) >>= \dlg -> case dlg of
         Just (DlgModal m) -> mapM_ id (lookup label (mdActions m))
         _ -> pure ()
+
+testResizeKeepsDraft :: IO Bool
+testResizeKeepsDraft = do
+    st <- mkTestState
+    _ <- session st "Ann" Local
+    typeDraft st "half a sentence"
+    writeIORef (asSelectionStart st) (Just 2)
+    mapM_ (writeIORef (asTermSize st)) [(20, 60), (43, 132), (24, 80)]
+    _ <- shot st (20, 60)
+    _ <- shot st (24, 80)
+    now <- (,) <$> readIORef (asInputBuf st) <*> readIORef (asSelectionStart st)
+    assertEq "a resize keeps the draft and the selection" ("half a sentence", Just 2) now
+
+-- | The lock glyph marks Private Notes only, never a verified contact.
+testLockGlyph :: IO Bool
+testLockGlyph =
+    assertEq "only the local notes carry the lock" [False, False, True]
+        (map (('\x1F512' `elem`) . statusTag) [Online, Offline, Local])
+
+testDurableText :: IO Bool
+testDurableText = do
+    let text = unwords displayNameIntro
+    assertEq "the first start says what is kept and what is not" (True, True, True)
+        ( "identity and contacts are kept encrypted" `isInfixOf` text
+        , "Messages are not kept." `isInfixOf` text, "No account or registration" `isInfixOf` text )
+
+testSelectionWithoutColour :: IO Bool
+testSelectionWithoutColour = do
+    st <- mkTestState
+    _ <- session st "Ann" Local
+    sc <- shot st (24, 80)
+    let marked = any (('\x25B8' `elem`) . (\r -> textAt sc r 1 80)) [1 .. 24]
+        button = modalLines (Modal
+            { mdId = "m", mdTitle = "M", mdBody = [], mdActions = [("Go", pure ())]
+            , mdSelected = Just 1, mdClose = pure () })
+    assertEq "the selected row and button are marked by shape" (True, True)
+        (marked, any ("*[ Go ]*" `isInfixOf`) button)
+
+-- | The dialog's words and buttons.
+shown :: AppState -> IO (String, [(String, IO ())])
+shown st = do
+    dlg <- readIORef (asDialogMode st)
+    pure $ case dlg of
+        Just (DlgModal m) -> (unlines (mdBody m), mdActions m)
+        _ -> ("", [])
+
+tap :: AppState -> String -> IO ()
+tap st label = shown st >>= \(_, actions) -> maybe (pure ()) id (lookup label actions)
+
+testNewButton :: IO Bool
+testNewButton = do
+    st <- mkTestState
+    sc <- shot st (24, 80)
+    let found = [ (r, c) | r <- [1 .. 24], c <- [1 .. 74], textAt sc r c (c + 6) == "[ New ]" ]
+    mapM_ (\(r, c) -> handleEvent st (KeyMouseLeft r (c + 2))) (take 1 found)
+    dlg <- readIORef (asDialogMode st)
+    assertEq "a click on New opens New Conversation" (Just "New Conversation")
+        (case dlg of Just (DlgModal m) -> Just (mdTitle m); _ -> Nothing)
+
+testTakeRequests :: IO Bool
+testTakeRequests = do
+    st <- pSt <$> mkPeer "ux-share"
+    runRuntimeCommand st CmdShowContactCard
+    let view = do
+            (body, actions) <- shown st
+            policy <- readIORef (cfgRequestPolicy (asConfig st))
+            pure (policy, "Requests are CARD" `isInfixOf` body, "Requests are NONE" `isInfixOf` body
+                 , filter (`elem` ["Take requests", "Stop requests"]) (map fst actions))
+    none <- view
+    tap st "Take requests"
+    card <- view
+    tap st "Stop requests"
+    again <- view
+    let off = (RequestsNone, False, True, ["Take requests"])
+    assertEq "Take requests and Stop requests: policy, sentence and button together"
+        (off, (RequestsCard, True, False, ["Stop requests"]), off) (none, card, again)
+
+testBootstrapState :: IO Bool
+testBootstrapState = do
+    st <- pSt <$> mkPeer "ux-boot"
+    let cfg = asConfig st
+        says what = openBootstrap st >> (isInfixOf what . fst <$> shown st)
+    off <- says "Discovery is off"
+    writeIORef (cfgWantDHT cfg) True
+    writeIORef (cfgDHTEnabled cfg) True
+    unavailable <- says "Internet discovery: Unavailable: "
+    _ <- startDHTParticipation st
+    joining <- says "Internet discovery: Joining: "
+    stopDHTParticipation st
+    -- "Joined: " needs a second node; the screen prints the same state text.
+    assertEq "the discovery state is a word: off, unavailable, joining" (True, True, True)
+        (off, unavailable, joining)
+
+testConversationFacts :: IO Bool
+testConversationFacts = do
+    me <- mkPeer "ux-facts"
+    let st = pSt me
+        cfg = asConfig st
+    people <- forM [(v, c) | v <- [False, True], c <- [False, True]] $ \(verified, connected) -> do
+        them@(_, fp@(Fingerprint fpb)) <- mkIdentity
+        addContactRow me (row them Nothing ContactAccepted) { scCapability = BS.replicate 32 4 }
+        when verified $ markPersistentContactVerified cfg fp True >>= either (ioError . userError . show) pure
+        when connected $ do
+            sid <- session st "peer" Online
+            modifyIORef' (cfgSessionPeers cfg) (Map.insert sid fpb)
+        pure (fp, (if verified then " verified" else " unverified") ++ (if connected then ", connected" else ""))
+    waits@(_, waitFp) <- mkIdentity
+    addContactRow me (row waits Nothing ContactAccepted)
+    runRuntimeCommand st CmdOpenNewConversation
+    body <- lines . fst <$> shown st
+    let endsAs (fp, facts) = any (\l -> (shortFingerprint fp ++ facts) `isSuffixOf` l) body
+    assertEq "verified and connected are separate facts; an unconfirmed contact waits" (True, True)
+        (all endsAs people, endsAs (waitFp, " " ++ waitingForApp))
+
+testRetryOnce :: IO Bool
+testRetryOnce = do
+    me <- mkPeer "ux-retry"
+    let st = pSt me
+        cfg = asConfig st
+    asked' <- mkIdentity
+    addContactRow me (row asked' Nothing ContactPending) { scCardToken = BS.empty }
+    talk@(_, Fingerprint talkFp) <- mkIdentity
+    addContactRow me (row talk Nothing ContactAccepted)
+    sid <- session st "peer" Offline
+    modifyIORef' (cfgSessionPeers cfg) (Map.insert sid talkFp)
+    never <- mkIdentity
+    addContactRow me (row never Nothing ContactAccepted)
+    (badIk, _) <- mkIdentity
+    store <- storeOf me
+    _ <- identityStoreBlock store (BlockedKey (ikEd25519Public badIk) (ikX25519Public badIk))
+    syncContactsFromStore cfg store
+    writeIORef (cfgRelayOnly cfg) True
+    openDiagnostics st
+    tap st "Retry"
+    said <- readIORef (asStatusMsg st)
+    relayOnly <- readIORef (cfgRelayOnly cfg)
+    assertEq "Retry tries the request and the conversation once each, relay-only stays on" (True, True)
+        ("Retry: 2 contact(s) tried" `isInfixOf` said, relayOnly)

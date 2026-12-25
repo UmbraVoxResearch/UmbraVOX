@@ -1,3 +1,16 @@
+Accepting waits for the other app; first question; ASCII (2026-12-24; UNRELEASED)
+- Fixed: after you accepted a request, your app let you write even if the other
+  app never learned of it. It now says "Waiting for their app to confirm", keeps
+  your text and sends nothing until their app has answered. Send again repairs a
+  lost answer, also for requests made through Find Nearby or a typed address.
+- A new identity is asked once whether people with your contact card may ask to
+  be your contact. The answer is no unless you type y or yes.
+- ascii = on, or --ascii, draws with ASCII only and without colour. Other
+  characters show as ?. A QR code cannot be drawn then: use the text or Save.
+- Fixed: "pending until accepted" stayed in the status line after the request
+  was accepted; the notice of a new request showed an ID that Contact Requests
+  does not show, and named the wrong screen.
+
 Quit asks first, more help, a key for every button (2026-12-24; UNRELEASED)
 - Quit (Ctrl+Q, Ctrl+D) now asks when something would be lost: unsent text, a
   connected chat, a message not confirmed as delivered, or Private Notes. It

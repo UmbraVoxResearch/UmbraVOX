@@ -18,6 +18,9 @@ import qualified Data.ByteString as BS
 import Data.IORef (readIORef, writeIORef)
 import Data.List (find, intercalate, isPrefixOf, stripPrefix)
 import Data.Maybe (fromMaybe, isJust)
+import UmbraVox.Identity.Pin (Fingerprint(..))
+import qualified UmbraVox.Identity.Pin as Pin
+import UmbraVox.Identity.Store (ContactState(..), StoredContact(..), identityStoreContacts)
 import UmbraVox.ReviewMark (reviewNoticeLines, reviewShortMark)
 import UmbraVox.Network.TransportClass (anyInfo)
 import qualified Data.Map.Strict as Map
@@ -934,7 +937,24 @@ renderStatusBar lay st status richEnabled nSessions = do
 render :: AppState -> IO ()
 render st = do
     locked <- readIORef (cfgLocked (asConfig st))
-    if locked then renderLockedScreen st else renderUnlocked st
+    if locked then renderLockedScreen st else settleRequestStatus st >> renderUnlocked st
+
+-- | "Request sent #N ...: pending until accepted" is replaced once the
+-- contact of session N has accepted (L22-21: their notice is what makes
+-- the row accepted).
+settleRequestStatus :: AppState -> IO ()
+settleRequestStatus st = do
+    status <- readIORef (asStatusMsg st)
+    case stripPrefix "Request sent #" status of
+        Just rest | [(sid, _)] <- reads rest -> do
+            let cfg = asConfig st
+            peer <- Map.lookup sid <$> readIORef (cfgSessionPeers cfg)
+            rows <- readIORef (cfgIdentityStore cfg) >>= maybe (pure []) identityStoreContacts
+            let accepted = [ scFingerprint c | c <- rows, scState c == ContactAccepted
+                           , Just (scFingerprint c) == fmap Fingerprint peer ]
+            forM_ (take 1 accepted) $ \fp ->
+                writeIORef (asStatusMsg st) (Pin.shortFingerprint fp ++ " accepted your request")
+        _ -> pure ()
 
 renderUnlocked :: AppState -> IO ()
 renderUnlocked st = do

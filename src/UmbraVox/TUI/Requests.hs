@@ -27,6 +27,7 @@ import qualified Data.ByteString as BS
 import Data.IORef (atomicModifyIORef', readIORef)
 import qualified Data.Map.Strict as Map
 
+import UmbraVox.TUI.Composer (waitingForApp)
 import UmbraVox.Network.LookupCache (forgetOwner)
 import UmbraVox.App.Defaults (requestLifetimeSeconds)
 import UmbraVox.App.RuntimeLog (logEvent)
@@ -105,9 +106,9 @@ acceptRequest cfg sid = do
         let tracker = siDelivery (prSession r)
         release tracker >>= (`when` startAcks cfg sid tracker)
         logEvent cfg "request.accepted" [("session_id", show sid)]
-        -- Short enough to be whole at 80 columns beside the
-        -- privacy tag; the chat shows who and what was held.
-        pure (Right "UNVERIFIED: compare fingerprint")
+        -- Nothing is sent until their app confirms (L22-21); short enough
+        -- to be whole at 80 columns beside the privacy tag.
+        pure (Right waitingForApp)
 
 -- | The contact an accepted request becomes: no name, no endpoint, no
 -- capability or relay, accepted, not verified.

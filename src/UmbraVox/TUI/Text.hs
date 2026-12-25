@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
 module UmbraVox.TUI.Text
-    ( displayWidth
+    ( charWidth, displayWidth
     , trimToWidth
     , splitAtWidth
     , padRight
