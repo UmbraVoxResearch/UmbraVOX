@@ -26,8 +26,7 @@ const MenuSettings = 0
 // sequences and characters reach the TUI's reader as separate events.
 // A lone Esc is followed by Settle: the TUI's reader (Input.hs readKey)
 // takes an ESC as a sequence start whenever another byte is already
-// waiting, and it reads keys in a loop that sleeps 250 ms when nothing
-// is waiting, so an Esc sent 60 ms before the next escape sequence was
+// waiting, and reads keys as they come, so an Esc sent 60 ms before the next escape sequence was
 // swallowed with it (the Browse dialog never reopened in the lan run of
 // 2026-12-19). Only when the screen has settled is the next key sent.
 func (t *Term) Type(keys ...string) error {
@@ -278,12 +277,9 @@ func (t *Term) menu(key string, index int) error {
 }
 
 // Prompt waits for a prompt whose title contains title, types value and
-// submits it. The client redraws its whole screen for every character
-// typed into a prompt (Render.hs: the prompt's buffer is part of the
-// render token), which costs it about a second a character on the
-// emulated serial line: Prompt waits until the client has consumed the
-// value (its output stopped) before it submits, so a long value is not
-// cut short by a submit the caller then times out on.
+// submits it. Prompt waits until the client has consumed the value (its
+// output stopped) before it submits, so a long value is not cut short by a
+// submit the caller then times out on.
 func (t *Term) Prompt(title, value string) error {
 	if err := t.WaitText(title, 15*time.Second); err != nil {
 		return err

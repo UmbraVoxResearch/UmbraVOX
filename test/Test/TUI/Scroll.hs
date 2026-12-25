@@ -12,7 +12,7 @@ import Test.TUI.Sim.Util
 import Test.Util (assertEq)
 import UmbraVox.TUI.Ascii (Scan(..), scan)
 import UmbraVox.TUI.Dialog
-import UmbraVox.TUI.Input (handleEvent)
+import UmbraVox.TUI.Input (handleEvent, handleNewConnDlg)
 import UmbraVox.TUI.Layout (calcLayout, chatPaneBounds, contactsToolbarLabels)
 import UmbraVox.TUI.Overlay (overlayOf)
 import UmbraVox.TUI.Text (displayWidth)
@@ -23,6 +23,7 @@ runTests = do
     putStrLn "[scroll] scrollbars and dialog boxes"
     and <$> sequence
         [ testWheelDirection, testThumbDrag, testTrackPages, testContactsReachEnd
+        , testWheelKeepsSelection, testConnectTitle
         , testDialogThumb, testEveryTitle, testEveryDialogBox ]
 
 size :: (Int, Int)
@@ -112,6 +113,31 @@ testContactsReachEnd = do
                 (any (\r -> "c40x" `isInfixOf` textAt end r 1 (lLeftW lay)) [2 .. visible + 1])
             pure (a && b)
 
+testWheelKeepsSelection :: IO Bool
+testWheelKeepsSelection = do
+    st <- mkTestState
+    forM_ [1 .. 40 :: Int] $ \i -> addTestSession (asConfig st) ("c" ++ show i ++ "x")
+    _ <- shot st size
+    forM_ [1 .. 5 :: Int] $ \_ -> handleEvent st (KeyMouseScrollDown 4 5)
+    _ <- shot st size
+    sel <- readIORef (asSelected st)
+    off <- readIORef (asContactScroll st)
+    a <- assertEq "the wheel scrolls the list and keeps the conversation" (0, 15) (sel, off)
+    handleEvent st KeyDown
+    _ <- shot st size
+    sel' <- readIORef (asSelected st)
+    off' <- readIORef (asContactScroll st)
+    b <- assertEq "an arrow key brings the selection into view" (1, 1) (sel', off')
+    pure (a && b)
+
+testConnectTitle :: IO Bool
+testConnectTitle = do
+    st <- mkTestState
+    handleNewConnDlg st (KeyChar '2')
+    dlg <- readIORef (asDialogMode st)
+    assertEq "the typed-address prompt has a short title"
+        "DlgPrompt \"Connect by address\" <callback>" (maybe "" show dlg)
+
 testDialogThumb :: IO Bool
 testDialogThumb = do
     st <- mkTestState
@@ -156,15 +182,11 @@ allSizes = [(24, 80), (30, 100), (60, 200)]
 -- | Every title a dialog is opened with.
 titles :: [String]
 titles =
-    [ "host[:port], a contact card (umbravox://card#...), or 'listen' or 'listen:PORT'"
-    , "Relays (host:port#key, comma-separated; empty for none)"
-    , "Create group: contact fingerprints (comma-separated, empty = all verified)"
-    , "Relay for contacts: port (empty for off)", "Group: host[:port] (comma-separated)"
-    , "Clear history? Type YES to confirm", "Add Contact: paste a contact card link"
-    , "Import list: paste a bootstrap link", "Rename contact: a name only you see"
-    , "Color for selection (example: red)", "Import Identity Key (hex payload)"
-    , "Invite to group: groupIdHex,fingerprint", "Remove from group: groupIdHex,fingerprint"
-    , "Unlock: enter the passphrase", "Reset identity: enter the passphrase" ]
+    [ "a title far too long for the border of a dialog at the smallest size, shown in the body"
+    , "Connect by address", "Relays", "Create group", "Relay for contacts", "Group", "Clear history?"
+    , "Add Contact", "Import list", "Rename contact", "Selection color", "Import Identity Key"
+    , "Invite to group", "Remove from group", "Unlock: enter the passphrase"
+    , "Reset identity: enter the passphrase" ]
 
 testEveryTitle :: IO Bool
 testEveryTitle = do

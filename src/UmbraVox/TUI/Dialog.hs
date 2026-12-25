@@ -1359,16 +1359,41 @@ privacyPathText Penumbra _ = "relays only (relay-only)"
 privacyPathText _ DirectFirst = "direct first, relays as backup"
 privacyPathText _ DirectOnly = "direct only (no relay)"
 
+-- | What a prompt says above its field, by its title.
+promptHelp :: [(String, [String])]
+promptHelp =
+    [ ("Connect by address",
+        [ "host[:port], a contact card (umbravox://card#...),", "or 'listen' or 'listen:PORT'.", ""
+        -- No name goes with a request to a typed address (L22-22).
+        , "To a typed address:", nameAfterAccept ])
+    , ("Add node", "host:port#key" : "" : lookedUp)
+    , ("Add relay", "host:port#key" : "" : lookedUp)
+    , ("Relays", ["host:port#key, comma-separated; empty for none."])
+    , ("Relay for contacts", ["Port (empty for off)."])
+    , ("Group", ["Peers as host[:port], comma-separated."])
+    , ("Create group", ["Contact fingerprints, comma-separated; empty = all verified."])
+    , ("Invite to group", ["groupIdHex,fingerprint"])
+    , ("Remove from group", ["groupIdHex,fingerprint"])
+    , ("Rekey group", ["groupIdHex"])
+    , ("Clear history?", ["Type YES to confirm."])
+    , ("Retention", ["Days; 0 keeps forever."])
+    , ("Add Contact", ["Paste a contact card link."])
+    , ("Import list", ["Paste a bootstrap link."])
+    , ("Rename contact", ["A name only you see."])
+    , ("Import Identity Key", ["Hex payload."])
+    , ("Export path", ["Or type 'import'."])
+    , ("Password", ["Empty = BIP39."])
+    , ("Color", ["color|text (example: red|warning)"])
+    , ("Selection color", ["Example: red"])
+    ]
+  where
+    lookedUp = ["A name is looked up by your system's", "name service, an address is not."]
+
 promptOverlayLines :: String -> String -> [String]
 promptOverlayLines title buf =
     help ++ ["Enter value:", "\x25B8 " ++ shown ++ "\x2588", "", "[ OK ]  [ Cancel ]"]
   where
-    help | any (`isPrefixOf` title) ["Add relay", "Add node"] =
-             ["A name is looked up by your system's", "name service, an address is not.", ""]
-         -- Connect by address (L22-22): no name goes with the request.
-         | "host[:port], a contact card" `isPrefixOf` title =
-             ["To a typed address:", nameAfterAccept, ""]
-         | otherwise = []
+    help = maybe [] (++ [""]) (lookup title promptHelp)
     -- The end of a long value: a pasted link must not push [ OK ] off screen.
     shown = if length buf > 500 then "..." ++ drop (length buf - 500) buf else buf
 

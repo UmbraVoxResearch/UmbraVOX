@@ -258,12 +258,12 @@ insertColorMarker :: AppState -> IO ()
 insertColorMarker st = do
     mSel <- readIORef (asSelectionStart st)
     case mSel of
-        Just _ -> openComposerPrompt st "Color for selection (example: red)" $
+        Just _ -> openComposerPrompt st "Selection color" $
             \colorName ->
                 if null colorName
                     then setStatus st "Color insert requires a color name"
                     else wrapSelectionMarkersColor st colorName
-        Nothing -> openComposerPrompt st "Color|text (example: red|warning)" $
+        Nothing -> openComposerPrompt st "Color" $
             \val -> case break (== '|') val of
                 ([], _) -> setStatus st "Color insert expects color|text"
                 (_, []) -> setStatus st "Color insert expects color|text"
@@ -368,7 +368,7 @@ openExportWarnDialog st = do
 -- refused the command already in the strict profile).  A payload that
 -- does not decode to a full identity key is refused and nothing changes.
 openImportKeyDialog :: AppState -> IO ()
-openImportKeyDialog st = openFormatPrompt st "Import Identity Key (hex payload)" $ \val -> do
+openImportKeyDialog st = openFormatPrompt st "Import Identity Key" $ \val -> do
     mIk <- decodeIdentityHex val
     case mIk of
         Just ik -> do
@@ -387,13 +387,13 @@ toggleKeyInfoDisplay st = do
 -- | Prompt for member fingerprints and create a group from them.
 promptCreateGroup :: AppState -> IO ()
 promptCreateGroup st =
-    openFormatPrompt st "Create group: contact fingerprints (comma-separated, empty = all verified)" $
+    openFormatPrompt st "Create group" $
         \val -> createGroupFromPrompt st val
 
 -- | Prompt for a group id and member fingerprint, then invite that member.
 promptInviteGroupMember :: AppState -> IO ()
 promptInviteGroupMember st =
-    openFormatPrompt st "Invite to group: groupIdHex,fingerprint" $ \val ->
+    openFormatPrompt st "Invite to group" $ \val ->
         case parseGroupTarget val of
             Nothing -> setStatus st "Expected groupIdHex,fingerprint"
             Just (gid, fp) -> do
@@ -404,7 +404,7 @@ promptInviteGroupMember st =
 -- | Prompt for a group id and member fingerprint, then remove that member.
 promptRemoveGroupMember :: AppState -> IO ()
 promptRemoveGroupMember st =
-    openFormatPrompt st "Remove from group: groupIdHex,fingerprint" $ \val ->
+    openFormatPrompt st "Remove from group" $ \val ->
         case parseGroupTarget val of
             Nothing -> setStatus st "Expected groupIdHex,fingerprint"
             Just (gid, fp) -> do
@@ -415,7 +415,7 @@ promptRemoveGroupMember st =
 -- | Prompt for a group id and rekey that group.
 promptRekeyGroup :: AppState -> IO ()
 promptRekeyGroup st =
-    openFormatPrompt st "Rekey group: groupIdHex" $ \val ->
+    openFormatPrompt st "Rekey group" $ \val ->
         case parseGroupId val of
             Nothing -> setStatus st "Expected a 64-hex group id"
             Just gid -> do

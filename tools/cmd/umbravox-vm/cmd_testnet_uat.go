@@ -196,7 +196,7 @@ func (r *tnRun) uatCardAdded(card string, fps map[string]string) bool {
 func (r *tnRun) uatPreview(card string, fps map[string]string) bool {
 	t2 := r.terms["a2"]
 	return r.step("a2 opens Add Contact", t2.ContactsMenu("Add Contact")) &&
-		r.step("a2 pastes a1's card", t2.Prompt("Add Contact: paste a contact card link", card)) &&
+		r.step("a2 pastes a1's card", t2.Prompt(uatAddPrompt, card)) &&
 		r.step("a2's preview shows a1's full fingerprint",
 			showsFingerprint(t2, "Contact Card", "Fingerprint:", fps["a1"])) &&
 		r.step("a2 ticks the card's local addresses", t2.TickLocalAddresses()) &&

@@ -36,7 +36,7 @@ openAddContact st = do
     writeIORef (asDialogBuf st) ""
     writeIORef (asDialogScroll st) 0
     writeIORef (asDialogMode st) . Just $
-        DlgPrompt "Add Contact: paste a contact card link" (preview st . trim)
+        DlgPrompt "Add Contact" (preview st . trim)
   where
     trim = dropWhileEnd isSpace . dropWhile isSpace
 

@@ -637,7 +637,7 @@ testNewConnSingleOpensPrompt = do
     st <- mkTestState; writeIORef (asDialogMode st) (Just DlgNewConn)
     handleNewConnDlg st (KeyChar '2')
     dlg <- readIORef (asDialogMode st)
-    assertEq "newconn '2' opens prompt" True (isDlgPromptWithSubstring "host[:port]" dlg)
+    assertEq "newconn '2' opens prompt" True (isDlgPromptWithSubstring "Connect by address" dlg)
 
 testNewConnSingleHostOnlyUsesDefaultPorts :: IO Bool
 testNewConnSingleHostOnlyUsesDefaultPorts = do
@@ -679,7 +679,7 @@ testNewConnMouseOptionOpensPrompt = do
     writeIORef (asDialogMode st) (Just DlgNewConn)
     handleNormal st (KeyMouseLeft row col)
     dlg <- readIORef (asDialogMode st)
-    assertEq "newconn mouse single option opens prompt" True (isDlgPromptWithSubstring "host" dlg)
+    assertEq "newconn mouse single option opens prompt" True (isDlgPromptWithSubstring "address" dlg)
 
 testNewConnMouseCancelCloses :: IO Bool
 testNewConnMouseCancelCloses = do

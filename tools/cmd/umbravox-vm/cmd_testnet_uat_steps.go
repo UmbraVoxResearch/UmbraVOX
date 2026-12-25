@@ -149,7 +149,7 @@ func (r *tnRun) uatTampered(card string) bool {
 	t := r.terms["a2"]
 	return r.step("a changed copy of a1's card is made", err) &&
 		r.step("a2 opens Add Contact for the changed card", t.ContactsMenu("Add Contact")) &&
-		r.step("a2 pastes the changed card", t.Prompt("Add Contact: paste a contact card link", bad)) &&
+		r.step("a2 pastes the changed card", t.Prompt(uatAddPrompt, bad)) &&
 		r.step("a2 refuses the changed card", t.WaitText("Not a valid contact card", 30*time.Second)) &&
 		r.step("a2 stored no contact from it", contactsDialog(t, "Manage Contacts", "No contacts yet.")) &&
 		r.step("a2 holds no outgoing request from it", contactsDialog(t, "Contact Requests", "No contact requests.")) &&

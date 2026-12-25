@@ -55,7 +55,7 @@ func (r *tnRun) sendRequest(x, y, card string, fps map[string]string) bool {
 	if !r.step(x+" opens Add Contact", tf.ContactsMenu("Add Contact")) {
 		return false
 	}
-	if !r.step(x+" pastes "+y+"'s contact card", tf.Prompt("Add Contact: paste a contact card link", card)) {
+	if !r.step(x+" pastes "+y+"'s contact card", tf.Prompt(uatAddPrompt, card)) {
 		return false
 	}
 	err := showsFingerprint(tf, "Contact Card", "Fingerprint:", fps[y])

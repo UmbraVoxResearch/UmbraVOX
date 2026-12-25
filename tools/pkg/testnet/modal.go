@@ -434,7 +434,7 @@ func (t *Term) OpenDiscovery() error {
 
 const (
 	relaysRow    = "7. Relays:"
-	relaysPrompt = "Relays (host:port#key"
+	relaysPrompt = "host:port#key, comma-separated"
 )
 
 // SaveRelays confirms the relays setting as it is (Settings, Discovery, 7,

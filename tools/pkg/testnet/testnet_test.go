@@ -585,10 +585,10 @@ func TestContactScreensMatchSource(t *testing.T) {
 		`KeyTab -> select 1`, `KeyEnter -> maybe (pure ()) (activate close m) (mdSelected m)`)
 	lacks(t, "src/UmbraVox/TUI/Contacts/View.hs", `mdSelected = Nothing, mdClose = pure () }`)
 	lacks(t, "src/UmbraVox/TUI/Input.hs", `'\t'   -> pure KeyTab`, `_ -> modalKey st (closeDialog st) m key`)
-	lacks(t, "src/UmbraVox/TUI/Dialog.hs", `titleSeg  = "\x2500 " ++ trimToWidth (max 0 (innerW - 7)) title ++ " "`,
+	lacks(t, "src/UmbraVox/TUI/Dialog.hs", `titleSeg = "\x2500 " ++ borderTitle lay (ovTitle ov) ++ " "`,
 		`top = "\x250C" ++ titleSeg`)
 	lacks(t, "src/UmbraVox/TUI/Contacts/AddContact.hs",
-		`DlgPrompt "Add Contact: paste a contact card link"`, `"Contact Card"`, `[("Send Request", send)`,
+		`DlgPrompt "Add Contact"`, `"Contact Card"`, `[("Send Request", send)`,
 		`, "Fingerprint:" ] ++ map ("  " ++) (fingerprintRows fp)`)
 	lacks(t, "src/UmbraVox/TUI/Contacts/Requests.hs",
 		`"Contact Requests" body actions`, `header = "Incoming: " ++ show (length requests) ++ "   Outgoing`,
@@ -619,11 +619,12 @@ func TestContactScreensMatchSource(t *testing.T) {
 // the Privacy panel and the event log.
 func TestNetworkTextsMatchSource(t *testing.T) {
 	lacks(t, "src/UmbraVox/TUI/Dialog.hs", `"   `+relaysRow+`        "`,
-		`[ "               Now: " ++ publishHoldText why`, `showOverlayScrolled lay "Preferences" lns`)
+		`[ "               Now: " ++ publishHoldText why`,
+		relaysPrompt+`; empty for none."`)
 	lacks(t, "src/UmbraVox/Network/DHT/Stem.hs", `publishHoldText HoldNetworks = "not published: need 3 other networks"`,
 		"minStemNetworks = 3")
 	lacks(t, "src/UmbraVox/TUI/Input.hs", `handleSettingsDlg st KeyRight = shiftSettingsTab st 1`,
-		`then promptRelays st`, `"`+relaysPrompt+`, comma-separated; empty for none)"`,
+		`then promptRelays st`, `"Relays"`,
 		`intercalate "," (map renderRelayEntry entries)`)
 	lacks(t, "src/UmbraVox/TUI/RuntimeRelay.hs", `" relay(s) configured and applied"`,
 		`mapM_ (sendRelayNotice (asConfig st)) peers`)
@@ -666,11 +667,11 @@ func checkPanelTexts(t *testing.T) {
 		t.Error("Render.hs lacks the fingerprint header")
 	}
 	// Term.Prompt waits for the client to consume a typed value: every
-	// character changes the chrome token (the prompt's buffer is in it)
-	// and so redraws the whole screen.
-	if !strings.Contains(render, "show (rows, cols, mOpen, menuIdx, dlg, dlgBuf, status, dialogToken, dlgScroll,") {
-		t.Error("Render.hs: the chrome token no longer holds the prompt buffer (Term.Prompt's settle)")
+	// character changes a row of the dialog, which is written again.
+	if !strings.Contains(render, "writePaint (if background then Nothing else drawn)") {
+		t.Error("Render.hs: a changed dialog row is no longer written (Term.Prompt's settle)")
 	}
+	lacks(t, "src/UmbraVox/TUI/Overlay.hs", `settingsOverlayLines st >>= plain "Preferences"`)
 	caps := source(t, "src/UmbraVox/App/Capabilities.hs")
 	if !strings.Contains(caps, "CapIdentityExport  -> not mvpStrictProfile") {
 		t.Error("CapIdentityExport no longer allowed outside the strict profile")

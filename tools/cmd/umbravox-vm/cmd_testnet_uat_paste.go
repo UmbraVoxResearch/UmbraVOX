@@ -17,7 +17,8 @@ import (
 const (
 	uatNotPasted   = "Not pasted: choose"
 	uatPrivacyBox  = "Privacy (F5)"
-	uatAddContact  = "Add Contact: paste a contact card link"
+	uatAddContact  = "Add Contact"
+	uatAddPrompt   = "Paste a contact card link."
 	uatPasteStatus = "Pasted: line breaks and tabs became spaces."
 )
 
@@ -91,7 +92,7 @@ func (r *tnRun) uatPasteField() bool {
 	t := r.terms["a2"]
 	one, two := "uatfield"+r.nonce, "tail"+r.nonce
 	return r.step("a2 opens Add Contact for a paste", t.ContactsMenu("Add Contact")) &&
-		r.step("a2 sees the Add Contact field", t.WaitText(uatAddContact, 15*time.Second)) &&
+		r.step("a2 sees the Add Contact field", t.WaitText(uatAddPrompt, 15*time.Second)) &&
 		r.step("a2 pastes two lines into the field", t.Paste(one+"\r"+two+"\r")) &&
 		r.step("a2's field holds the text without line breaks",
 			t.WaitModal(uatAddContact, one+two, 30*time.Second)) &&

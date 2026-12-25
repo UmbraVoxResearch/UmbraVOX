@@ -1715,7 +1715,7 @@ promptRelaysWith :: AppState -> [RelayEntry] -> IO ()
 promptRelaysWith st entries = do
     writeIORef (asDialogBuf st) (intercalate "," (map renderRelayEntry entries))
     writeIORef (asDialogMode st) (Just (DlgPrompt
-        "Relays (host:port#key, comma-separated; empty for none)"
+        "Relays"
         (runRuntimeCommand st . CmdSetRelays)))
 
 -- | The Announced relays dialog (N1): Up/Down select an entry, a or Enter
@@ -1806,7 +1806,7 @@ clickAnnouncedRelay st line = case dropWhile (== ' ') line of
 promptRetention :: AppState -> IO ()
 promptRetention st = do
     writeIORef (asDialogBuf st) ""
-    writeIORef (asDialogMode st) (Just (DlgPrompt "Retention (days, 0=forever)" $ \val ->
+    writeIORef (asDialogMode st) (Just (DlgPrompt "Retention" $ \val ->
         case reads val of
             [(d,_)] -> do
                 let days = max 0 (d :: Int)
@@ -1817,7 +1817,7 @@ promptContactRelayPort :: AppState -> IO ()
 promptContactRelayPort st = do
     current <- readIORef (cfgContactRelayPort (asConfig st))
     writeIORef (asDialogBuf st) (maybe "" show current)
-    writeIORef (asDialogMode st) (Just (DlgPrompt "Relay for contacts: port (empty for off)" $ \val ->
+    writeIORef (asDialogMode st) (Just (DlgPrompt "Relay for contacts" $ \val ->
         runRuntimeCommand st (CmdSetContactRelayPort val)))
 
 -- | The confirmation prompt of "Clear history": the command runs only on
@@ -1825,7 +1825,7 @@ promptContactRelayPort st = do
 promptClearHistory :: AppState -> IO ()
 promptClearHistory st = do
     writeIORef (asDialogBuf st) ""
-    writeIORef (asDialogMode st) (Just (DlgPrompt "Clear history? Type YES to confirm" $ \val ->
+    writeIORef (asDialogMode st) (Just (DlgPrompt "Clear history?" $ \val ->
         when (val == "YES") $ runRuntimeCommand st CmdClearSelectedHistory))
 
 shiftSettingsTab :: AppState -> Int -> IO ()
@@ -1841,8 +1841,7 @@ handleNewConnDlg st (KeyChar '1') = do
 -- 2 = Single (connect to one peer via host:port or listen)
 handleNewConnDlg st (KeyChar '2') = do
     writeIORef (asDialogBuf st) ""
-    let title = "host[:port], a contact card (umbravox://card#...), or 'listen' or 'listen:PORT'"
-    writeIORef (asDialogMode st) (Just (DlgPrompt title $ \val ->
+    writeIORef (asDialogMode st) (Just (DlgPrompt "Connect by address" $ \val ->
         if isOldInviteLink (dropWhile (== ' ') val)
             then setStatus st oldInviteRefusal
         else if "umbravox://card#" `isPrefixOf` dropWhile (== ' ') val
@@ -1872,7 +1871,7 @@ startGroupPrompt st = case requireCapability CapGroups of
 openGroupPrompt :: AppState -> IO ()
 openGroupPrompt st = do
     writeIORef (asDialogBuf st) ""
-    writeIORef (asDialogMode st) (Just (DlgPrompt "Group: host[:port] (comma-separated)" $ \val -> do
+    writeIORef (asDialogMode st) (Just (DlgPrompt "Group" $ \val -> do
         let peers = filter (not . null) $ splitOn ',' val
         runRuntimeCommand st (CmdConnectGroup peers)
         ))

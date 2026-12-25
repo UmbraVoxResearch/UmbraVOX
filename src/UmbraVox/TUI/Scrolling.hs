@@ -13,7 +13,7 @@ import qualified Data.Map.Strict as Map
 
 import UmbraVox.TUI.ChatWrap (PaneView(..))
 import UmbraVox.TUI.Dialog (DialogView(..), overlayScrollbarBounds, overlayView)
-import UmbraVox.TUI.Draft (selectRow, syncComposer)
+import UmbraVox.TUI.Draft (syncComposer)
 import qualified UmbraVox.TUI.InputBuffer as InputBuffer
 import qualified UmbraVox.TUI.Layout as Layout
 import UmbraVox.TUI.Overlay (overlayOf)
@@ -121,15 +121,3 @@ wheelPane st row col delta = do
     forM_ target $ \t -> do
         found <- barFor st t
         forM_ found $ \bar -> scrollTo st t bar (barOffset bar + delta)
-        when (t == ScrollContacts) $ keepSelectionShown st lay
-
--- | The selected contact follows a list scrolled past it.
-keepSelectionShown :: AppState -> Layout -> IO ()
-keepSelectionShown st lay = do
-    total <- Map.size <$> readIORef (cfgSessions (asConfig st))
-    sel <- readIORef (asSelected st)
-    off <- readIORef (asContactScroll st)
-    when (sel >= 0 && (sel < off || sel > off + Layout.contactRows lay - 1)) $
-        selectRow st (max 0 (min (total - 1) off))
-    _ <- syncComposer st
-    pure ()

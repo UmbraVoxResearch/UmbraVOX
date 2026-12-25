@@ -24,8 +24,8 @@ const (
 	bootRefused  = "Not Imported"
 	bootLists    = "Bootstrap Lists"
 	bootList     = "Bootstrap List"
-	bootImport   = "Import list: paste a bootstrap link"
-	bootAddNode  = "Add node: host:port#key"
+	bootImport   = "Paste a bootstrap link."
+	bootAddNode  = "host:port#key"
 	diagnostics  = "Network Diagnostics"
 	badSignature = "The signature does not match."
 )

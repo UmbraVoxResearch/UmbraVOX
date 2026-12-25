@@ -59,7 +59,7 @@ func TestOnlyDHTHasLinkCaptures(t *testing.T) {
 // The manifest scenario's dialogs and messages are the product's.
 func TestManifestTitles(t *testing.T) {
 	var src []byte
-	for _, f := range []string{"BootstrapScreen.hs", "BootstrapImport.hs", "BootstrapView.hs", "Diagnostics.hs"} {
+	for _, f := range []string{"BootstrapScreen.hs", "BootstrapImport.hs", "BootstrapView.hs", "Diagnostics.hs", "Dialog.hs"} {
 		b, err := os.ReadFile(filepath.Join("../../../src/UmbraVox/TUI", f))
 		if err != nil {
 			t.Fatal(err)
@@ -67,7 +67,7 @@ func TestManifestTitles(t *testing.T) {
 		src = append(src, b...)
 	}
 	for _, s := range []string{bootMain, bootPreview, bootRefused, bootLists, bootList, bootImport, diagnostics,
-		badSignature, "Import Link", "Trust and Import", "Add Node", "Add node: ", "List imported", "Node added"} {
+		badSignature, "Import Link", "Trust and Import", "Add Node", `"Add node"`, "List imported", "Node added"} {
 		if !strings.Contains(string(src), s) {
 			t.Errorf("%q is not in the product", s)
 		}

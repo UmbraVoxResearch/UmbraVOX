@@ -33,7 +33,7 @@ startExport st = do
               Just _ -> do
                 writeIORef (asDialogBuf st) ""
                 applyRuntimeEvents st
-                    [ EventSetDialog (Just (DlgPrompt "Export path (or 'import')" $ \val ->
+                    [ EventSetDialog (Just (DlgPrompt "Export path" $ \val ->
                         if val == "import" then startImport st
                         else exportToPath st val))
                     ]
@@ -52,7 +52,7 @@ exportToPath st path = do
             case contained of
               Left err   -> setStatusLocal st err
               Right canon -> applyRuntimeEvents st
-                [ EventSetDialog (Just (DlgPrompt "Password (empty=BIP39)" $ \pw -> do
+                [ EventSetDialog (Just (DlgPrompt "Password" $ \pw -> do
                     password <- if null pw then do
                         phrase <- generatePassphrase 6
                         -- M35-R8-B01: Print to stderr so the user can record

@@ -568,7 +568,7 @@ testOwnPanel = do
 
 testTypedAddressName :: IO Bool
 testTypedAddressName = do
-    let title = "host[:port], a contact card (umbravox://card#...), or 'listen' or 'listen:PORT'"
+    let title = "Connect by address"
     assertEq "a typed address says no name goes with it" True
         (nameAfterAccept `elem` promptOverlayLines title "")
 

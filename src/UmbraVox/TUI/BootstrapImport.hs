@@ -37,7 +37,7 @@ askImport st back = whenOpen st $ do
     writeIORef (asDialogBuf st) ""
     writeIORef (asDialogScroll st) 0
     writeIORef (asDialogMode st) . Just $
-        DlgPrompt "Import list: paste a bootstrap link" (previewLink st back . trim)
+        DlgPrompt "Import list" (previewLink st back . trim)
   where
     trim = dropWhileEnd isSpace . dropWhile isSpace
 

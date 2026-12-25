@@ -158,12 +158,15 @@ func TestUATNonce(t *testing.T) {
 // The boxes the steps read are titled as the product titles them.
 func TestUATBoxTitles(t *testing.T) {
 	var src []byte
-	for _, f := range []string{"Render.hs", "Dialog.hs", "Contacts/AddContact.hs"} {
+	for _, f := range []string{"Render.hs", "Dialog.hs", "Overlay.hs", "Contacts/AddContact.hs"} {
 		b, err := os.ReadFile(filepath.Join("../../../src/UmbraVox/TUI", f))
 		if err != nil {
 			t.Fatal(err)
 		}
 		src = append(src, b...)
+	}
+	if !strings.Contains(string(src), `"`+uatAddPrompt+`"`) {
+		t.Errorf("no prompt says %q", uatAddPrompt)
 	}
 	for _, title := range []string{uatPrivacyBox, uatResetBox, uatAddContact} {
 		if !strings.Contains(string(src), `"`+title+`"`) {

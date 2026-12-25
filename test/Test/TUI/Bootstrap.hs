@@ -86,7 +86,7 @@ testPreview = do
     plain <- says "[ Trust" st
     local <- says "LOCAL NETWORK" st
     named <- says "name service" st
-    let prompted = "name service" `isInfixOf` unlines (promptOverlayLines "Add relay: host:port#key" "")
+    let prompted = "name service" `isInfixOf` unlines (promptOverlayLines "Add relay" "")
     e <- assertEq "a name lookup is said in the preview and at Add Relay" (True, True) (named, prompted)
     unticked <- says "[ ] 2 Peer" st
     _ <- press st "Trust and Import"

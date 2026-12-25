@@ -120,7 +120,7 @@ askNameThen st fp act = withContact st fp $ \_ -> do
     writeIORef (asDialogBuf st) ""
     writeIORef (asDialogScroll st) 0
     writeIORef (asDialogMode st) . Just $
-        DlgPrompt "Rename contact: a name only you see" act
+        DlgPrompt "Rename contact" act
 
 rename :: AppState -> Fingerprint -> String -> IO ()
 rename st fp raw = withContact st fp $ \_ ->

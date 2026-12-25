@@ -240,12 +240,12 @@ ask st title use = whenOpen st $ do
             Nothing -> openBootstrap st >> setStatus st "Not host:port#key (64 hex digits): nothing added"
 
 askNode :: AppState -> IO ()
-askNode st = ask st "Add node: host:port#key" $ \r -> withStore st $ \store state -> do
+askNode st = ask st "Add node" $ \r -> withStore st $ \store state -> do
     let e = Entry (reHost r) (fromIntegral (rePort r)) (reKey r) ""
     case addTyped e state of
         Nothing -> openBootstrap st >> setStatus st "That node cannot be added (address or limit)"
         Just _ -> changed st store (addTyped e) (openBootstrap st >> setStatus st "Node added")
 
 askRelay :: AppState -> IO ()
-askRelay st = ask st "Add relay: host:port#key" $ \r ->
+askRelay st = ask st "Add relay" $ \r ->
     setRelays st (\old -> filter (/= r) old ++ [r]) (openBootstrap st)
