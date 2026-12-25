@@ -357,7 +357,10 @@ above the message box.
 1. Open a conversation: Ctrl+N and choose **Chat 1** (the number of the
    contact), or F4, **Manage
    Contacts**, **View**, **Open Chat**. The list on the left holds only the
-   conversations of this run.
+   conversations of this run. It shows the name you gave the contact, or the
+   short fingerprint when there is none. When two contacts have the same name,
+   the short fingerprint follows it. **Rename** changes the name; only you see
+   it.
 2. Type, then press Enter.
 
 - Messages go **live** only. There is no delivery later.

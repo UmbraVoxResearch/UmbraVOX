@@ -581,7 +581,10 @@ startListener cs cbs ik port source = do
                 , ("source", source)
                 , ("reason", "already_running")
                 ]
-            lcOnStatus cbs ("Listener already running on " ++ show port)
+            -- At start the first question may have opened it already:
+            -- nothing the user needs to hear.
+            when (source /= "startup") $
+                lcOnStatus cbs ("Listener already running on " ++ show port)
             pure False
         Nothing -> do
             logEvent cfg "listener.start"

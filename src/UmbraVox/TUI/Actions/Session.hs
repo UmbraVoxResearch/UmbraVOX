@@ -11,6 +11,7 @@ module UmbraVox.TUI.Actions.Session
     , addSecureNotes
     ) where
 
+import UmbraVox.App.SessionTrust (sessionShownName)
 import Control.Concurrent (forkIO, killThread, myThreadId, threadDelay)
 import Control.Concurrent.MVar (MVar, modifyMVar, newMVar, withMVar)
 import Control.Exception (IOException, bracket_, catch, onException, SomeException, throwIO, try)
@@ -21,7 +22,7 @@ import qualified Data.Map.Strict as Map
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word64)
 import Data.List (isPrefixOf)
-import Data.Maybe (isJust, isNothing)
+import Data.Maybe (fromMaybe, isJust, isNothing)
 import UmbraVox.App.Defaults (maxFrameSize, maxHeldPerRequest, maxPendingRequests)
 import UmbraVox.Chat.Wire (headerSize, paddedSize, senderIdSize, tagSize)
 import UmbraVox.App.Relays (offCallerIfLookup, usableRelays)
@@ -637,13 +638,14 @@ sendEntry st sid sid' si number now buf = do
     over <- ended (siDelivery si)
     -- Queued for a session that is over: it never leaves.
     let result = if over && sent == SendQueued then SendUnavailable else sent
+    who <- fromMaybe (siPeerName si) <$> sessionShownName cfg sid
     case result of
         SendUnavailable -> do
             forM_ number $ \n -> atomicModifyIORef' (siHistory si) (\es -> (filter ((/= Just n) . heSeq) es, ()))
-            setStatusLocal st ("Not sent: " ++ siPeerName si ++ " is not connected. Your text is still in the box.")
+            setStatusLocal st ("Not sent: " ++ who ++ " is not connected. Your text is still in the box.")
         _ -> do
             when (result == SendQueued) $ setStatusLocal st
-                ("Queued until " ++ siPeerName si ++ "'s first message")
+                ("Queued until " ++ who ++ "'s first message")
             when (isNothing number) add
             logEvent cfg "message.send"
                 [ ("session_id", show sid)

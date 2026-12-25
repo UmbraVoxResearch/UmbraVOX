@@ -7,6 +7,7 @@
 -- never from a claimed name or a stored address.
 module UmbraVox.TUI.Contacts.Manage
     ( openManageContacts
+    , renameFromChat
     ) where
 
 import Control.Monad (forM_, unless, void)
@@ -106,21 +107,32 @@ detailView st fp = withContact st fp $ \c -> do
 -- Rename --------------------------------------------------------------------
 
 askName :: AppState -> Fingerprint -> IO ()
-askName st fp = withContact st fp $ \_ -> do
+askName st fp = askNameThen st fp (rename st fp)
+
+-- | The side panel's Rename: the same prompt, checks and store change; the
+-- result is said on the status line.
+renameFromChat :: AppState -> Fingerprint -> IO ()
+renameFromChat st fp = askNameThen st fp $ \raw ->
+    withContact st fp $ \_ -> renameStored st fp raw (setStatus st)
+
+askNameThen :: AppState -> Fingerprint -> (String -> IO ()) -> IO ()
+askNameThen st fp act = withContact st fp $ \_ -> do
     writeIORef (asDialogBuf st) ""
     writeIORef (asDialogScroll st) 0
     writeIORef (asDialogMode st) . Just $
-        DlgPrompt "Rename contact: a name only you see" (rename st fp)
+        DlgPrompt "Rename contact: a name only you see" act
 
 rename :: AppState -> Fingerprint -> String -> IO ()
-rename st fp raw = withContact st fp $ \_ -> case sanitizeDisplayName raw of
+rename st fp raw = withContact st fp $ \_ ->
+    renameStored st fp raw (\msg -> detailView st fp >> setStatus st msg)
+
+renameStored :: AppState -> Fingerprint -> String -> (String -> IO ()) -> IO ()
+renameStored st fp raw done = case sanitizeDisplayName raw of
     Nothing -> done "No name typed: nothing changed"
     Just name -> withStore st "Renaming" $ \store -> do
         r <- identityStoreSetContactName store fp name
         syncContactsFromStore (asConfig st) store
         done (either (\e -> "Rename failed: " ++ show e) (const "Renamed (only you see this name)") r)
-  where
-    done msg = detailView st fp >> setStatus st msg
 
 withStore :: AppState -> String -> (IdentityStore -> IO ()) -> IO ()
 withStore st what act =

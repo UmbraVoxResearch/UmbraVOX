@@ -15,6 +15,8 @@ module UmbraVox.TUI.Actions
 import Control.Applicative ((<|>))
 import Data.Maybe (listToMaybe)
 import UmbraVox.App.Delivery (unconfirmed)
+import UmbraVox.App.SessionTrust (contactShownName, nameSessions)
+import UmbraVox.TUI.Contacts.Manage (renameFromChat)
 import UmbraVox.Chat.Contacts (Contact(..), lookupContact)
 import UmbraVox.Identity.Pin (Fingerprint(..))
 import UmbraVox.TUI.Contacts.View (safeText)
@@ -74,17 +76,27 @@ openRegenKeyDialog st = do
 renameContact :: AppState -> IO ()
 renameContact st = do
     row <- syncComposer st
-    forM_ row $ \(sid, _) -> do
-        writeIORef (asDialogBuf st) ""
-        applyRuntimeEvents st
-            [ EventSetDialog (Just (DlgPrompt "Rename: this contact" $ \val ->
-                unless (null val) $ do
-                    -- Only the name, and only if the session is still there.
-                    atomicModifyIORef' (cfgSessions (asConfig st)) $ \m ->
-                        (Map.adjust (\s -> s { siPeerName = val }) sid m, ())
-                    setStatus st ("Renamed to: " ++ val)
-                ))
-            ]
+    peers <- readIORef (cfgSessionPeers (asConfig st))
+    contacts <- readIORef (cfgContacts (asConfig st))
+    forM_ row $ \(sid, _) ->
+        -- A stored contact's chat renames the contact, as Manage Contact does.
+        case Map.lookup sid peers >>= \fp -> lookupContact (Fingerprint fp) contacts of
+            Just c -> renameFromChat st (contactFingerprint c)
+            Nothing -> renameSession st sid
+
+-- | A chat without a stored contact: the name of this run's session.
+renameSession :: AppState -> SessionId -> IO ()
+renameSession st sid = do
+    writeIORef (asDialogBuf st) ""
+    applyRuntimeEvents st
+        [ EventSetDialog (Just (DlgPrompt "Rename: this contact" $ \val ->
+            unless (null val) $ do
+                -- Only the name, and only if the session is still there.
+                atomicModifyIORef' (cfgSessions (asConfig st)) $ \m ->
+                    (Map.adjust (\s -> s { siPeerName = val }) sid m, ())
+                setStatus st ("Renamed to: " ++ val)
+            ))
+        ]
 
 adjustContactScroll :: AppState -> Int -> IO ()
 adjustContactScroll st visRows = do
@@ -132,7 +144,7 @@ quitModal st losses = Modal
 quitLosses :: AppState -> IO [String]
 quitLosses st = do
     _ <- syncComposer st
-    rows <- Map.toList <$> readIORef (cfgSessions (asConfig st))
+    rows <- Map.toList <$> (nameSessions (asConfig st) =<< readIORef (cfgSessions (asConfig st)))
     drafts <- draftOwners st rows
     live <- anyM (isLive . snd) rows
     pending <- anyM (unconfirmed . snd) rows
@@ -159,7 +171,8 @@ draftOwners st rows = do
     let matches (ConvRow row) sid = row == sid
         matches (ConvPeer fp) sid = Map.lookup sid peers == Just fp
         sessionName key = listToMaybe [ siPeerName si | (sid, si) <- rows, matches key sid ]
-        contactName (ConvPeer fp) = lookupContact (Fingerprint fp) contacts >>= contactDisplayName
+        contactName (ConvPeer fp) =
+            contactShownName contacts (Fingerprint fp) <$ lookupContact (Fingerprint fp) contacts
         contactName (ConvRow _) = Nothing
         name key = maybe "a closed conversation" (safeText 24) (sessionName key <|> contactName key)
         shown = [ maybe "the message box" (name . snd) (coShown cs) | not (null buf) ]

@@ -20,9 +20,16 @@ import System.Timeout (timeout)
 import Text.Printf (printf)
 
 import Test.TUI.Contacts hiding (runTests)
+import Test.TUI.Screens (shot, textAt)
 import Test.TUI.Sim.Util (addTestSession, mkTestState)
 import Test.Util (assertEq, getProjectTmpDir, withLoopback)
 import UmbraVox.App.Options (Options(..), currentOptions, setOptions)
+import UmbraVox.Chat.Contacts (Contact(..), contactListFromList, contactListToList)
+import UmbraVox.Network.Listener (closeListener)
+import UmbraVox.Network.Transport.Loopback (newLoopbackPair)
+import UmbraVox.TUI.Dialog (verifyOverlayLines)
+import UmbraVox.TUI.Input (handleNormal)
+import UmbraVox.TUI.Render (render)
 import UmbraVox.App.Startup (removePersistentContact)
 import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
@@ -42,7 +49,7 @@ import UmbraVox.TUI.Actions.Session (SendResult, localSenderId, sendOrQueue)
 import UmbraVox.TUI.ContactCard (contactCardLink, contactCardURIFor)
 import UmbraVox.TUI.Input (handleDialog)
 import UmbraVox.TUI.RuntimeCommand (commandForMenuItem, runRuntimeCommand)
-import UmbraVox.TUI.RuntimeNetwork (connectToContact)
+import UmbraVox.TUI.RuntimeNetwork (connectToContact, startListenerIfNeeded)
 import UmbraVox.TUI.Types
 
 runTests :: IO Bool
@@ -51,7 +58,9 @@ runTests = withLoopback $ do
     and <$> sequence
         [ testMenus, testPendingLimits, testTitles, testKeyedByFingerprint, testSameName, testStaleDetail
         , testVerify, testVerifyStale, testRename, testRemove, testBlock, testBlockInFlight, testUnblock
-        , testShare, testShareNeedsStore, testNewCard, testCardLease, testLock, testMouse, testScreensFit ]
+        , testShare, testShareNeedsStore, testNewCard, testCardLease, testLock, testMouse, testScreensFit
+        , testChatNames, testSameShownNames, testLookalikeNames, testSideRename, testNamesNotLogged
+        , testHostileName, testLongName, testStartupListenerQuiet ]
 
 fpHex :: Fingerprint -> String
 fpHex (Fingerprint b) = concatMap (printf "%02x") (BS.unpack b)
@@ -604,3 +613,161 @@ sourcesUnder dir = do
         let path = dir </> n
         isDir <- doesDirectoryExist path
         if isDir then sourcesUnder path else pure [ path | ".hs" `isSuffixOf` path ]
+
+-- | A chat with the stored contact @fp@ over a transport, labelled as an
+-- address, holding one message of the peer.
+chatWith :: Peer -> Fingerprint -> String -> IO SessionId
+chatWith p (Fingerprint fp) label = do
+    let cfg = asConfig (pSt p)
+    sid <- addTestSession cfg label
+    (near, _) <- newLoopbackPair "names"
+    modifyIORef' (cfgSessions cfg) $ Map.adjust
+        (\si -> si { siTransport = Just (AnyTransport near) }) sid
+    modifyIORef' (cfgSessionPeers cfg) (Map.insert sid fp)
+    si <- maybe (ioError (userError "no session")) pure . Map.lookup sid =<< readIORef (cfgSessions cfg)
+    modifyIORef' (siHistory si) (peerEntry "12:00" "hello there" :)
+    pure sid
+
+-- | A new client with one contact per name and a chat with each.
+chats :: String -> [(Maybe String, ContactState)] -> IO (Peer, [Fingerprint])
+chats name people = do
+    me <- mkPeer name
+    fps <- forM (zip [1 :: Int ..] people) $ \(n, (who, state)) -> do
+        them <- mkIdentity
+        addContactRow me (row them who state)
+        _ <- chatWith me (snd them) ("relay 10.77.1.2" ++ show n)
+        pure (snd them)
+    pure (me, fps)
+
+-- | The screen's rows: the contact list and the rest.
+screenRows :: Peer -> (Int, Int) -> IO [String]
+screenRows p size@(rows, cols) = do
+    sc <- shot (pSt p) size
+    pure [ textAt sc r 1 cols | r <- [1 .. rows] ]
+
+onScreen :: String -> [String] -> Bool
+onScreen what = any (what `isInfixOf`)
+
+testChatNames :: IO Bool
+testChatNames = do
+    (me, fps) <- chats "n-chats"
+        [ (Just "Dana", ContactAccepted), (Just "Dora", ContactPending), (Nothing, ContactAccepted) ]
+    wide <- screenRows me (40, 132)
+    narrow <- screenRows me (24, 80)
+    a <- assertEq "the list names accepted, pending and unnamed contacts (132)" [True, True, True]
+        [ onScreen ("[?] " ++ n) wide | n <- ["Dana", "Dora", shortFingerprint (fps !! 2)] ]
+    b <- assertEq "no address stands for a stored contact" False (onScreen "10.77.1." wide)
+    c <- assertEq "the message is from Dana, at 80 columns" (True, False)
+        (onScreen "Dana: hello there" narrow, onScreen "Peer: " narrow)
+    d <- assertEq "the chat's separator names Dana" True
+        (onScreen " Dana [UNVERIFIED]" narrow)
+    verify <- unlines <$> verifyOverlayLines (pSt me)
+    e <- assertEq "Verify names Dana" True ("Peer: Dana\n" `isInfixOf` verify)
+    sid <- maybe (ioError (userError "no chat")) (pure . fst) . listToMaybe . Map.toList
+        =<< readIORef (cfgSessions (asConfig (pSt me)))
+    writeIORef (asStatusMsg (pSt me)) ("Request sent #" ++ show sid ++ ": pending until accepted")
+    _ <- screenRows me (40, 132)
+    said <- status (pSt me)
+    f <- assertEq "the accepted status names Dana" ("Dana (" ++ concatMap shortFingerprint (take 1 fps)
+        ++ ") accepted your request") said
+    writeIORef (asInputBuf (pSt me)) "unsent"
+    runRuntimeCommand (pSt me) CmdQuit
+    quit <- bodyOf (pSt me)
+    g <- assertEq "the quit question names Dana" True ("Unsent text for Dana." `isInfixOf` quit)
+    pure (and [a, b, c, d, e, f, g])
+
+testSameShownNames :: IO Bool
+testSameShownNames = do
+    (me, fps) <- chats "n-same" [ (Just "Alex", ContactAccepted), (Just "Alex", ContactAccepted) ]
+    wide <- screenRows me (40, 132)
+    narrow <- screenRows me (24, 80)
+    a <- assertEq "one name twice: each with its fingerprint" [True, True]
+        [ onScreen ("Alex " ++ shortFingerprint fp) wide | fp <- fps ]
+    b <- assertEq "still told apart at 80 columns" [True, True]
+        [ onScreen ("[?] Ale " ++ take 3 (shortFingerprint fp)) narrow
+            || onScreen ("[?] Alex " ++ take 2 (shortFingerprint fp)) narrow | fp <- fps ]
+    pure (a && b)
+
+-- | Names that differ only in case, and a name that reads as another
+-- contact's fingerprint, are told apart by the contact's own.
+testLookalikeNames :: IO Bool
+testLookalikeNames = do
+    (me, fps) <- chats "n-case" [ (Just "Dana", ContactAccepted), (Just "dana", ContactAccepted) ]
+    wide <- screenRows me (40, 132)
+    a <- assertEq "names differing in case carry their fingerprints" [True, True]
+        [ onScreen (n ++ " " ++ shortFingerprint fp) wide | (n, fp) <- zip ["Dana", "dana"] fps ]
+    (other, fps') <- chats "n-hex" [ (Just "c0FFee12", ContactAccepted) ]
+    wide' <- screenRows other (40, 132)
+    b <- assertEq "a name that looks like a fingerprint carries the real one" [True]
+        [ onScreen ("c0FFee12 " ++ shortFingerprint fp) wide' | fp <- fps' ]
+    pure (a && b)
+
+testSideRename :: IO Bool
+testSideRename = do
+    (me, _) <- chats "n-rename" [ (Just "Dana", ContactAccepted) ]
+    before <- screenRows me (40, 132)
+    token <- readIORef (asLastRenderToken (pSt me))
+    runRuntimeCommand (pSt me) CmdRenameContact
+    writeIORef (asDialogBuf (pSt me)) "Zed"
+    handleDialog (pSt me) KeyEnter
+    stored <- map scName <$> contactsOf me
+    a <- assertEq "the side panel's Rename stores the contact's name" [Just "Zed"] stored
+    render (pSt me)
+    token' <- readIORef (asLastRenderToken (pSt me))
+    after <- screenRows me (40, 132)
+    b <- assertEq "list, separator and the old message show it" (True, True, True, False)
+        ( onScreen "[?] Zed" after, onScreen " Zed [UNVERIFIED]" after
+        , onScreen "Zed: hello there" after, onScreen "Dana" after )
+    c <- assertEq "the rename redraws" (True, True) (onScreen "Dana: hello" before, token /= token')
+    pure (a && b && c)
+
+testNamesNotLogged :: IO Bool
+testNamesNotLogged = do
+    (me, _) <- chats "n-log" [ (Just "Quillon", ContactAccepted) ]
+    let cfg = asConfig (pSt me)
+    tmp <- getProjectTmpDir
+    let path = tmp </> "contacts-screens" </> "names.log"
+    writeFile path ""
+    writeIORef (cfgDebugLogPath cfg) path
+    writeIORef (cfgDebugLogging cfg) True
+    writeIORef (cfgEphemeral cfg) False
+    _ <- screenRows me (40, 132)
+    writeIORef (asInputBuf (pSt me)) "hi"
+    writeIORef (asFocus (pSt me)) ChatPane
+    handleNormal (pSt me) KeyEnter
+    runRuntimeCommand (pSt me) CmdRenameContact
+    writeIORef (asDialogBuf (pSt me)) "Quillonbis"
+    handleDialog (pSt me) KeyEnter
+    _ <- screenRows me (40, 132)
+    text <- BC.unpack <$> BS.readFile path
+    assertEq "the log is written and holds no name" (False, False)
+        (null text, "Quillon" `isInfixOf` text)
+
+-- | The store takes no such name; the screen does not rely on that.
+testHostileName :: IO Bool
+testHostileName = do
+    (me, _) <- chats "n-hostile" [ (Just "Eve", ContactAccepted) ]
+    let cfg = asConfig (pSt me)
+    modifyIORef' (cfgContacts cfg) $ \cl -> contactListFromList
+        [ c { contactDisplayName = Just "Ev\ESC[2J\r\n\x202E\&e" } | c <- contactListToList cl ]
+    screen <- screenRows me (40, 132)
+    assertEq "control characters of a name are dropped" True (onScreen "[?] Ev[2Je" screen)
+
+testLongName :: IO Bool
+testLongName = do
+    (me, _) <- chats "n-long" [ (Just (replicate 32 'W'), ContactAccepted) ]
+    narrow <- screenRows me (24, 80)
+    assertEq "a long name keeps the mark and the state at 80 columns" True
+        (any (\l -> "[?] WWW" `isInfixOf` l && '\x1F512' `elem` take 21 l) narrow)
+
+testStartupListenerQuiet :: IO Bool
+testStartupListenerQuiet = do
+    st <- mkTestState
+    (ik, _) <- mkIdentity
+    writeIORef (cfgIdentity (asConfig st)) (Just ik)
+    _ <- startListenerIfNeeded st ik 47831 "settings"
+    writeIORef (asStatusMsg st) ""
+    again <- startListenerIfNeeded st ik 47831 "startup"
+    said <- status st
+    closeListener (asConfig st)
+    assertEq "a normal start does not report the listener it already has" (False, "") (again, said)

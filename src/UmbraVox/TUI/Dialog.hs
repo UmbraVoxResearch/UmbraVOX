@@ -45,6 +45,7 @@ module UmbraVox.TUI.Dialog
     , discoverySourceLabel
     ) where
 
+import UmbraVox.App.SessionTrust (sessionShownName)
 import Control.Monad (forM_, when)
 import Data.IORef (readIORef)
 import Data.Char (toLower, toUpper, isSpace)
@@ -77,7 +78,7 @@ import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..))
 import qualified Data.Set as Set
 import qualified UmbraVox.Version
 import UmbraVox.TUI.Types
-import Data.Maybe (listToMaybe)
+import Data.Maybe (fromMaybe, listToMaybe)
 import UmbraVox.App.LanConsent (lanShown)
 import UmbraVox.Network.LocalNet (LanState(..), NetInfo(..), showIPv4)
 import UmbraVox.App.Connectivity (internetState, localState, netStateText, routeText)
@@ -771,16 +772,17 @@ verifyOverlayLines st = do
     row <- syncComposer st
     mIk <- readIORef (cfgIdentity (asConfig st))
     case row of
-      Just (sid, si) ->
+      Just (sid, si) -> do
+        peer <- fromMaybe (siPeerName si) <$> sessionShownName (asConfig st) sid
         case mIk of
             Nothing -> pure
                 ["No identity generated yet.", "", "Press K to generate keys first.", "", "[ Close ]" ]
             Just ik -> case siCrypto si of
                 BridgeCrypto _bs -> pure
-                    ["Peer: " ++ siPeerName si, ""
+                    ["Peer: " ++ peer, ""
                     , "Safety number unavailable: bridge session."
                     , "", "[ Close ]" ]
-                RatchetCrypto _ -> verifyPinnedLines (asConfig st) ik sid (siPeerName si)
+                RatchetCrypto _ -> verifyPinnedLines (asConfig st) ik sid peer
       Nothing -> pure ["No contact selected", ""
               , "Select an accepted contact's conversation on the left"
               , "(New Conversation opens one), then Verify.", "", "[ Close ]" ]

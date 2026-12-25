@@ -9,7 +9,6 @@ recovery/POST-MVP.md.
 
 First release
 -------------
-[~] Contacts are shown by their name in the chat list, titles, messages and status texts.
 [ ] A request made with a contact card carries the sender's display name (decision L22-22).
 [~] Usability run with agents: session 1 (mouse) running, then keyboard only, then repeat
     the tasks that failed.

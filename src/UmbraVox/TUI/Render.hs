@@ -30,7 +30,8 @@ import UmbraVox.TUI.Composer
     (composerBlock, rowWaits, unconfirmedContacts, waitingForApp, waitingForWhom)
 import UmbraVox.TUI.Types
 import UmbraVox.TUI.Draft (syncComposer)
-import UmbraVox.App.SessionTrust (isMarkedUnverified, markUnverified)
+import UmbraVox.App.SessionTrust
+    (clipShownName, contactLabelNow, isMarkedUnverified, markUnverified, nameSessions, sessionShownName)
 import UmbraVox.TUI.Terminal (csi, goto, clearScreen, hideCursor, showCursor,
     setFg, resetSGR, bold, padR, getTermSize, withRawMode)
 import UmbraVox.TUI.Layout (clampSize, sizeValid, calcLayout)
@@ -261,7 +262,7 @@ renderContactEntry lw idx sel focus showScrollbar scrollbarChar (_, si) = do
         qTag = sessionPathMark si ++ (if pending > 0 then " (" ++ show pending ++ "q)" else "")
         sbW = if showScrollbar then 1 else 0
         nameW = max 0 (lw - 2 - displayWidth mk - displayWidth tag - displayWidth qTag - sbW)
-        cell = mk ++ padR nameW (pfx ++ siPeerName si) ++ qTag ++ tag
+        cell = mk ++ padR nameW (pfx ++ clipShownName (nameW - length pfx) (siPeerName si)) ++ qTag ++ tag
     when (idx == sel) $ if focus == ContactPane then bold >> setFg 34 else bold
     putStr cell
     resetSGR
@@ -409,9 +410,17 @@ paneNow st lay mSel = do
     rich <- readIORef (asRichText st)
     (sid, hist) <- case mSel of
         Nothing -> pure (-1, [])
-        Just (sid, si) -> (,) sid <$> readIORef (siHistory si)
+        Just (sid, si) -> do
+            entries <- readIORef (siHistory si)
+            name <- sessionShownName (asConfig st) sid
+            pure (sid, maybe entries (\n -> map (fromPeer n) entries) name)
     syncPane (asPane st) (asChatScroll st) sid hist
         (PaneShape (lRightW lay) (lChatH lay) rich)
+  where
+    -- The peer's lines carry the name the contact has now.
+    fromPeer n e
+        | heAuthor e == ByPeer && not (null (heName e)) = e { heName = n }
+        | otherwise = e
 
 renderPaneRowLeft :: Layout -> RenderGrid -> [(SessionId, SessionInfo)] -> Int -> Pane -> Int -> Int -> IO ()
 renderPaneRowLeft lay grid entries sel focus cScroll row = do
@@ -509,11 +518,10 @@ renderIdentityPanel lay grid st mIk = do
 -- | Mid-border separator between content and input row.
 -- When the selected session uses bridge crypto, the right-pane portion
 -- of this separator shows an "[External Encryption]" warning label.
-renderMidBorder :: Layout -> RenderGrid -> Maybe SessionInfo -> IO ()
-renderMidBorder lay grid selSi = do
+renderMidBorder :: Layout -> RenderGrid -> String -> IO ()
+renderMidBorder lay grid label = do
     let lw = lLeftW lay; rw = lRightW lay
         borderRow = gSepRow grid
-        label = maybe "" (\si -> unverifiedLabel si ++ sessionCryptoLabel (siCrypto si) ++ sessionPathLabel si) selSi
         labelW = displayWidth label
         dashW = max 0 (rw - 1 - labelW)
     goto borderRow 1; setFg 35
@@ -525,6 +533,17 @@ renderMidBorder lay grid selSi = do
             setFg 33; bold; putStr label; resetSGR; setFg 35
             putStr "\x2524"
     resetSGR
+
+-- | The separator's label: the chat's name when its peer is known (cut to
+-- what the marks leave), then the marks.
+midLabel :: Layout -> Maybe String -> Maybe SessionInfo -> String
+midLabel lay mName selSi = title ++ marks
+  where
+    marks = maybe "" (\si -> unverifiedLabel si ++ sessionCryptoLabel (siCrypto si) ++ sessionPathLabel si) selSi
+    title = case mName of
+        Just n | room > 0 -> " " ++ clipShownName room n ++ " "
+        _ -> ""
+    room = lRightW lay - 4 - displayWidth marks
 
 -- | Input row: blank left pane, input field on right.
 -- Row layout within inputAreaRows (0-based):
@@ -983,7 +1002,7 @@ settledSent cfg sid = do
     rows <- storedRows cfg
     let accepted = [ scFingerprint c | c <- rows, scState c == ContactAccepted
                    , Just (scFingerprint c) == fmap Fingerprint peer ]
-    pure (fmap (\fp -> Pin.shortFingerprint fp ++ " accepted your request") (listToMaybe accepted))
+    mapM (\fp -> (++ " accepted your request") <$> contactLabelNow cfg fp) (listToMaybe accepted)
 
 storedRows :: AppConfig -> IO [StoredContact]
 storedRows cfg = readIORef (cfgIdentityStore cfg) >>= maybe (pure []) identityStoreContacts
@@ -1035,7 +1054,8 @@ renderMain st rawRows rawCols lastToken = do
         shown <- syncComposer st
         focus <- readIORef (asFocus st); selected <- readIORef (asSelected st)
         -- Unverified peers are marked for display (CONTACT-CARD.md W6).
-        sessions <- markUnverified (asConfig st) =<< readIORef (cfgSessions (asConfig st))
+        sessions <- markUnverified (asConfig st)
+            =<< nameSessions (asConfig st) =<< readIORef (cfgSessions (asConfig st))
         buf <- readIORef (asInputBuf st)
         inputCursor <- readIORef (asInputCursor st)
         richEnabled <- readIORef (asRichText st)
@@ -1076,6 +1096,8 @@ renderMain st rawRows rawCols lastToken = do
             writeIORef (asContactScroll st) cScroll'
         why <- composerBlock st
         sessionTokens <- mapM sessionRenderToken entries
+        title <- maybe (pure Nothing) (sessionShownName (asConfig st) . fst) selectedEntry
+        let separator = midLabel lay title selSi
         let leftToken =
                 show (rows, cols, focus, sel', cScroll', maybe False (const True) mIk, regenCb,
                       sessionTokens, showIdentity)
@@ -1084,7 +1106,7 @@ renderMain st rawRows rawCols lastToken = do
                       pvGen view, pvTotal view, mSelStart, why)
             chromeToken =
                 show (rows, cols, mOpen, menuIdx, dlg, dlgBuf, status, dialogToken, dlgScroll,
-                      privacyTag stopNow dhtOnNow lanOnNow inOnNow offlineNow)
+                      privacyTag stopNow dhtOnNow lanOnNow inOnNow offlineNow, separator)
             token =
                 "ok|L:" ++ show (quickHash leftToken) ++ "|R:" ++ show (quickHash rightToken)
                 ++ "|C:" ++ show (quickHash chromeToken) ++ "|I:" ++ show (quickHash identityToken)
@@ -1105,7 +1127,7 @@ renderMain st rawRows rawCols lastToken = do
                     renderPaneRow lay grid entries view sel' richEnabled focus cScroll' row
                 when (lIdentityH lay > 0) $
                     renderIdentityPanel lay grid st mIk
-                renderMidBorder lay grid selSi
+                renderMidBorder lay grid separator
                 renderInputRow lay grid focus richEnabled buf inputCursor inputScroll mSelStart why
                 renderBottomBorder lay grid
                 renderStatusBar lay st status richEnabled nSessions

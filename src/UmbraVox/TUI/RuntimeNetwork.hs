@@ -42,6 +42,7 @@ module UmbraVox.TUI.RuntimeNetwork
     , listAnnouncedRelays
     ) where
 
+import UmbraVox.App.SessionTrust (contactLabelNow)
 import Control.Concurrent (forkIO, killThread, threadDelay)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (SomeException, catch, displayException, finally, fromException, throwIO, try)
@@ -444,9 +445,9 @@ cardRoutes st asked card fp g mismatches cached known = do
 
 -- | The status of a request sent with a card: session @sid@ to the card's
 -- identity through @via@.
-cardRequestStatus :: Fingerprint -> String -> SessionId -> String
-cardRequestStatus fp via sid =
-    "Request sent #" ++ show sid ++ " with a contact card to " ++ shortFingerprint fp
+cardRequestStatus :: String -> String -> SessionId -> String
+cardRequestStatus who via sid =
+    "Request sent #" ++ show sid ++ " with a contact card to " ++ who
     ++ " via " ++ via ++ ": pending until accepted; your messages wait until then"
 
 -- | What a dial of a blocked identity says.
@@ -496,7 +497,8 @@ cardDirect st asked card fp g mismatches deadline = go Nothing
                 current <- epochCurrent cfg g
                 when current (announceSession st asked sid)
                 notice <- mismatchNotice mismatches
-                emitStatusIfCurrent st g (notice ++ cardRequestStatus fp via sid)
+                who <- contactLabelNow (asConfig st) fp
+                emitStatusIfCurrent st g (notice ++ cardRequestStatus who via sid)
                 pure Nothing
 
 -- | An outbound handshake under the time an inbound one has: an old address
@@ -541,7 +543,8 @@ cardViaRelays st asked card fp g relays mismatches = do
             current <- epochCurrent cfg g
             when current (announceSession st asked sid)
             notice <- mismatchNotice mismatches
-            emitStatusIfCurrent st g (notice ++ cardRequestStatus fp lbl sid)
+            who <- contactLabelNow (asConfig st) fp
+            emitStatusIfCurrent st g (notice ++ cardRequestStatus who lbl sid)
         Right (Left why) -> do
             logEvent cfg "connect.card.relay.failed" [("reason", why)]
             dropLookup cfg (cardLookupKey card)
@@ -743,7 +746,8 @@ connectNearby st ident h port = do
                     Right (Fingerprint fpb) -> pure (Just fpb)
                     Left (ed, x) -> fst <$> trustOnFirstUse cfg h port ed x
                 sid <- addSessionSince g cfg at session (transportPeerLabel (anyInfo at)) mFp
-                pure (sid, maybe "?" (shortFingerprint . Fingerprint) mFp)
+                who <- maybe (pure "?") (contactLabelNow cfg . Fingerprint) mFp
+                pure (sid, who)
             current <- epochCurrent cfg g
             when current $ do
                 announceSession st asked sid

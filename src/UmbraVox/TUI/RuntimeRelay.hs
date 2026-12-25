@@ -48,6 +48,7 @@ module UmbraVox.TUI.RuntimeRelay
     , tuiCallbacksSince
     ) where
 
+import UmbraVox.App.SessionTrust (contactLabelNow)
 import Control.Concurrent (forkIO, killThread, threadDelay)
 import Control.Concurrent.MVar (newEmptyMVar, takeMVar, tryPutMVar)
 import Control.Exception (SomeException, catch, displayException, throwIO, try)
@@ -513,8 +514,8 @@ acceptContactRelayed st g ik c t = do
             sid <- addSessionSince g (asConfig st) t session name (Just (fpBytes (scFingerprint c)))
             -- As an inbound direct session (the listener's lcOnNewSession).
             announceSession st Nothing sid
-            emitStatus st ("Session #" ++ show sid ++ " with "
-                ++ shortFingerprint (scFingerprint c) ++ " (relayed)")
+            who <- contactLabelNow (asConfig st) (scFingerprint c)
+            emitStatus st ("Session #" ++ show sid ++ " with " ++ who ++ " (relayed)")
   where
     refused why = do
         logEvent (asConfig st) "relay.inbound.refused" [("reason", why)]

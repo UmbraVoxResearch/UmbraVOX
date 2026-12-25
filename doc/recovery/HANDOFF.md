@@ -62,13 +62,14 @@ Last updated: 2026-12-25 03:35.
   stored; Rename in the side panel lasts for one run; the first screen says "Listener already running"; requests
   show no name. The participant noticed a wrong safety number and left that contact unverified. Talk, screens and the
   result sheet are in `build/worktrees/lead/build/test-tmp/ur/run1/` (local, not in the repository).
-- **Names fix:** written and reviewed once, uncommitted in `build/worktrees/fix`, in test. It must also tell apart
-  names that differ only in case, and names that look like a fingerprint.
+- **Names fix committed:** contacts are shown by name in the list, titles, messages and status texts; Rename is stored;
+  equal names and names like a fingerprint also show the short fingerprint. Affected suites and the strict gate passed;
+  the installed-program scenarios run with the next candidate.
 - **Documentation revision 2026-12-25:** public documents rewritten, old documents moved to `attic/`.
 
 ## 3. Next, in order
 
-1. Names fix: suites, harness texts, strict build, affected scenarios; then commit.
+1. Installed-program check of the names fix (`journeys`, `nat`), together with step 2.
 2. L22-22: a card request carries the sender's display name (payload UVDN). Afterwards update the user guide
    (6.2, 6.3), threat A110, contract point CR4 and doc/review/01.
 3. Usability run: finish session 1, fix its findings by severity, session 2 (keyboard only) on the fixed version, then
