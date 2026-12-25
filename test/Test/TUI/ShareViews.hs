@@ -319,7 +319,7 @@ testSizes = withShare "sv-sizes" "Ann" $ \st _ -> do
     handleDialog st KeyEscape
     after <- screenAt st 24 80
     c <- assertEq "leaving clears the screen and draws the main screen" (True, False)
-        ("\ESC[2J" `isPrefixOf` after, '\x2580' `elem` after)
+        ("\ESC[?2026h\ESC[2J" `isPrefixOf` after, '\x2580' `elem` after)
     pure (fitted && a && b && c)
 
 testSmall :: IO Bool

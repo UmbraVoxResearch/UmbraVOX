@@ -3,7 +3,7 @@ module UmbraVox.TUI.Render
     ( render
     , clearScreen, goto, showCursor, hideCursor, withRawMode
     , getTermSize, clampSize, sizeValid, calcLayout
-    , showOverlay, padR, isPfx
+    , padR, isPfx
     , statusBarConnTag, statusBarTags, statusBarText, sizeWarningLines
     , placedLines, smallScreenLines, smallScreenNow
     , privacyTag, sessionPathLabel
@@ -26,7 +26,6 @@ import UmbraVox.Identity.Store (ContactState(..), StoredContact(..), identitySto
 import UmbraVox.ReviewMark (reviewNoticeLines, reviewShortMark)
 import UmbraVox.Network.TransportClass (anyInfo)
 import qualified Data.Map.Strict as Map
-import System.IO (hFlush, stdout)
 import UmbraVox.TUI.ChatWrap
 import UmbraVox.TUI.Composer
     ( composerBlock, notConfirmed, notConfirmedNotice, rowWaits, unconfirmedContacts, waitingForApp
@@ -38,7 +37,7 @@ import UmbraVox.App.SessionTrust
     ( clipShownName, contactLabelNow, contactShownName, isMarkedUnverified, markUnverified, nameSessions
     , sessionShownName )
 import UmbraVox.TUI.Terminal (csi, goto, clearScreen, hideCursor, showCursor,
-    setFg, resetSGR, bold, padR, getTermSize, withRawMode)
+    setFg, resetSGR, bold, padR, getTermSize, withRawMode, frame)
 import UmbraVox.TUI.Layout (clampSize, sizeValid, calcLayout)
 import qualified UmbraVox.TUI.Layout as Layout
 import UmbraVox.TUI.Text (displayWidth, trimToWidth)
@@ -51,21 +50,11 @@ import UmbraVox.TUI.RichText
     , richShowScrollbar, richContentW, richMaxScroll
     , renderRichCharsPaddedSel, renderRichCharsPadded
     )
-import UmbraVox.TUI.Modal (modalLines)
-import UmbraVox.TUI.Dialog (privacySettingLabel, showOverlay, renderHelpOverlay,
-    renderAboutOverlay, renderKeysOverlay, renderSettingsOverlay, renderNewConnOverlay, renderVerifyOverlay,
-    renderPromptOverlay, renderRegenKeyOverlay, renderDropdown,
-    helpOverlayLines, aboutOverlayLines, newConnOverlayLines, keysOverlayLines,
-    verifyOverlayLines, promptOverlayLines, settingsOverlayLines,
-    regenKeyOverlayLines, exportWarnOverlayLines, exportKeysOverlayLines,
-    privacyOverlayLines, showOverlayScrolled, showOverlayColoredScrolled, showModalOverlay,
-    announcedRelaysOverlayLines,
-    insertLinkOverlayLines, renderInsertLinkOverlay,
-    emojiPickerOverlayLines, renderEmojiPickerOverlay,
-    bridgeSelectOverlayLines, renderBridgeSelectOverlay,
-    bridgeAuthOverlayLines, renderBridgeAuthOverlay,
-    bridgeContactsOverlayLines, renderBridgeContactsOverlay,
-    lockOverlayBounds, lockBoxLines, passphraseOverlayLines, lockedPromptLines, showBareOverlay)
+import UmbraVox.TUI.Dialog
+    ( paintOverlay, paintBare, privacySettingLabel, renderDropdown
+    , lockOverlayBounds, lockBoxLines, lockedPromptLines )
+import UmbraVox.TUI.Overlay (overlayOf)
+import UmbraVox.TUI.Scrollbar (Bar(..), barGlyph)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Identity.Pin (formatFingerprint, identityFingerprint)
 import UmbraVox.Version (versionFull)
@@ -111,11 +100,14 @@ isPfx (x:xs) (y:ys) = x == y && isPfx xs ys
 
 -- Rendering ---------------------------------------------------------------
 renderSizeWarning :: Int -> Int -> [String] -> IO ()
-renderSizeWarning rows cols lns = do
-    csi "2J"; csi "H"
+renderSizeWarning rows cols lns = frame $ do
+    wipe
     forM_ (placedLines rows cols lns) $ \(r, c, line) -> do
         goto r c; setFg 31; bold; putStr line; resetSGR
-    hFlush stdout
+
+-- | Clear the screen, inside a frame.
+wipe :: IO ()
+wipe = csi "2J" >> csi "H"
 
 -- | Where the small-terminal text is drawn: row, column and line.  The
 -- mouse finds its hints with the same list.
@@ -244,27 +236,17 @@ isUmbraClawBridge bs = bsProviderId bs == ProviderUmbraClaw
 renderContactCell :: Layout -> [(SessionId, SessionInfo)] -> [SessionId] -> Int -> Pane -> Int -> Int -> IO ()
 renderContactCell lay entries quiet sel focus cScroll row = do
     let lw = lLeftW lay
-        chatH' = lChatH lay
-        contactsH = chatH' - lIdentityH lay
+        contactsH = Layout.contactRows lay
         total = length entries
         idx = row + cScroll
     let showScrollbar = total > contactsH
-        scrollbarChar = contactScrollbarChar contactsH total cScroll row
+        scrollbarChar = barGlyph (Bar 0 0 contactsH total cScroll) row
     if idx >= 0 && idx < length entries
         then renderContactEntry lw idx sel focus showScrollbar scrollbarChar quiet (entries !! idx)
         else do
             let fillW = lw - (if showScrollbar then 3 else 2)
             putStr (replicate fillW ' ')
             when showScrollbar $ csi "2m" >> setFg 37 >> putChar scrollbarChar >> resetSGR
-
--- | Scrollbar character for one visible row of the contacts list.
-contactScrollbarChar :: Int -> Int -> Int -> Int -> Char
-contactScrollbarChar contactsH total cScroll row =
-    let trackH = max 1 contactsH
-        thumbSz = max 1 (trackH * contactsH `div` max 1 total)
-        maxOff = max 0 (total - contactsH)
-        thumbPos = if maxOff == 0 then 0 else cScroll * (trackH - thumbSz) `div` max 1 maxOff
-    in if row >= thumbPos && row < thumbPos + thumbSz then '\x2588' else '\x2502'
 
 -- | Draw one contact list entry: status tag, selection marker, pending count and scrollbar.
 renderContactEntry :: Int -> Int -> Int -> Pane -> Bool -> Char -> [SessionId] -> (SessionId, SessionInfo)
@@ -440,13 +422,7 @@ renderPaneRowRight lay grid view richEnabled focus row = do
             (r : _) -> r
             [] -> []
     goto contentRow (lLeftW lay + 1)
-    let scrollbarChar =
-            let trackH = max 1 chatH'
-                thumbSz = max 1 (trackH * chatH' `div` max 1 total)
-                maxOff = max 0 (total - chatH')
-                offFromTop = max 0 (maxOff - pvScroll view)
-                thumbPos = if maxOff == 0 then 0 else offFromTop * (trackH - thumbSz) `div` max 1 maxOff
-            in if row >= thumbPos && row < thumbPos + thumbSz then '\x2588' else '\x2502'
+    let scrollbarChar = barGlyph (Bar 0 0 chatH' total (max 0 (total - chatH' - pvScroll view))) row
     if richEnabled
         then renderRichCharsPadded msgW Nothing line
         else putStr (padR msgW (map rcChar line))
@@ -604,13 +580,8 @@ renderInputRow lay grid focus richEnabled buf inputCursor inputScroll mSelStart 
 
 -- | Scrollbar character for one visible line of the text-entry box.
 entryScrollbarGlyph :: Int -> Int -> Int -> Int -> Int -> Char
-entryScrollbarGlyph entryRows totalLines maxScroll offset lineIx =
-    let trackH = max 1 entryRows
-        thumbSz = max 1 (trackH * entryRows `div` max 1 totalLines)
-        offFromTop = max 0 (maxScroll - offset)
-        thumbPos = if maxScroll == 0 then 0
-            else offFromTop * (trackH - thumbSz) `div` max 1 maxScroll
-    in if lineIx >= thumbPos && lineIx < thumbPos + thumbSz then '\x2588' else '\x2502'
+entryScrollbarGlyph entryRows totalLines maxScroll offset =
+    barGlyph (Bar 0 0 (max 1 entryRows) totalLines (max 0 (maxScroll - offset)))
 
 -- | Selection range in raw buffer indices [lo, hi); both ends are 'Nothing' when the range is empty.
 selectionRange :: Int -> Maybe Int -> (Maybe Int, Maybe Int)
@@ -977,15 +948,20 @@ storedRows cfg = readIORef (cfgIdentityStore cfg) >>= maybe (pure []) identitySt
 
 renderUnlocked :: AppState -> IO ()
 renderUnlocked st = do
-    (rawRows, rawCols) <- readIORef (asTermSize st)
     lastToken <- readIORef (asLastRenderToken st)
     dlgNow <- readIORef (asDialogMode st)
     -- After the locked screen or a full view.  Not while a full view is
     -- open: 'renderFull' draws only on change, so a clear here left the
     -- screen blank.
     case lastToken of
-        Just t | "lock|" `isPrefixOf` t || ("full|" `isPrefixOf` t && not (isFull dlgNow)) -> clearScreen
-        _ -> pure ()
+        Just t | "lock|" `isPrefixOf` t || ("full|" `isPrefixOf` t && not (isFull dlgNow)) ->
+            writeIORef (asLastRenderToken st) Nothing >> frame (wipe >> renderScreen st Nothing)
+        _ -> renderScreen st lastToken
+
+renderScreen :: AppState -> Maybe String -> IO ()
+renderScreen st lastToken = do
+    (rawRows, rawCols) <- readIORef (asTermSize st)
+    dlgNow <- readIORef (asDialogMode st)
     case dlgNow of
         Just (DlgFull view) -> renderFull st view rawRows rawCols lastToken
         _ | not (sizeValid rawRows rawCols) -> do
@@ -994,6 +970,7 @@ renderUnlocked st = do
             let warnToken = "warn|" ++ show (rawRows, rawCols, lns)
             when (lastToken /= Just warnToken) $ do
                 writeIORef (asLastRenderToken st) (Just warnToken)
+                writeIORef (asDrawn st) Nothing
                 renderSizeWarning rawRows rawCols lns
           | otherwise -> renderMain st rawRows rawCols lastToken
 
@@ -1020,10 +997,11 @@ renderFull st view rows cols lastToken = do
         token = "full|" ++ show (fvId view, rows, cols, quickHash (unlines drawn))
     when (lastToken /= Just token) $ do
         writeIORef (asLastRenderToken st) (Just token)
-        clearScreen
-        forM_ (zip [1 ..] drawn) $ \(r, line) -> goto r 1 >> putStr line
-        resetSGR
-        hFlush stdout
+        writeIORef (asDrawn st) Nothing
+        frame $ do
+            wipe
+            forM_ (zip [1 ..] drawn) $ \(r, line) -> goto r 1 >> putStr line
+            resetSGR
 
 renderMain :: AppState -> Int -> Int -> Maybe String -> IO ()
 renderMain st rawRows rawCols lastToken = do
@@ -1050,14 +1028,14 @@ renderMain st rawRows rawCols lastToken = do
         mOpen <- readIORef (asMenuOpen st)
         menuIdx <- readIORef (asMenuIndex st)
         dlg <- readIORef (asDialogMode st)
-        dlgBuf <- readIORef (asDialogBuf st)
         mIk <- readIORef (cfgIdentity (asConfig st))
         ownName <- readIORef (cfgDisplayName (asConfig st))
-        regenCb <- readIORef (asRegenCheckbox st)
         inOnNow <- maybe False (const True) <$> readIORef (cfgListenerThread (asConfig st))
         offlineNow <- readIORef (cfgOffline (asConfig st))
         dlgScroll <- readIORef (asDialogScroll st)
-        dialogToken <- dialogTokenLines st dlgBuf regenCb dlg
+        ov <- maybe (pure Nothing) (overlayOf st) dlg
+        let paint = fmap (\o -> paintOverlay lay o dlgScroll) ov
+        drawn <- readIORef (asDrawn st)
         dhtOnNow <- readIORef (cfgDHTEnabled (asConfig st))
         lanOnNow <- readIORef (cfgMDNSEnabled (asConfig st))
         stopNow <- currentReachMode (asConfig st)
@@ -1066,7 +1044,7 @@ renderMain st rawRows rawCols lastToken = do
             -- when a session entered the list since 'syncComposer' read it.
             sel = maybe selected id (shown >>= \(sid, _) -> Map.lookupIndex sid sessions)
             chatH' = lChatH lay
-            contactsH = max 1 (chatH' - lIdentityH lay)
+            contactsH = Layout.contactRows lay
             nSessions = length entries
             selMax = max 0 (nSessions - 1)
             sel' = if sel < 0 then sel else clampInt 0 selMax sel
@@ -1089,27 +1067,26 @@ renderMain st rawRows rawCols lastToken = do
             notice = why <|> if maybe False ((`elem` quiet) . fst) selectedEntry
                 then Just notConfirmedNotice else Nothing
         let leftToken =
-                show (rows, cols, focus, sel', cScroll', maybe False (const True) mIk, regenCb,
+                show (rows, cols, focus, sel', cScroll', maybe False (const True) mIk,
                       sessionTokens, showIdentity, quiet)
             rightToken =
                 show (rows, cols, sel', scroll', inputScroll, inputCursor, focus, richEnabled, buf,
                       pvGen view, pvTotal view, mSelStart, why, notice)
             chromeToken =
-                show (rows, cols, mOpen, menuIdx, dlg, dlgBuf, status, dialogToken, dlgScroll,
+                show (rows, cols, mOpen, menuIdx, fmap paintBox paint, status,
                       privacyTag stopNow dhtOnNow lanOnNow inOnNow offlineNow, separator)
             token =
                 "ok|L:" ++ show (quickHash leftToken) ++ "|R:" ++ show (quickHash rightToken)
                 ++ "|C:" ++ show (quickHash chromeToken) ++ "|I:" ++ show (quickHash identityToken)
-        when (lastToken /= Just token) $ do
+                ++ "|D:" ++ show (quickHash (show paint))
+        when (lastToken /= Just token) $ frame $ do
             writeIORef (asLastRenderToken st) (Just token)
+            writeIORef (asDrawn st) paint
             let (oldL, oldR, oldC, oldI) = parseRenderToken lastToken
-                newL = quickHash leftToken
-                newR = quickHash rightToken
-                newC = quickHash chromeToken
-                newI = quickHash identityToken
-                leftChanged = oldL /= Just newL || oldI /= Just newI
-                rightChanged = oldR /= Just newR
-                chromeChanged = oldC /= Just newC
+                leftChanged = oldL /= Just (quickHash leftToken) || oldI /= Just (quickHash identityToken)
+                rightChanged = oldR /= Just (quickHash rightToken)
+                chromeChanged = oldC /= Just (quickHash chromeToken)
+                background = chromeChanged || leftChanged || rightChanged
             if chromeChanged then do
                 goto 1 1
                 renderMenuBar lay mOpen
@@ -1131,11 +1108,16 @@ renderMain st rawRows rawCols lastToken = do
                     forM_ [0..chatH'-1] $ \row ->
                         renderPaneRowRight lay grid view richEnabled focus row
                     renderInputRow lay grid focus richEnabled buf inputCursor inputScroll mSelStart notice
-            -- Dropdown menu (rendered on top of content)
-            renderOpenDropdown st lay mOpen menuIdx
-            -- Overlays
-            renderOpenDialog st lay dlgBuf dlgScroll regenCb dlg
-            hFlush stdout
+            -- On top of the content: the menu, then the dialog, of which
+            -- only changed rows are written when nothing under it was.
+            when background $ renderOpenDropdown st lay mOpen menuIdx
+            mapM_ (writePaint (if background then Nothing else drawn)) paint
+
+-- | Write the rows of @new@ that @old@ does not already show.
+writePaint :: Maybe Paint -> Paint -> IO ()
+writePaint old new =
+    forM_ (filter (`notElem` maybe [] paintRows old) (paintRows new)) $ \(r, c, text) ->
+        goto r c >> putStr text
 
 -- | Whether messages are saved to the database now: the auto-save setting
 -- with an open database (the status bar's and the locked screen's wording).
@@ -1178,6 +1160,7 @@ renderLockedScreen st = do
         let warnToken = "lock|warn|" ++ show rawRows ++ "|" ++ show rawCols
         when (lastToken /= Just warnToken) $ do
             writeIORef (asLastRenderToken st) (Just warnToken)
+            writeIORef (asDrawn st) Nothing
             renderSizeWarning rawRows rawCols (sizeWarningLines rawCols rawRows False)
     else do
         let (rows, cols) = clampSize rawRows rawCols
@@ -1187,71 +1170,37 @@ renderLockedScreen st = do
         saved <- messagesSavedFlag st
         dlg <- readIORef (asDialogMode st)
         dlgBuf <- readIORef (asDialogBuf st)
+        drawn <- readIORef (asDrawn st)
         let lns = lockScreenLines saved
-            boxLines = lockBoxLines lay lns
-            !token = "lock|" ++ show (rows, cols, status, saved, dlg, length dlgBuf)
+            prompt title = lockedPromptLines status title (length dlgBuf)
+            box = case dlg of
+                Just (DlgPassphrase title _) ->
+                    paintBare (lockOverlayBounds lay (length (prompt title))) title (prompt title)
+                _ -> paintBare (lockOverlayBounds lay (length (lockBoxLines lay lns))) "LOCKED" lns
+            paint = box { paintRows = paintRows box ++ [lockedStatusRow lay status saved] }
+            !token = "lock|" ++ show (rows, cols, quickHash (show paint))
+            -- Same screen and box as last written: no clear.
+            old = if maybe False ("lock|" `isPrefixOf`) lastToken
+                    && fmap paintBox drawn == Just (paintBox paint) then drawn else Nothing
         when (lastToken /= Just token) $ do
             writeIORef (asLastRenderToken st) (Just token)
-            clearScreen
-            case dlg of
-                Just (DlgPassphrase title _) ->
-                    let unlockLines = lockedPromptLines status title (length dlgBuf)
-                    in showBareOverlay (lockOverlayBounds lay (length unlockLines)) title unlockLines
-                _ -> pure ()
-            when (dlg == Nothing) $
-                showBareOverlay (lockOverlayBounds lay (length boxLines)) "LOCKED" lns
-            renderLockedStatusBar lay status saved
-            hFlush stdout
+            writeIORef (asDrawn st) (Just paint)
+            frame $ do
+                when (old == Nothing) wipe
+                writePaint old paint
 
 -- | The locked screen's status bar: LOCKED and the status (the result of
 -- the lock or of the last passphrase) on the left, the two storage words
 -- on the right.
-renderLockedStatusBar :: Layout -> String -> Bool -> IO ()
-renderLockedStatusBar lay status saved = do
-    let totalW = lCols lay
-        grid = mkRenderGrid lay
-        left = if null status then " LOCKED" else " LOCKED \x00B7 " ++ status
-        right = "identity stored on this device \x00B7 "
-            ++ (if saved then "messages saved" else "messages not saved")
-        gap = max 1 (totalW - displayWidth left - displayWidth right - 1)
-    goto (gStatusRow grid) 1; setFg 30; csi "47m"
-    putStr (padR totalW (left ++ replicate gap ' ' ++ right ++ " "))
-    resetSGR
-
--- | Overlay lines of the open dialog, used to build the chrome change token.
-dialogTokenLines :: AppState -> String -> Bool -> Maybe DialogMode -> IO [String]
-dialogTokenLines st dlgBuf regenCb dlg =
-    case dlg of
-        Just DlgHelp -> pure helpOverlayLines
-        Just DlgAbout -> pure aboutOverlayLines
-        Just DlgSettings -> settingsOverlayLines st
-        Just DlgVerify -> verifyOverlayLines st
-        Just (DlgModal m) -> pure (modalLines m)
-        Just DlgNewConn -> pure newConnOverlayLines
-        Just DlgKeys -> keysOverlayLines st
-        Just DlgRegenKey -> regenKeyOverlayLines regenCb
-        Just DlgExportWarn -> pure (exportWarnOverlayLines regenCb)
-        Just DlgExportKeys -> exportKeysOverlayLines st
-        Just DlgPrivacy -> privacyOverlayLines st
-        Just DlgAnnouncedRelays -> announcedRelaysOverlayLines st
-        Just DlgInsertLink -> do
-            txt   <- readIORef (asLinkText st)
-            url   <- readIORef (asLinkUrl st)
-            lf    <- readIORef (asLinkFocus st)
-            pure (insertLinkOverlayLines txt url lf)
-        Just DlgEmojiPicker -> do
-            q    <- readIORef (asEmojiSearch st)
-            cat  <- readIORef (asEmojiCategory st)
-            page <- readIORef (asEmojiPage st)
-            pure (emojiPickerOverlayLines q cat page)
-        Just DlgBridgeSelect -> pure bridgeSelectOverlayLines
-        Just DlgBridgeAuth -> pure bridgeAuthOverlayLines
-        Just DlgBridgeContacts -> pure bridgeContactsOverlayLines
-        Just (DlgPrompt title _) -> pure (promptOverlayLines title dlgBuf)
-        Just (DlgGuide _ lns) -> pure lns
-        Just (DlgPassphrase title _) -> pure (passphraseOverlayLines title (length dlgBuf))
-        Just (DlgFull _) -> pure []  -- drawn by 'renderFull', never here
-        Nothing -> pure []
+lockedStatusRow :: Layout -> String -> Bool -> (Int, Int, String)
+lockedStatusRow lay status saved = (gStatusRow (mkRenderGrid lay), 1, "\ESC[30m\ESC[47m" ++ text ++ "\ESC[0m")
+  where
+    totalW = lCols lay
+    left = if null status then " LOCKED" else " LOCKED \x00B7 " ++ status
+    right = "identity stored on this device \x00B7 "
+        ++ (if saved then "messages saved" else "messages not saved")
+    gap = max 1 (totalW - displayWidth left - displayWidth right - 1)
+    text = padR totalW (left ++ replicate gap ' ' ++ right ++ " ")
 
 -- | Draw the open dropdown menu on top of the frame.
 renderOpenDropdown :: AppState -> Layout -> Maybe MenuTab -> Int -> IO ()
@@ -1261,45 +1210,6 @@ renderOpenDropdown st lay mOpen menuIdx =
             waiting <- Map.size <$> readIORef (cfgRequests (asConfig st))
             renderDropdown lay tab menuIdx waiting
         Nothing  -> pure ()
-
--- | Draw the open dialog overlay on top of the frame.
-renderOpenDialog :: AppState -> Layout -> String -> Int -> Bool -> Maybe DialogMode -> IO ()
-renderOpenDialog st lay dlgBuf dlgScroll regenCb dlg =
-    case dlg of
-        Just DlgHelp     -> renderHelpOverlay lay dlgScroll
-        Just DlgAbout    -> renderAboutOverlay lay dlgScroll
-        Just DlgKeys     -> renderKeysOverlay lay st dlgScroll
-        Just DlgSettings -> renderSettingsOverlay lay st dlgScroll
-        Just DlgNewConn  -> renderNewConnOverlay lay dlgScroll
-        Just DlgVerify   -> renderVerifyOverlay lay st dlgScroll
-        -- Red for the identity warning only.
-        Just (DlgModal m)
-            | "identity-" `isPrefixOf` mdId m -> showModalOverlay lay (mdTitle m) (modalLines m) dlgScroll 31
-            | otherwise -> showModalOverlay lay (mdTitle m) (modalLines m) dlgScroll 35
-        Just DlgRegenKey -> renderRegenKeyOverlay lay st dlgScroll
-        Just DlgExportWarn ->
-            showOverlayColoredScrolled lay "Export Warning" (exportWarnOverlayLines regenCb) dlgScroll 31
-        Just DlgExportKeys -> do
-            lns <- exportKeysOverlayLines st
-            showOverlayScrolled lay "Export Identity Keys" lns dlgScroll
-        Just DlgPrivacy -> do
-            lns <- privacyOverlayLines st
-            showOverlayScrolled lay "Privacy (F5)" lns dlgScroll
-        Just DlgAnnouncedRelays -> do
-            lns <- announcedRelaysOverlayLines st
-            showOverlayScrolled lay "Announced relays" lns dlgScroll
-        Just DlgInsertLink   -> renderInsertLinkOverlay lay st dlgScroll
-        Just DlgEmojiPicker  -> renderEmojiPickerOverlay lay st dlgScroll
-        Just DlgBridgeSelect   -> renderBridgeSelectOverlay lay dlgScroll
-        Just DlgBridgeAuth     -> renderBridgeAuthOverlay lay dlgScroll
-        Just DlgBridgeContacts -> renderBridgeContactsOverlay lay dlgScroll
-        Just (DlgPrompt title _) ->
-            renderPromptOverlay lay title dlgBuf dlgScroll
-        Just (DlgGuide title lns) -> showOverlayScrolled lay title lns dlgScroll
-        Just (DlgPassphrase title _) ->
-            showOverlayScrolled lay title (passphraseOverlayLines title (length dlgBuf)) dlgScroll
-        Just (DlgFull _) -> pure ()
-        Nothing -> pure ()
 
 sessionRenderToken :: (SessionId, SessionInfo) -> IO String
 sessionRenderToken (sid, si) = do

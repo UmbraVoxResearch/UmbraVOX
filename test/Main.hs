@@ -205,12 +205,14 @@ import qualified Test.TUI.Handshake as TUIHandshake
 import qualified Test.TUI.HandshakeEdge as TUIHandshakeEdge
 import qualified Test.TUI.Input as TUIInput
 import qualified Test.TUI.Paths as TUIPaths
+import qualified Test.TUI.Redraw as TUIRedraw
 import qualified Test.TUI.Render as TUIRender
 import qualified Test.TUI.Composer as TUIComposer
 import qualified Test.TUI.UxContract as TUIUxContract
 import qualified Test.TUI.Confirm as TUIConfirm
 import qualified Test.TUI.Ascii as TUIAscii
 import qualified Test.TUI.Screens as TUIScreens
+import qualified Test.TUI.Scroll as TUIScroll
 import qualified Test.TUI.ChatWrap as TUIChatWrap
 import qualified Test.TUI.Delivery as TUIDelivery
 import qualified Test.App.ReviewMark as ReviewMark
@@ -648,6 +650,8 @@ coreSuites =
     , Suite "codegen" Codegen.runTests
     , Suite "tui-types" TUITypes.runTests
     , Suite "tui-render" TUIRender.runTests
+    , Suite "tui-redraw" TUIRedraw.runTests
+    , Suite "tui-scroll" TUIScroll.runTests
     , Suite "composer" TUIComposer.runTests
     , Suite "tui-screens" TUIScreens.runTests
     , Suite "tui-chat-wrap" TUIChatWrap.runTests

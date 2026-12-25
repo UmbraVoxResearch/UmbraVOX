@@ -152,6 +152,8 @@ hardening-soak
 [tui-tools] scope=mvp deadline=900
 tui-types
 tui-render
+tui-redraw
+tui-scroll
 composer
 tui-screens
 tui-chat-wrap

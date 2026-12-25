@@ -141,6 +141,7 @@ testDlgHelpScrollbarDrag = do
         Nothing -> assertEq "DlgHelp scrollbar drag precondition" True False
         Just (sbCol, trackTop, trackBot) -> do
             let row = trackTop + max 0 ((trackBot - trackTop) `div` 2)
+            handleNormal st (KeyMouseLeft trackTop sbCol)
             handleMouseDrag st row sbCol
             off <- readIORef (asDialogScroll st)
             assertEq "DlgHelp scrollbar drag updates offset" True (off > 0)

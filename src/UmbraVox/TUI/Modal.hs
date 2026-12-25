@@ -15,7 +15,7 @@ module UmbraVox.TUI.Modal
 import Data.IORef (modifyIORef', readIORef, writeIORef)
 import Data.List (findIndex, isInfixOf)
 
-import UmbraVox.TUI.Dialog (DialogView(..), overlayBounds, viewButtonAt, wrapOverlayLines, wrapWidth)
+import UmbraVox.TUI.Dialog (DialogView(..), overlay, overlayView, viewButtonAt)
 import UmbraVox.TUI.Types
 
 -- | The button labels, in the order the keyboard walks them.
@@ -55,8 +55,9 @@ modalKey st close m key = case key of
             next = m { mdSelected = Just chosen }
         writeIORef (asDialogMode st) (Just (DlgModal next))
         lay <- readIORef (asLayout st)
-        let rows = wrapOverlayLines (wrapWidth lay) (modalLines next)
-            (_, _, _, h) = overlayBounds lay (length rows)
+        let view = overlayView lay (overlay (mdTitle next) (modalLines next)) 0
+            rows = map snd (dvRows view)
+            (_, _, _, h) = dvBox view
             follow off i = max (i + 1 - (h - 2)) (min i off)
         mapM_ (modifyIORef' (asDialogScroll st) . flip follow) (findIndex ("*[ " `isInfixOf`) rows)
 

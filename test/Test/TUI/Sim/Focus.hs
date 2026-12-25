@@ -112,6 +112,8 @@ testMouseDragScrollsChatHistory = do
     let lay = calcTestLayout
         (chatRow0, _, _, _) = Layout.chatPaneBounds lay
         sbCol = lCols lay - 1
+        chatBottom = chatRow0 + lChatH lay - 1
+    handleNormal st (KeyMouseLeft chatBottom sbCol)
     handleMouseDrag st chatRow0 sbCol
     off <- readIORef (asChatScroll st)
     assertEq "mouse drag scrolls chat history" True (off > 0)
@@ -122,8 +124,9 @@ testMouseDragScrollsInputOverflow = do
     writeIORef (asFocus st) ChatPane
     writeIORef (asInputBuf st) (replicate 400 'x')
     let lay = calcTestLayout
-        (inputRow0, _, _, _) = Layout.inputEntryBounds lay
+        (inputRow0, _, _, inputH) = Layout.inputEntryBounds lay
         sbCol = lCols lay - 1
+    handleNormal st (KeyMouseLeft (inputRow0 + inputH - 1) sbCol)
     handleMouseDrag st inputRow0 sbCol
     off <- readIORef (asInputScroll st)
     assertEq "mouse drag scrolls input overflow" True (off > 0)

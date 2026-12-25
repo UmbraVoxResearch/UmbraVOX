@@ -5,12 +5,12 @@ module UmbraVox.TUI.Terminal
     , hideCursor, showCursor
     , setFg, resetSGR, bold, inverse
     , padR, isPfx
-    , withRawMode
+    , withRawMode, frame, mouseOff
       -- * Terminal size
     , getTermSize
     ) where
 
-import Control.Exception (catch, SomeException, throw)
+import Control.Exception (bracket_, catch, SomeException, throw)
 import Text.Read (readMaybe)
 import Control.Monad (void)
 import System.IO (hFlush, stdout, stdin, hSetBuffering, BufferMode(..),
@@ -41,11 +41,10 @@ withRawMode act = do
     void (readProcess "stty" ["-F", "/dev/tty", "-ixon", "-ixoff", "raw", "-echo"] "" `catch`
           (\(_ :: SomeException) -> pure ""))
     hideCursor
-    -- Enable xterm mouse reporting when supported:
-    -- 1000 = click press/release, 1006 = SGR extended coordinates.
-    -- 2004 = bracketed paste: a paste arrives marked as one.
-    putStr "\ESC[?1000h\ESC[?1006h\ESC[?2004h"
+    putStr mouseOn
     hFlush stdout
+    -- A frame goes out in one flush ('frame').
+    hSetBuffering stdout (BlockBuffering (Just 262144))
     hSetBuffering stdin NoBuffering
     hSetEcho stdin False
     result <- act `catch` (\(e :: SomeException) -> do
@@ -56,15 +55,27 @@ withRawMode act = do
   where
     cleanup = do
         -- Disable mouse reporting before restoring line mode.
-        putStr "\ESC[?2004l\ESC[?1006l\ESC[?1000l"
+        putStr mouseOff
         showCursor
         putStr "\ESC[?25h"  -- ensure cursor visible
         hFlush stdout
+        hSetBuffering stdout LineBuffering
         -- Restore terminal FIRST via stty before changing Haskell buffering
         void (readProcess "stty" ["-F", "/dev/tty", "sane", "echo", "ixon"] "" `catch`
               (\(_ :: SomeException) -> pure ""))
         hSetBuffering stdin LineBuffering
         hSetEcho stdin True
+
+-- | xterm mouse reporting: 1000 click and release, 1002 motion while a
+-- button is held, 1006 SGR coordinates; 2004 marks a paste as one.
+mouseOn, mouseOff :: String
+mouseOn = "\ESC[?1000h\ESC[?1002h\ESC[?1006h\ESC[?2004h"
+mouseOff = "\ESC[?2004l\ESC[?1006l\ESC[?1002l\ESC[?1000l"
+
+-- | One screen update: the terminal shows it whole (synchronized output,
+-- ignored by terminals without it) and it is flushed once, at the end.
+frame :: IO a -> IO a
+frame = bracket_ (csi "?2026h") (csi "?2026l" >> hFlush stdout)
 
 -- Terminal size detection -------------------------------------------------
 getTermSize :: IO (Int, Int)  -- (rows, cols)

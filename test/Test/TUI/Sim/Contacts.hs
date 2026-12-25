@@ -7,7 +7,7 @@ import Test.Util (assertEq)
 import Test.TUI.Sim.Util
 import UmbraVox.TUI.Types
 import UmbraVox.TUI.Input (handleContact, handleNormal)
-import UmbraVox.TUI.Layout (calcLayout)
+import UmbraVox.TUI.Layout (calcLayout, contactRows)
 import qualified UmbraVox.TUI.Layout as Layout
 
 runTests :: IO Bool
@@ -92,7 +92,7 @@ testContactPageDownUsesResponsiveVisibleRows = do
     st <- mkTestState
     mapM_ (\i -> addTestSession (asConfig st) ("peer-" ++ show i)) [1 .. 20 :: Int]
     let lay = calcLayout 24 80
-        visRows = max 1 (lChatH lay - lIdentityH lay)
+        visRows = contactRows lay
     writeIORef (asLayout st) lay
     writeIORef (asSelected st) 0
     handleContact st KeyPageDown
@@ -104,7 +104,7 @@ testContactPageUpUsesResponsiveVisibleRows = do
     st <- mkTestState
     mapM_ (\i -> addTestSession (asConfig st) ("peer-" ++ show i)) [1 .. 20 :: Int]
     let lay = calcLayout 24 80
-        visRows = max 1 (lChatH lay - lIdentityH lay)
+        visRows = contactRows lay
     writeIORef (asLayout st) lay
     writeIORef (asSelected st) 15
     handleContact st KeyPageUp
@@ -116,7 +116,7 @@ testContactPageDownAdjustsContactScroll = do
     st <- mkTestState
     mapM_ (\i -> addTestSession (asConfig st) ("peer-" ++ show i)) [1 .. 60 :: Int]
     let lay = calcLayout 24 80
-        visRows = max 1 (lChatH lay - lIdentityH lay)
+        visRows = contactRows lay
         expectedSel = visRows
         expectedOff = max 0 (expectedSel - visRows + 1)
     writeIORef (asLayout st) lay

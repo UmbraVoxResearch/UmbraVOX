@@ -309,6 +309,9 @@ library
       UmbraVox.TUI.RichText
       UmbraVox.TUI.ChatWrap
       UmbraVox.App.Delivery
+      UmbraVox.TUI.Overlay
+      UmbraVox.TUI.Scrollbar
+      UmbraVox.TUI.Scrolling
       UmbraVox.TUI.Terminal
       UmbraVox.TUI.Layout
       UmbraVox.TUI.LayoutGrid
@@ -822,6 +825,7 @@ test-suite umbravox-test
     Test.Chat.OutboundQueue
     Test.Codegen
     Test.TUI.Types
+    Test.TUI.Redraw
     Test.TUI.Render
     Test.TUI.Composer
     Test.TUI.EntryPoints
@@ -829,6 +833,7 @@ test-suite umbravox-test
     Test.TUI.Confirm
     Test.TUI.Ascii
     Test.TUI.Screens
+    Test.TUI.Scroll
     Test.TUI.ChatWrap
     Test.TUI.Delivery
     Test.TUI.Input

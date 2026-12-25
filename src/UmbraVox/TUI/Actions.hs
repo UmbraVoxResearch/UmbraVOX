@@ -28,6 +28,7 @@ import System.IO (hFlush, stdout, stdin, hSetBuffering, hSetEcho, BufferMode(..)
 import System.Process (readProcess)
 import UmbraVox.TUI.Types
 import UmbraVox.TUI.Draft (dropDrafts, syncComposer)
+import UmbraVox.TUI.Terminal (mouseOff)
 import UmbraVox.TUI.Render (clearScreen, goto, showCursor)
 import UmbraVox.TUI.Handshake (genIdentity)
 import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
@@ -189,7 +190,7 @@ quitApp st = do
     logEvent cfg "app.quit" [("result", "quit")]
     -- Restore terminal to sane state before exiting
     clearScreen; goto 1 1; showCursor
-    putStr "\ESC[?2004l"
+    putStr mouseOff
     hSetBuffering stdin LineBuffering
     hSetEcho stdin True
     void (readProcess "stty" ["-F", "/dev/tty", "sane"] "" `catch`

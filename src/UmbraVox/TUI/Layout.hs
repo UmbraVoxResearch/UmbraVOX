@@ -2,6 +2,7 @@
 module UmbraVox.TUI.Layout
     ( clampSize, sizeValid, calcLayout, dropdownCol, inputAreaRows
     , chatPaneBounds, contactsPaneBounds, contactsToolbarLabels, actionsPaneBounds, inputToolbarBounds, inputEntryBounds
+    , contactRows
     ) where
 
 import UmbraVox.TUI.Constants
@@ -144,3 +145,8 @@ contactsToolbarLabels width
     top = ["[ New ]", "[ Rename ]"]
     bottom = ["[ Browse ]", "[ Verify ]"]
     fits labels = length (unwords labels) <= width
+
+-- | The rows of the contact list: what the pane leaves above the identity
+-- panel and the toolbar with its separator line.
+contactRows :: Layout -> Int
+contactRows lay = max 1 (lChatH lay - lIdentityH lay - 1 - length (contactsToolbarLabels (lLeftW lay - 2)))

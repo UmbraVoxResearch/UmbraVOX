@@ -78,6 +78,8 @@ mkTestState = do
         <*> newIORef emptyComposer
         <*> newIORef []          -- asArrivals
         <*> newIORef emptyPaneCache
+        <*> newIORef Nothing     -- asDrawn
+        <*> newIORef Nothing     -- asDrag
 
 -- | 'mkTestState' with a live row selected: the composer takes text only
 -- then (R21).

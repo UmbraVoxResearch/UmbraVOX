@@ -8,7 +8,7 @@ module UmbraVox.TUI.Dialog
     , lockOverlayBounds
     , lockBoxLines
     , lockButtonAtLine
-    , showBareOverlay
+    , Overlay(..), overlay, paintOverlay, paintBare
     , passphraseOverlayLines, lockedPassphraseLines
     , overlayScrollbarBounds
     , wrapOverlayLines
@@ -16,32 +16,20 @@ module UmbraVox.TUI.Dialog
     , settingsTabs
     , settingsTabAt
     , settingsTabLabels
-    , showOverlay
-    , showWarningOverlay
-    , showOverlayScrolled, showOverlayColoredScrolled, showModalOverlay
-    , DialogView(..), dialogView, viewLineAt, viewRowAt, viewButtonAt, viewFooterAt
+    , DialogView(..), dialogView, overlayView, viewLineAt, viewRowAt, viewButtonAt, viewFooterAt
     , helpOverlayLines, aboutOverlayLines, newConnOverlayLines
-    , renderHelpOverlay, renderAboutOverlay, renderNewConnOverlay, renderVerifyOverlay
-    , renderSettingsOverlay, renderKeysOverlay
     , keysOverlayLines, verifyOverlayLines, promptOverlayLines
     , settingsOverlayLines
-    , regenKeyOverlayLines, renderRegenKeyOverlay
-    , exportWarnOverlayLines, exportKeysOverlayLines
+    , regenKeyOverlayLines, exportWarnOverlayLines, exportKeysOverlayLines
     , privacyOverlayLines, privacySettingLabel
     , announcedRelaysOverlayLines
-    , renderPromptOverlay
     , renderDropdown
     , insertLinkOverlayLines
-    , renderInsertLinkOverlay
     , emojiPickerOverlayLines
-    , renderEmojiPickerOverlay
     , pluginsTabLines
     , bridgeSelectOverlayLines
-    , renderBridgeSelectOverlay
     , bridgeAuthOverlayLines
-    , renderBridgeAuthOverlay
     , bridgeContactsOverlayLines
-    , renderBridgeContactsOverlay
     , discoverySourceLabel
     , lockedPromptLines
     ) where
@@ -52,7 +40,6 @@ import Data.IORef (readIORef)
 import Data.Char (toLower, toUpper, isSpace)
 import Data.List (dropWhileEnd, intercalate, isPrefixOf, isSuffixOf)
 import Numeric (showHex)
-import System.IO (hFlush, stdout)
 import UmbraVox.App.Relays (relayCount)
 import UmbraVox.App.Capabilities (Capability(..), capabilityAllowed)
 import UmbraVox.ReviewMark (reviewNoticeLines)
@@ -79,6 +66,7 @@ import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..))
 import qualified Data.Set as Set
 import qualified UmbraVox.Version
 import UmbraVox.TUI.Types
+import UmbraVox.TUI.Scrollbar (Bar(..), barGlyph)
 import UmbraVox.TUI.Contacts.View (nameAfterAccept)
 import Data.Maybe (fromMaybe, listToMaybe)
 import UmbraVox.App.LanConsent (lanShown)
@@ -162,10 +150,38 @@ viewOf boundsFor width lns scroll =
 dialogView :: Layout -> [String] -> Int -> DialogView
 dialogView lay = viewOf (overlayBounds lay) (wrapWidth lay)
 
+-- | The view of a dialog with its title.  A title that does not fit the top
+-- border stands in the first rows of the body, which belong to no line
+-- (index -1).
+overlayView :: Layout -> Overlay -> Int -> DialogView
+overlayView lay ov scroll
+    | titleFits lay (ovTitle ov) = dialogView lay (ovLines ov) scroll
+    | otherwise = DialogView box rows (max 0 (min (length rows - (h - 2)) scroll)) (length (ovLines ov) - 1)
+  where
+    title = [ (-1, l) | l <- wrapOverlayLine (wrapWidth lay) (ovTitle ov) ++ [""] ]
+    rows = title ++ dvRows (dialogView lay (ovLines ov) 0)
+    box@(_, _, _, h) = overlayBounds lay (length rows)
+
+-- | Whether the top border holds the title and a space before [X].
+titleFits :: Layout -> String -> Bool
+titleFits lay title = displayWidth title <= w - 9
+  where
+    (_, _, w, _) = overlayBounds lay 0
+
+-- | What the border says of a title that stands in the body.
+borderTitle :: Layout -> String -> String
+borderTitle lay title
+    | titleFits lay title = title
+    | not (null start) && titleFits lay start = start
+    | otherwise = "Details"
+  where
+    start = dropWhileEnd isSpace (takeWhile (`notElem` (",(:" :: String)) title)
+
 -- | The wrapped line drawn at a screen position, if any.
 viewLineAt :: DialogView -> Int -> Int -> Maybe Int
 viewLineAt v row col
-    | row > r0 && row < r0 + h - 1, col > c0 && col < c0 + w - 1, ix < length (dvRows v) = Just ix
+    | row > r0 && row < r0 + h - 1, col > c0 && col < c0 + w - 1, ix < length (dvRows v)
+    , fst (dvRows v !! ix) >= 0 = Just ix
     | otherwise = Nothing
   where
     (r0, c0, w, h) = dvBox v
@@ -310,31 +326,17 @@ settingsTabLabels = map settingsTabLabel settingsTabs
 settingsTabAt :: Int -> SettingsTab
 settingsTabAt ix = settingsTabs !! min (max 0 ix) (length settingsTabs - 1)
 
-showOverlay :: Layout -> String -> [String] -> IO ()
-showOverlay lay title lns = showOverlayScrolled lay title lns 0
+-- | A dialog's text and the look of its box.
+data Overlay = Overlay
+    { ovTitle :: String
+    , ovLines :: [String]
+    , ovColor :: Int     -- ^ of the borders
+    , ovHint  :: String  -- ^ keys named in the bottom border
+    }
 
--- | Show a warning-styled overlay (red borders).
-showWarningOverlay :: Layout -> String -> [String] -> IO ()
-showWarningOverlay lay title lns = showOverlayColoredScrolled lay title lns 0 31
-
--- | Render a modal overlay dialog box with optional vertical scrolling.
--- 'scrollOff' is the number of content lines to skip from the top.
--- Scroll indicators (\x25b2/\x25bc) appear in the left border margin when
--- more content exists above or below the visible window.
--- A "Lines N-M of T" label is shown in the bottom border when the content
--- does not fit on screen.
--- When content exceeds the visible area a scrollbar track (│) and thumb (█)
--- are drawn on the rightmost content column inside the right border.
-showOverlayScrolled :: Layout -> String -> [String] -> Int -> IO ()
-showOverlayScrolled lay title lns scrollOff = showOverlayColoredScrolled lay title lns scrollOff 35
-
-showOverlayColoredScrolled :: Layout -> String -> [String] -> Int -> Int -> IO ()
-showOverlayColoredScrolled = showOverlayHinted ""
-
--- | A 'Modal': its keys stand in the bottom border, since nothing is
--- selected when it opens.
-showModalOverlay :: Layout -> String -> [String] -> Int -> Int -> IO ()
-showModalOverlay = showOverlayHinted "Tab: choose  Enter: press  Esc: close"
+-- | A plain dialog.
+overlay :: String -> [String] -> Overlay
+overlay title lns = Overlay title lns 35 ""
 
 -- | The bottom border, @w@ columns between the corners: the hint where it
 -- fits beside the position label.
@@ -345,81 +347,60 @@ overlayFooter w hint pos = left ++ replicate (max 0 (w - displayWidth left - dis
         | null hint || displayWidth hint + 3 + displayWidth pos > w = ""
         | otherwise = "\x2500 " ++ hint ++ " "
 
-showOverlayHinted :: String -> Layout -> String -> [String] -> Int -> Int -> IO ()
-showOverlayHinted hint lay title lns scrollOff color = do
-    let view = dialogView lay lns scrollOff
-        wrapped = map snd (dvRows view)
-        totalLines = length wrapped
-        (r0, c0, w, h) = dvBox view
-        innerW = w - 2
-        contentH = h - 2  -- rows available for content (inside top/bottom borders)
-        off = dvOffset view
-        maxOff   = max 0 (totalLines - contentH)
-        -- Slice the visible window
-        visible  = take contentH (drop off wrapped ++ repeat "")
-        -- Scroll indicator state
-        canScrollUp   = off > 0
-        canScrollDown = off + contentH < totalLines
-        needsScrollbar = totalLines > contentH
-        -- Scrollbar geometry
-        trackH   = contentH
-        thumbSz  = max 1 (trackH * contentH `div` max 1 totalLines)
-        thumbPos = if maxOff == 0 then 0
-                   else off * (trackH - thumbSz) `div` max 1 maxOff
-        -- Text area is narrowed by 1 when the scrollbar is shown
-        textW = if needsScrollbar then innerW - 2 else innerW - 1
-        -- Top border: ┌─ Title ──────────[X]┐
-        closeText = "[X]"
-        titleSeg  = "\x2500 " ++ trimToWidth (max 0 (innerW - 7)) title ++ " "
-        fillLen   = max 0 (innerW - displayWidth titleSeg - displayWidth closeText)
-        top = "\x250C" ++ titleSeg
-              ++ replicate fillLen '\x2500'
-              ++ closeText ++ "\x2510"
-        -- Bottom border: show position label when content exceeds dialog height
-        posLabel
-            | totalLines > contentH = " Lines " ++ show (off + 1) ++ "-"
-                                      ++ show (min totalLines (off + contentH))
-                                      ++ " of " ++ show totalLines ++ " "
-            | otherwise = ""
-        bot = "\x2514" ++ overlayFooter innerW hint posLabel ++ "\x2518"
-        -- Content rows: indicator + text + scrollbar placeholder + right border
-        mkRow i l =
-            let indicator
-                    | i == 0 && canScrollUp              = "\x25b2"  -- ▲
-                    | i == contentH - 1 && canScrollDown = "\x25bc"  -- ▼
-                    | otherwise                          = " "
-                -- scrollbar column placeholder (overdrawn after the loop)
-                sbPlaceholder = if needsScrollbar then " " else ""
-            in "\x2502" ++ indicator ++ padR textW (trimToWidth textW l) ++ sbPlaceholder ++ "\x2502"
-        ovRows = zipWith mkRow [0 :: Int ..] visible
-    forM_ (zip [0..] (top : ovRows ++ [bot])) $ \(i,line) ->
-        goto (r0+i) c0 >> setFg color >> bold >> putStr line >> resetSGR
-    -- Overdraw the scrollbar column with distinct colours.
-    when needsScrollbar $
-        forM_ [0..contentH-1] $ \i -> do
-            goto (r0 + 1 + i) (c0 + w - 2)
-            if i >= thumbPos && i < thumbPos + thumbSz
-                then setFg 37 >> bold >> putStr "\x2588" >> resetSGR  -- bright white thumb █
-                else csi "2m" >> setFg 37 >> putStr "\x2502" >> resetSGR  -- dim track │
-    hFlush stdout
+-- | The box of a dialog scrolled to @scrollOff@, one string to a screen row.
+-- Scroll marks stand in the left margin, the position in the bottom border,
+-- and a scrollbar in the last column when the text does not fit.
+paintOverlay :: Layout -> Overlay -> Int -> Paint
+paintOverlay lay ov scrollOff = Paint (dvBox view) (zip3 [r0 ..] (repeat c0) (top : body ++ [bot]))
+  where
+    view = overlayView lay ov scrollOff
+    wrapped = map snd (dvRows view)
+    total = length wrapped
+    (r0, c0, w, h) = dvBox view
+    innerW = w - 2
+    contentH = h - 2
+    off = dvOffset view
+    scrolls = total > contentH
+    scrollbar = Bar (c0 + w - 2) (r0 + 1) contentH total off
+    textW = if scrolls then innerW - 2 else innerW - 1
+    closeText = "[X]"
+    titleSeg = "\x2500 " ++ borderTitle lay (ovTitle ov) ++ " "
+    fillLen = max 0 (innerW - displayWidth titleSeg - displayWidth closeText - 1)
+    ink s = "\ESC[" ++ show (ovColor ov) ++ "m\ESC[1m" ++ s ++ "\ESC[0m"
+    top = ink ("\x250C" ++ titleSeg ++ replicate fillLen '\x2500' ++ " " ++ closeText ++ "\x2510")
+    pos
+        | scrolls = " Lines " ++ show (off + 1) ++ "-" ++ show (min total (off + contentH))
+            ++ " of " ++ show total ++ " "
+        | otherwise = ""
+    bot = ink ("\x2514" ++ overlayFooter innerW (ovHint ov) pos ++ "\x2518")
+    body = zipWith row [0 ..] (take contentH (drop off wrapped ++ repeat ""))
+    row :: Int -> String -> String
+    row i l = ink ("\x2502" ++ mark i ++ padR textW (trimToWidth textW l)) ++ bar i ++ ink "\x2502"
+    mark i
+        | i == 0 && off > 0 = "\x25b2"
+        | i == contentH - 1 && off + contentH < total = "\x25bc"
+        | otherwise = " "
+    bar i
+        | not scrolls = ""
+        | barGlyph scrollbar i == '\x2588' = "\ESC[37m\ESC[1m\x2588\ESC[0m"
+        | otherwise = "\ESC[2m\ESC[37m\x2502\ESC[0m"
 
 -- | A box at @bounds@ without the [X] of a dialog (WF-09: the locked
 -- screen has nothing to close; its ways out are Unlock and Quit).  The
 -- lines are wrapped to the box as 'lockBoxLines' does, and the rows have
 -- the overlay's geometry, so 'lockButtonAtLine' finds the buttons.
-showBareOverlay :: (Int, Int, Int, Int) -> String -> [String] -> IO ()
-showBareOverlay (r0, c0, w, h) title lns = do
-    let innerW = w - 2
-        textW = innerW - 1
-        wrapped = wrapOverlayLines (max 1 (w - 3)) lns
-        titleSeg = "\x2500 " ++ trimToWidth (max 0 (innerW - 4)) title ++ " "
-        top = "\x250C" ++ titleSeg ++ replicate (max 0 (innerW - displayWidth titleSeg)) '\x2500' ++ "\x2510"
-        bot = "\x2514" ++ replicate innerW '\x2500' ++ "\x2518"
-        content = take (h - 2) (map (\l -> "\x2502 " ++ padR textW (trimToWidth textW l) ++ "\x2502")
-                              (wrapped ++ repeat ""))
-    forM_ (zip [0 :: Int ..] (top : content ++ [bot])) $ \(i, line) ->
-        goto (r0 + i) c0 >> setFg 31 >> bold >> putStr line >> resetSGR
-    hFlush stdout
+paintBare :: (Int, Int, Int, Int) -> String -> [String] -> Paint
+paintBare box@(r0, c0, w, h) title lns = Paint box (zip3 [r0 ..] (repeat c0) (map ink (top : content ++ [bot])))
+  where
+    innerW = w - 2
+    textW = innerW - 1
+    wrapped = wrapOverlayLines (max 1 (w - 3)) lns
+    titleSeg = "\x2500 " ++ trimToWidth (max 0 (innerW - 4)) title ++ " "
+    top = "\x250C" ++ titleSeg ++ replicate (max 0 (innerW - displayWidth titleSeg)) '\x2500' ++ "\x2510"
+    bot = "\x2514" ++ replicate innerW '\x2500' ++ "\x2518"
+    content = take (h - 2) (map (\l -> "\x2502 " ++ padR textW (trimToWidth textW l) ++ "\x2502")
+                          (wrapped ++ repeat ""))
+    ink s = "\ESC[31m\ESC[1m" ++ s ++ "\ESC[0m"
 
 wrapOverlayLines :: Int -> [String] -> [String]
 wrapOverlayLines width = concatMap (wrapOverlayLine width)
@@ -566,9 +547,6 @@ helpOverlayLines =
     identityMenuHelp
         | capabilityAllowed CapIdentityExport = "Identity menu  (my identity, name, card, lock, reset, export)"
         | otherwise = "Identity menu  (my identity, name, card, lock, reset)"
-
-renderHelpOverlay :: Layout -> Int -> IO ()
-renderHelpOverlay lay scrollOff = showOverlayScrolled lay "Help" helpOverlayLines scrollOff
 
 -- | The About text claims only what the active profile offers (UX
 -- contract, REV-D1: "claims limited to the strict profile"), and names the
@@ -777,9 +755,6 @@ apacheLicenseLines =
     , "END OF TERMS AND CONDITIONS"
     ]
 
-renderAboutOverlay :: Layout -> Int -> IO ()
-renderAboutOverlay lay scrollOff = showOverlayScrolled lay "About UmbraVOX" aboutOverlayLines scrollOff
-
 -- | The group choice is offered only where the profile allows groups
 -- (excluded from the strict MVP profile until release R3.1, S1).
 newConnOverlayLines :: [String]
@@ -797,9 +772,6 @@ newConnOverlayLines =
              , "[ Private ]  [ Single ]  [ Cancel ]" ])
   where
     groupsOffered = capabilityAllowed CapGroups
-
-renderNewConnOverlay :: Layout -> Int -> IO ()
-renderNewConnOverlay lay scrollOff = showOverlayScrolled lay "New Conversation" newConnOverlayLines scrollOff
 
 verifyOverlayLines :: AppState -> IO [String]
 verifyOverlayLines st = do
@@ -857,16 +829,6 @@ verifyPinnedLines cfg ik sid peer = do
             , "Safety number unavailable: this session is not pinned to a contact."
             , "", "[ Close ]" ]
 
-renderVerifyOverlay :: Layout -> AppState -> Int -> IO ()
-renderVerifyOverlay lay st scrollOff = do
-    lns <- verifyOverlayLines st
-    showOverlayScrolled lay "Verify Keys" lns scrollOff
-
-renderSettingsOverlay :: Layout -> AppState -> Int -> IO ()
-renderSettingsOverlay lay st scrollOff = do
-    lns <- settingsOverlayLines st
-    showOverlayScrolled lay "Preferences" lns scrollOff
-
 settingsOverlayLines :: AppState -> IO [String]
 settingsOverlayLines st = do
     tabIx     <- readIORef (asDialogTab st)
@@ -902,6 +864,7 @@ settingsOverlayLines st = do
         [ ""
         , " Press Left/Right to switch tabs"
         , " Press 0-9/a/b/c to change, Esc to close"
+        , ""
         , "[ Close ]" ]
 
 data SettingsCtx = SettingsCtx
@@ -1183,11 +1146,6 @@ pluginsTabLines reg =
        , " Press 1-5 to toggle. Enabling auto-resolves dependencies."
        ]
 
-renderKeysOverlay :: Layout -> AppState -> Int -> IO ()
-renderKeysOverlay lay st scrollOff = do
-    lns <- keysOverlayLines st
-    showOverlayScrolled lay "Identity & Keys" lns scrollOff
-
 keysOverlayLines :: AppState -> IO [String]
 keysOverlayLines st = do
     mIk <- readIORef (cfgIdentity (asConfig st))
@@ -1436,10 +1394,6 @@ lockedPromptLines status title n =
     [ "Wrong passphrase: still locked." | "Wrong passphrase" `isPrefixOf` status ]
     ++ lockedPassphraseLines title n
 
-renderPromptOverlay :: Layout -> String -> String -> Int -> IO ()
-renderPromptOverlay lay title buf scrollOff =
-    showOverlayScrolled lay title (promptOverlayLines title buf) scrollOff
-
 -- | Lines for the key-regeneration confirmation dialog.
 -- The checkbox state is shown inline; the "Yes" button is only labelled
 -- actionable when the checkbox is checked.
@@ -1464,12 +1418,6 @@ regenKeyOverlayLines checked =
         | checked   = "[ Yes, Reset ]  [ Cancel ]"
         | otherwise = "  (check the box to enable)   [ Cancel ]"
 
-renderRegenKeyOverlay :: Layout -> AppState -> Int -> IO ()
-renderRegenKeyOverlay lay st scrollOff = do
-    checked <- readIORef (asRegenCheckbox st)
-    lns <- regenKeyOverlayLines checked
-    showOverlayColoredScrolled lay "Reset Identity" lns scrollOff 31  -- red warning
-
 -- | Lines for the Insert Link modal.
 -- focusIx: 0=Text field, 1=URL field, 2=Insert btn, 3=Cancel btn.
 insertLinkOverlayLines :: String -> String -> Int -> [String]
@@ -1488,14 +1436,6 @@ insertLinkOverlayLines linkText linkUrl focusIx =
     markBtn bi label
         | bi == focusIx = "*" ++ label ++ "*"
         | otherwise     = label
-
-renderInsertLinkOverlay :: Layout -> AppState -> Int -> IO ()
-renderInsertLinkOverlay lay st scrollOff = do
-    txt   <- readIORef (asLinkText st)
-    url   <- readIORef (asLinkUrl st)
-    focus <- readIORef (asLinkFocus st)
-    let lns = insertLinkOverlayLines txt url focus
-    showOverlayScrolled lay "Insert Link" lns scrollOff
 
 -- Emoji Picker ------------------------------------------------------------
 
@@ -1560,14 +1500,6 @@ emojiPickerOverlayLines searchQuery catIx pageIx =
         | null emoji = ""
         | otherwise = " [" ++ [toUpper key] ++ " " ++ emoji ++ "]"
 
-renderEmojiPickerOverlay :: Layout -> AppState -> Int -> IO ()
-renderEmojiPickerOverlay lay st scrollOff = do
-    q    <- readIORef (asEmojiSearch st)
-    cat  <- readIORef (asEmojiCategory st)
-    page <- readIORef (asEmojiPage st)
-    let lns = emojiPickerOverlayLines q cat page
-    showOverlayScrolled lay "Emoji Picker" lns scrollOff
-
 -- Bridge dialogs -----------------------------------------------------------
 
 bridgeSelectOverlayLines :: [String]
@@ -1580,10 +1512,6 @@ bridgeSelectOverlayLines =
     , ""
     , "[ Select ]  [ Cancel ]"
     ]
-
-renderBridgeSelectOverlay :: Layout -> Int -> IO ()
-renderBridgeSelectOverlay lay scrollOff =
-    showOverlayScrolled lay "Bridge Provider" bridgeSelectOverlayLines scrollOff
 
 bridgeAuthOverlayLines :: [String]
 bridgeAuthOverlayLines =
@@ -1601,10 +1529,6 @@ bridgeAuthOverlayLines =
     , "[ Cancel ]"
     ]
 
-renderBridgeAuthOverlay :: Layout -> Int -> IO ()
-renderBridgeAuthOverlay lay scrollOff =
-    showOverlayScrolled lay "Bridge Authentication" bridgeAuthOverlayLines scrollOff
-
 bridgeContactsOverlayLines :: [String]
 bridgeContactsOverlayLines =
     [ " Signal contacts not yet available"
@@ -1614,10 +1538,6 @@ bridgeContactsOverlayLines =
     , ""
     , "[ Close ]"
     ]
-
-renderBridgeContactsOverlay :: Layout -> Int -> IO ()
-renderBridgeContactsOverlay lay scrollOff =
-    showOverlayScrolled lay "Bridge Contacts" bridgeContactsOverlayLines scrollOff
 
 -- | Short label for a DiscoverySource, used in settings and status displays.
 discoverySourceLabel :: DiscoverySource -> String

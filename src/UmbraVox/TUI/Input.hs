@@ -9,9 +9,9 @@ module UmbraVox.TUI.Input
     , strip'
     ) where
 
-import Control.Concurrent (threadDelay)
+import Control.Concurrent (threadWaitRead)
 import System.Timeout (timeout)
-import Data.Maybe (isNothing)
+import Data.Maybe (isJust, isNothing)
 import Control.Monad (void, when, unless, mfilter)
 import Data.Bits ((.&.))
 import Data.Char (toLower, toUpper, isControl)
@@ -24,30 +24,23 @@ import UmbraVox.BuildProfile
     ( BuildPluginId(..), buildChasteOnly, pluginEnabled, pluginUnavailableStatus )
 import UmbraVox.TUI.Contacts.AddContact (isOldInviteLink, oldInviteRefusal)
 import UmbraVox.TUI.IdentityWarning (openPendingWarning)
-import UmbraVox.TUI.Modal (modalClick, modalKey, modalLines)
+import UmbraVox.TUI.Modal (modalClick, modalKey)
 import UmbraVox.TUI.Types
-import UmbraVox.TUI.ChatWrap (PaneView(..))
 import UmbraVox.TUI.Privacy (privacyCommand, privacyRowKey)
 import UmbraVox.TUI.Draft (moveSelection, notePrompt, promptStillHere, selectRow, syncComposer, touched)
 import UmbraVox.TUI.Composer (whenComposer)
 import UmbraVox.TUI.Render
-    (paneNow, render, lockScreenLines, messagesSavedFlag, placedLines, smallScreenNow)
+    (render, lockScreenLines, messagesSavedFlag, placedLines, smallScreenNow)
 import UmbraVox.TUI.Menu (toggleMenu, handleMenu, openMenu, closeMenu, executeMenuItem)
 import UmbraVox.TUI.RuntimeCommand (runRuntimeCommand, wrapSelectionMarkersLink)
 import UmbraVox.TUI.Dialog
-    ( overlayBounds, overlayCloseBounds
+    ( Overlay(..), overlayBounds, overlayCloseBounds
     , DialogView(..), dialogView, viewRowAt, viewButtonAt, viewFooterAt
-    , overlayScrollbarBounds, settingsOverlayLines
-    , helpOverlayLines, aboutOverlayLines, newConnOverlayLines
-    , verifyOverlayLines, keysOverlayLines, promptOverlayLines
-    , passphraseOverlayLines, lockedPromptLines, lockBoxLines, lockButtonAtLine
-    , SettingsTab(..), settingsTabAt, settingsTabLabels
-    , regenKeyOverlayLines, exportWarnOverlayLines, exportKeysOverlayLines
-    , privacyOverlayLines
-    , insertLinkOverlayLines, emojiPickerOverlayLines
-    , bridgeSelectOverlayLines, bridgeAuthOverlayLines
-    , bridgeContactsOverlayLines, announcedRelaysOverlayLines
+    , overlayView, lockBoxLines, lockButtonAtLine
+    , SettingsTab(..), settingsTabAt, settingsTabLabels, lockedPromptLines, announcedRelaysOverlayLines
     )
+import UmbraVox.TUI.Overlay (overlayOf)
+import UmbraVox.TUI.Scrolling (dragScrollbar, pressScrollbar, wheelPane)
 import UmbraVox.TUI.EmojiPicker
     ( emojiCategories, emojiByCategory, searchEmoji
     , emojiPage, emojiPageCount, selectorKeys
@@ -62,7 +55,7 @@ import UmbraVox.TUI.Layout (dropdownCol, sizeValid)
 import qualified UmbraVox.TUI.Layout as Layout
 import UmbraVox.TUI.InputBuffer
     ( computeInputBufferLayout, clampInputCursor, cursorIndexForScreenOffset
-    , cursorIndexForLineColumn, ensureCursorVisible, clampInputScroll, iblShowScrollbar, iblMaxScroll
+    , cursorIndexForLineColumn, ensureCursorVisible, clampInputScroll, iblShowScrollbar
     , iblBodyW )
 import qualified UmbraVox.TUI.InputBuffer as InputBuffer
 import UmbraVox.TUI.RichText
@@ -70,7 +63,7 @@ import UmbraVox.TUI.RichText
     , richCursorIndexForScreenOffset
     , richEnsureCursorVisible, richClampCursor
     , richMoveCursorLeft, richMoveCursorRight
-    , richShowScrollbar, richMaxScroll, richContentW
+    , richMaxScroll, richContentW
     , richCursorLineIndex, richCursorTextDisplayCol
     )
 import qualified UmbraVox.TUI.RichText as RichText
@@ -274,11 +267,14 @@ mouseEventFromButton term b x y =
             then KeyMouseScrollDown y x
             else if term == 'M' && isMotion && button == 0
                 then KeyMouseDrag y x
-                else if term == 'm' && button == 3
+                -- SGR names the released button and marks release by 'm'.
+                else if term == 'm' && button == 0 && not isWheel
                     then KeyMouseRelease y x
-                    else if term == 'M' && button == 0 && not isWheel && not isMotion
+                    else if term == 'M' && not isWheel && not isMotion && button == 0
                         then KeyMouseLeft y x
-                        else KeyIgnored
+                        else if term == 'M' && not isWheel && not isMotion && button == 2
+                            then KeyMouseRight y x
+                            else KeyIgnored
 
 -- Main event loop ---------------------------------------------------------
 uiTickMicros :: Int
@@ -288,15 +284,41 @@ eventLoop :: AppState -> IO ()
 eventLoop st = runEvents st False
 
 -- | @lost@: after a paste that did not end, until its end mark or Escape.
+-- A key is taken as soon as it arrives; without one the screen is redrawn
+-- each tick for what changed in the background.
 runEvents :: AppState -> Bool -> IO ()
 runEvents st lost = do
     running <- readIORef (asRunning st)
     when running $ do
         ready <- hReady stdin
         lost' <- if ready
-            then readKey >>= inputStep st lost
-            else threadDelay uiTickMicros >> pure lost
+            then readKey >>= takeWaiting st (0 :: Int) lost
+            else timeout uiTickMicros (threadWaitRead 0) >> pure lost
         readIORef (asRunning st) >>= \r -> when r (render st >> runEvents st lost')
+
+-- | Handle @key@ and what else already waits, to redraw once.  The screen is
+-- drawn first where input is aimed at it: after a dialog, menu or lock
+-- change, and before a click.
+takeWaiting :: AppState -> Int -> Bool -> InputEvent -> IO Bool
+takeWaiting st n lost key = do
+    case key of
+        KeyMouseLeft _ _ | n > 0 -> render st
+        _ -> pure ()
+    before <- shownNow
+    lost' <- inputStep st lost key
+    running <- readIORef (asRunning st)
+    after <- shownNow
+    more <- if running && before == after && n < maxWaiting then hReady stdin else pure False
+    if more
+        then readKey >>= takeWaiting st (n + 1) lost'
+        else pure lost'
+  where
+    shownNow = (,,) <$> readIORef (asDialogMode st) <*> readIORef (asMenuOpen st)
+        <*> readIORef (cfgLocked (asConfig st))
+
+-- | A flood of input still leaves room to draw.
+maxWaiting :: Int
+maxWaiting = 1000
 
 -- | One event, given whether a paste was lost.  What still arrives of a
 -- lost paste is dropped: it must not act as keys.  Locking stays possible.
@@ -346,17 +368,18 @@ route st key =
     case key of
         KeyMouseLeft row col -> handleClick st row col
         KeyMouseDrag row col -> handleMouseDrag st row col
-        KeyMouseRelease _ _ -> pure ()
+        KeyMouseRelease _ _ -> writeIORef (asDrag st) Nothing
+        KeyMouseRight _ _ -> pure ()
         KeyMouseScrollUp row col -> do
             dlg <- readIORef (asDialogMode st)
             case dlg of
                 Just _ -> scrollDialog st (-3)
-                Nothing -> handlePaneMouseWheel st row col (-3)
+                Nothing -> wheelPane st row col (-3)
         KeyMouseScrollDown row col -> do
             dlg <- readIORef (asDialogMode st)
             case dlg of
                 Just _ -> scrollDialog st 3
-                Nothing -> handlePaneMouseWheel st row col 3
+                Nothing -> wheelPane st row col 3
         _ -> do
             dlg <- readIORef (asDialogMode st)
             small <- smallTerm st
@@ -536,50 +559,20 @@ handleNormal st key = do
             ChatPane     -> handleChat st key
             IdentityPane -> handleIdentity st key
 
+-- | The open dialog as drawn now.
+dialogViewNow :: AppState -> Layout -> DialogMode -> IO DialogView
+dialogViewNow st lay mode = do
+    scroll <- readIORef (asDialogScroll st)
+    maybe (dialogView lay [] 0) (\ov -> overlayView lay ov scroll) <$> overlayOf st mode
+
 -- | The number of lines as drawn (wrapped): what scrolling is bounded by.
 dialogLineCount :: AppState -> DialogMode -> IO Int
 dialogLineCount st mode = do
     lay <- readIORef (asLayout st)
-    length . dialogRenderedLines lay <$> dialogLines st mode
+    length . dvRows <$> dialogViewNow st lay mode
 
 dialogLines :: AppState -> DialogMode -> IO [String]
-dialogLines _  DlgHelp = pure helpOverlayLines
-dialogLines _  DlgAbout = pure aboutOverlayLines
-dialogLines _  (DlgGuide _ lns) = pure lns
-dialogLines st DlgSettings = settingsOverlayLines st
-dialogLines st DlgVerify = verifyOverlayLines st
-dialogLines _  (DlgModal m) = pure (modalLines m)
-dialogLines _  (DlgFull _) = pure []
-dialogLines _  DlgNewConn = pure newConnOverlayLines
-dialogLines st DlgKeys = keysOverlayLines st
-dialogLines st DlgAnnouncedRelays = announcedRelaysOverlayLines st
-dialogLines st DlgRegenKey = do
-    checked <- readIORef (asRegenCheckbox st)
-    regenKeyOverlayLines checked
-dialogLines st DlgExportWarn = do
-    checked <- readIORef (asRegenCheckbox st)
-    pure (exportWarnOverlayLines checked)
-dialogLines st DlgExportKeys = exportKeysOverlayLines st
-dialogLines st DlgPrivacy = privacyOverlayLines st
-dialogLines st DlgInsertLink = do
-    txt   <- readIORef (asLinkText st)
-    url   <- readIORef (asLinkUrl st)
-    focus <- readIORef (asLinkFocus st)
-    pure (insertLinkOverlayLines txt url focus)
-dialogLines st DlgEmojiPicker = do
-    q    <- readIORef (asEmojiSearch st)
-    cat  <- readIORef (asEmojiCategory st)
-    page <- readIORef (asEmojiPage st)
-    pure (emojiPickerOverlayLines q cat page)
-dialogLines _  DlgBridgeSelect = pure bridgeSelectOverlayLines
-dialogLines _  DlgBridgeAuth = pure bridgeAuthOverlayLines
-dialogLines _  DlgBridgeContacts = pure bridgeContactsOverlayLines
-dialogLines st (DlgPrompt title _) = do
-    buf <- readIORef (asDialogBuf st)
-    pure (promptOverlayLines title buf)
-dialogLines st (DlgPassphrase title _) = do
-    n <- length <$> readIORef (asDialogBuf st)
-    pure (passphraseOverlayLines title n)
+dialogLines st dlg = maybe [] ovLines <$> overlayOf st dlg
 
 dialogRenderedLines :: Layout -> [String] -> [String]
 dialogRenderedLines lay rawLines = map snd (dvRows (dialogView lay rawLines 0))
@@ -649,8 +642,8 @@ handleMouseClick st row col = do
     case dlg of
         Just mode -> do
             rawLines <- dialogLines st mode
-            scroll <- readIORef (asDialogScroll st)
-            handleDialogMouseClick st lay mode (dialogView lay rawLines scroll) rawLines row col
+            view <- dialogViewNow st lay mode
+            handleDialogMouseClick st lay mode view rawLines row col
         Nothing -> do
             if row == lRows lay
                 -- A click on the status bar opens the Privacy panel.
@@ -670,36 +663,17 @@ handleMouseClick st row col = do
                                 _ -> do
                                     closeMenu st
                                     handlePaneClick st lay row col
-                        Nothing -> handlePaneClick st lay row col
+                        Nothing -> do
+                            bar <- pressScrollbar st [ScrollContacts, ScrollChat, ScrollInput] row col
+                            if not bar
+                                then handlePaneClick st lay row col
+                                else when (col > lLeftW lay) (writeIORef (asFocus st) ChatPane)
 
 handleMouseDrag :: AppState -> Int -> Int -> IO ()
-handleMouseDrag st row col = do
-    lay <- readIORef (asLayout st)
-    dlg <- readIORef (asDialogMode st)
-    case dlg of
-        Just mode -> do
-            rawLines <- dialogLines st mode
-            let rows = dialogRenderedLines lay rawLines
-            handleDialogDrag st lay rows row col
-        Nothing -> handlePaneDrag st lay row col
-
-handleDialogDrag :: AppState -> Layout -> [String] -> Int -> Int -> IO ()
-handleDialogDrag st lay rows row col = do
-    let lineCount = length rows
-    scrollOff <- readIORef (asDialogScroll st)
-    let mSb = overlayScrollbarBounds lay lineCount scrollOff
-    case mSb of
-        Just (sbCol, trackTop, trackBot)
-            | col == sbCol && row >= trackTop && row <= trackBot -> do
-                let trackH  = trackBot - trackTop + 1
-                    maxOff  = max 0 (lineCount - trackH)
-                    newOff
-                        | row <= trackTop = 0
-                        | row >= trackBot = maxOff
-                        | otherwise = (row - trackTop) * maxOff `div` max 1 (trackH - 1)
-                writeIORef (asDialogScroll st) (max 0 (min maxOff newOff))
-            | otherwise -> pure ()
-        Nothing -> pure ()
+handleMouseDrag st row _ = do
+    menu <- readIORef (asMenuOpen st)
+    hidden <- smallTerm st
+    unless (hidden || isJust menu) (dragScrollbar st row)
 
 handleDialogMouseClick :: AppState -> Layout -> DialogMode -> DialogView -> [String] -> Int -> Int -> IO ()
 handleDialogMouseClick _ _ (DlgFull _) _ _ _ _ = pure ()  -- 'handleClick' takes these
@@ -707,19 +681,7 @@ handleDialogMouseClick st lay dlg view rawLines row col = do
     let lineCount = length (dvRows view)
     closedByX <- handleOverlayTopClose st lay lineCount row col
     unless closedByX $ do
-        -- Check for a click on the scrollbar track and jump offset if so.
-        let mSb = overlayScrollbarBounds lay lineCount (dvOffset view)
-        sbHandled <- case mSb of
-            Just (sbCol, trackTop, trackBot) | col == sbCol && row >= trackTop && row <= trackBot -> do
-                let trackH  = trackBot - trackTop + 1
-                    maxOff  = max 0 (lineCount - trackH)
-                    newOff
-                        | row <= trackTop = 0
-                        | row >= trackBot = maxOff
-                        | otherwise = (row - trackTop) * maxOff `div` max 1 (trackH - 1)
-                writeIORef (asDialogScroll st) (max 0 (min maxOff newOff))
-                pure True
-            _ -> pure False
+        sbHandled <- pressScrollbar st [ScrollDialog] row col
         unless sbHandled $ case dlg of
             DlgModal m -> modalClick st (closeDialog st) m view row col
             _ -> dialogButtonClick st dlg (viewFooterAt view row col)
@@ -1002,7 +964,7 @@ handleContact st key = do
     _ <- syncComposer st
     n <- Map.size <$> readIORef (cfgSessions (asConfig st))
     lay <- readIORef (asLayout st)
-    let visRows = lChatH lay - lIdentityH lay
+    let visRows = Layout.contactRows lay
     case key of
         KeyUp    -> do
             moveSelection st (\i -> max 0 (i-1))
@@ -1022,98 +984,6 @@ handleContact st key = do
         _ -> pure ()
     _ <- syncComposer st
     pure ()
-
-handlePaneMouseWheel :: AppState -> Int -> Int -> Int -> IO ()
-handlePaneMouseWheel st row col delta = do
-    lay <- readIORef (asLayout st)
-    sessions <- readIORef (cfgSessions (asConfig st))
-    richEnabled <- readIORef (asRichText st)
-    let contactsH = lChatH lay - lIdentityH lay
-        inRect (Rect r0 r1 c0 c1) = row >= r0 && row <= r1 && col >= c0 && col <= c1
-        (chatRow0, chatCol0, chatW, chatH) = Layout.chatPaneBounds lay
-        chatRect = Rect chatRow0 (chatRow0 + chatH - 1) chatCol0 (chatCol0 + chatW - 1)
-        (inputRow0, inputCol0, inputW, inputH) = Layout.inputEntryBounds lay
-        inputRect = Rect inputRow0 (inputRow0 + inputH - 1) inputCol0 (inputCol0 + inputW - 1)
-    if gridRegionAt lay Nothing row col == Just RegionContacts
-        then do
-            let total = Map.size sessions
-                maxOff = max 0 (total - contactsH)
-            modifyIORef' (asContactScroll st) (\off -> max 0 (min maxOff (off + delta)))
-            -- Keep selected contact on-screen when wheel scrolling contacts.
-            sel <- readIORef (asSelected st)
-            off <- readIORef (asContactScroll st)
-            let visTop = off
-                visBot = off + max 0 (contactsH - 1)
-            when (sel >= 0 && (sel < visTop || sel > visBot)) $
-                selectRow st (max 0 (min (max 0 (total - 1)) visTop))
-            _ <- syncComposer st
-            pure ()
-        else if inRect chatRect
-            then do
-                view <- syncComposer st >>= paneNow st lay
-                let maxOff = max 0 (pvTotal view - lChatH lay)
-                modifyIORef' (asChatScroll st) (\off -> max 0 (min maxOff (off + delta)))
-            else if inRect inputRect
-                then do
-                    buf <- readIORef (asInputBuf st)
-                    if richEnabled
-                        then do
-                            let inputLayout = currentRichInputLayout lay buf
-                            modifyIORef' (asInputScroll st)
-                                (\off -> max 0 (min (richMaxScroll inputLayout) (off + delta)))
-                        else do
-                            let inputLayout = currentInputLayout lay buf
-                            modifyIORef' (asInputScroll st)
-                                (\off -> max 0 (min (iblMaxScroll inputLayout) (off + delta)))
-                else pure ()
-
-handlePaneDrag :: AppState -> Layout -> Int -> Int -> IO ()
-handlePaneDrag st lay row col = do
-    sessions <- readIORef (cfgSessions (asConfig st))
-    richEnabled <- readIORef (asRichText st)
-    let totalContacts = Map.size sessions
-        contactsH = max 1 (lChatH lay - lIdentityH lay)
-        contactsMaxOff = max 0 (totalContacts - contactsH)
-        contactsShowSb = totalContacts > contactsH
-        (contactsRow0, _, _, _) = Layout.contactsPaneBounds lay
-        contactsSbCol = lLeftW lay - 1
-        chatH = max 1 (lChatH lay)
-        chatRow0 = 2
-        rightSbCol = lCols lay - 1
-
-    when (contactsShowSb && col == contactsSbCol && row >= contactsRow0 && row <= contactsRow0 + contactsH - 1) $ do
-        let trackH = contactsH
-            rowOff = row - contactsRow0
-            newOff = rowOff * contactsMaxOff `div` max 1 (trackH - 1)
-        writeIORef (asContactScroll st) (max 0 (min contactsMaxOff newOff))
-
-    view <- syncComposer st >>= paneNow st lay
-    let totalChat = pvTotal view
-        chatMaxOff = max 0 (totalChat - chatH)
-        chatShowSb = totalChat > chatH
-    when (chatShowSb && col == rightSbCol && row >= chatRow0 && row <= chatRow0 + chatH - 1) $ do
-        let trackH = chatH
-            rowOff = row - chatRow0
-            offFromTop = rowOff * chatMaxOff `div` max 1 (trackH - 1)
-            newOff = chatMaxOff - offFromTop
-        writeIORef (asChatScroll st) (max 0 (min chatMaxOff newOff))
-
-    let (inputRow0, _, _, inputH) = Layout.inputEntryBounds lay
-    buf <- readIORef (asInputBuf st)
-    let inputLayout = currentInputLayout lay buf
-        richLayout = currentRichInputLayout lay buf
-        inputMaxOff = iblMaxScroll inputLayout
-        richInputMaxOff = richMaxScroll richLayout
-        inputShowSb = iblShowScrollbar inputLayout
-        richInputShowSb = richShowScrollbar richLayout
-    when (((not richEnabled && inputShowSb) || (richEnabled && richInputShowSb))
-        && col == rightSbCol && row >= inputRow0 && row <= inputRow0 + inputH - 1) $ do
-        let trackH = max 1 inputH
-            rowOff = row - inputRow0
-            maxOff = if richEnabled then richInputMaxOff else inputMaxOff
-            offFromTop = rowOff * maxOff `div` max 1 (trackH - 1)
-            newOff = maxOff - offFromTop
-        writeIORef (asInputScroll st) (max 0 (min (if richEnabled then richInputMaxOff else inputMaxOff) newOff))
 
 handleIdentity :: AppState -> InputEvent -> IO ()
 handleIdentity st key = case key of

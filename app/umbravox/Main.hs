@@ -29,6 +29,7 @@ import UmbraVox.TUI.ChatWrap (emptyPaneCache)
 import UmbraVox.TUI.Render (getTermSize, clampSize, calcLayout, clearScreen,
                             withRawMode, render)
 import UmbraVox.TUI.Input (eventLoop)
+import UmbraVox.TUI.Terminal (mouseOff)
 import UmbraVox.TUI.RuntimeNetwork
     (dhtBootstrapEntry, inboundPathOpen, startDHTParticipation, startListenerIfNeeded, startPresenceSync)
 import UmbraVox.TUI.RuntimeRelay (ensureRelayRuntime)
@@ -354,6 +355,8 @@ runUi flags = do
                              <*> newIORef emptyComposer
                              <*> newIORef []       -- asArrivals
                              <*> newIORef emptyPaneCache
+                             <*> newIORef Nothing  -- asDrawn
+                             <*> newIORef Nothing  -- asDrag
     -- identity already initialized by initCoreRuntime above
     when debugLogging $ logEvent cfg "app.start" []
     -- The stored settings, switches and relays, then the run-only options,
@@ -434,8 +437,7 @@ runUi flags = do
             hSetBuffering stdin LineBuffering
             -- Show cursor
             putStr "\ESC[?25h"
-            -- Disable SGR mouse reporting (both normal and extended)
-            putStr "\ESC[?2004l\ESC[?1000l\ESC[?1006l"
+            putStr mouseOff
             hFlush stdout
     withRawMode (clearScreen >> render st >> eventLoop st) `finally` restoreTerminal
 

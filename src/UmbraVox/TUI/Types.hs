@@ -41,6 +41,8 @@ module UmbraVox.TUI.Types
     , Rect(..)
     , rectContains
     , InputEvent(..)
+    , Paint(..)
+    , ScrollTarget(..)
     , quitDialogId, isQuitDialog
     ) where
 
@@ -319,6 +321,10 @@ data AppState = AppState
       -- up, and only it changes the selection.
     , asPane :: !(IORef PaneCache)
       -- ^ The wrapped rows of the shown conversation ("UmbraVox.TUI.ChatWrap").
+    , asDrawn :: !(IORef (Maybe Paint))
+      -- ^ The dialog as last written: only its changed rows are written again.
+    , asDrag :: !(IORef (Maybe (ScrollTarget, Int)))
+      -- ^ The scrollbar thumb held by the mouse, and where on it.
     }
 
 -- | A conversation: the peer's fingerprint when known, so that a draft
@@ -482,6 +488,17 @@ rectContains :: Rect -> Int -> Int -> Bool
 rectContains r row col =
     row >= rectTop r && row <= rectBottom r && col >= rectLeft r && col <= rectRight r
 
+-- | A box as written to the screen: its bounds, and row, column and text
+-- of each line.
+data Paint = Paint
+    { paintBox  :: (Int, Int, Int, Int)
+    , paintRows :: [(Int, Int, String)]
+    } deriving stock (Eq, Show)
+
+-- | What a scrollbar moves.
+data ScrollTarget = ScrollDialog | ScrollContacts | ScrollChat | ScrollInput
+    deriving stock (Eq, Show)
+
 data InputEvent = KeyPaste String | KeyPasteLost | KeyPasteEnd
     | KeyChar Char | KeyEnter | KeyTab | KeyBackspace | KeyEscape
     | KeyUp | KeyDown | KeyLeft | KeyRight | KeyHome | KeyEnd
@@ -496,6 +513,7 @@ data InputEvent = KeyPaste String | KeyPasteLost | KeyPasteEnd
     | KeyMouseLeft Int Int        -- row, col (1-based terminal coordinates)
     | KeyMouseDrag Int Int        -- row, col (drag with button held)
     | KeyMouseRelease Int Int     -- row, col (mouse release)
+    | KeyMouseRight Int Int       -- row, col (right button pressed)
     | KeyMouseScrollUp Int Int    -- row, col (wheel scroll up)
     | KeyMouseScrollDown Int Int  -- row, col (wheel scroll down)
     | KeyIgnored
