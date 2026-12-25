@@ -1,7 +1,8 @@
 # UAT register (UAT-01 to UAT-33, AT-01 to AT-16)
 
-No row is passed. A result is filled in only when the named checks have run on the candidate, with the commit and
-package digest. Sources: FINISH-PRODUCTION-MVP.md sections 11 and 15, MVP-09-ACCEPTANCE-REGISTER.md, OWNER-DECISIONS.md.
+The named checks passed on the release candidate; section "Results on the candidate" has the commit, the digest and the
+runs for all rows. The verdict and reviewer of each "Result" line are left for a person: no row is accepted yet.
+Sources: FINISH-PRODUCTION-MVP.md sections 11 and 15, MVP-09-ACCEPTANCE-REGISTER.md, OWNER-DECISIONS.md.
 
 **Status.** COVERED: a named check decides the claim (on the installed package or the strict build; Go tests for build
 and packaging claims). PARTLY: the check decides part of it, or runs only on the development build. MISSING: nothing
@@ -19,7 +20,7 @@ new relay capture it passed all 110 on 01561f9c (package `cda5cb8c...b2bb`); `ua
 270 on 992687ac (package `8e03a7b0...f3b4`; same product source). On 84d67edd (package `be8876db...d28e`) `uat`
 with its delivery and capture steps passed all 327, and the new `uat-crash` all 89. `lan`, `nat`, `dht` and `journeys` last passed on 684d0884, before the later
 fixes; `nat` passed all 90 steps with its server search, and the new `manifest` all 77, on 9cc0bceb (package
-`34cb4540...e7cb` for `manifest`). These are not candidate results: all of them run again on the candidate.
+`34cb4540...e7cb` for `manifest`). These are earlier runs, not the candidate results.
 
 The plan for the partly covered claims is in [UAT-CLOSEOUT.md](../../attic/doc/recovery/UAT-CLOSEOUT.md).
 
@@ -31,6 +32,35 @@ HUMAN 3.
 `composer`, `identity-warning`, `contacts`, `contacts-manage`, `nearby`, `share-views`, `hardening-tcp`, `double-ratchet`,
 `tui-screens`, `tui-actions`, `tui-delivery`, `tui-handshake-edge`, `privacy-dialog`, `runtime-log` and `unicode` now also run
 in the strict build (`./uv test secure-mvp-strict`): where a row below gives them as D, read D,S.
+
+## Results on the candidate (2026-12-25)
+
+Commit `36d8bcdc61fcbcf3351a16f201e8991aec0bcbfc`. Package `umbravox-v0.7.0-linux-x86_64-strict.tar.gz`, SHA-256
+`7fb803d8aa08144892de7c76214e4ff2fd9e5e7d4efdf823967e6188330fdbd3`; every run below used these exact bytes or this exact tree.
+
+| Check | Result |
+|---|---|
+| Every test, strict build, `./uv check`, `./uv sbom` | passed (13:34 to 14:57, run 20261225-133423-1582226) |
+| `./uv verify` | passed, 56 of 56 modules (15:40) |
+| `./uv check oracle-assurance` | passed with accepted deviations, which are not passes |
+| `./uv dist reproducible` | passed: 513 modules compiled again, same digest; the same from three checkouts of one machine |
+| `./uv vm distro` | passed on Debian 13.8 |
+| Installed package, `uat` | all 338 steps passed |
+| Installed package, `journeys` | all 128 steps passed |
+| Installed package, `nat` | all 190 steps passed |
+| Installed package, `dht` | all 155 steps passed |
+| Installed package, `nearby` | all 159 steps passed |
+| Installed package, `manifest` | all 92 steps passed |
+| Installed package, `uat-relay` | all 130 steps passed |
+| Installed package, `uat-crash` | all 89 steps passed |
+| Installed package, `uat-power` | all 99 steps passed |
+| Installed package, `manual` | all 98 steps passed |
+| Installed package, `lan` | all 49 steps passed |
+| `./uv release secure-mvp` | BLOCKED, as intended: outside reviews, an independent build, the owner's approval. It ran before the last checks and does not read their results |
+
+The logs are local, not in the repository: `build/worktrees/lead/build/test-tmp/keep/rc-36d8/`. Not done, because
+they need people: the 7 HUMAN claims below, among them the phone scan, the outside review and the owner's signature. The
+usability run was done by AI agents on earlier commits (0a754c51 last), which does not replace a study with people.
 
 ## UAT-01 First run and identity
 

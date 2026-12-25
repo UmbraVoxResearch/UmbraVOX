@@ -2,7 +2,9 @@
 
 Status: **OPEN. Not reviewed.** This package is prepared for an outside reviewer (D22-46, D22-48). It
 decides and approves nothing.
-Candidate commit: to be filled in.
+Candidate commit: `36d8bcdc61fcbcf3351a16f201e8991aec0bcbfc`; package
+`umbravox-v0.7.0-linux-x86_64-strict.tar.gz`, SHA-256
+`7fb803d8aa08144892de7c76214e4ff2fd9e5e7d4efdf823967e6188330fdbd3`.
 
 ## Scope
 
@@ -33,7 +35,7 @@ address request); lookup decoys; relay publication frames and limits; signed boo
 - `doc/recovery/NODE-EXCHANGE.md`
 - `doc/recovery/LIVE-RELAY.md`
 - `doc/recovery/HANDOFF.md` — State section: values added since the v8 record
-- `doc/recovery/MVP-00-THREAT-MODEL.md` — rows A55 to A95, A110
+- `doc/recovery/MVP-00-THREAT-MODEL.md` — rows A55 to A95, A110, A111
 
 ## Source files
 
@@ -76,6 +78,7 @@ A suite name is a test that exists; it is not a statement that it passed for the
 | Findable node setting, off by default (D22-06) | `self-announce`, `privacy-dialog`; threat A92 |
 | Publication goes through a stem of at least 3 networks, own network not counted | `dandelion`, `stem-check`; L22-01 |
 | Each lookup goes with 2 decoys; background decoys about every 900 s (60 s to 3600 s) | `lookup-decoys`, `lookup-cache`; D22-09; threat A89 |
+| A presence lookup tries every value of the answering round, newest first, and uses the first that opens | `lookup-newest`; threat A111 |
 | Relay publication: 64 records per source and 100 in all per 60 s; IPv4 address or IPv6 /48 as source | `live-relay`, `relay-announce`; L22-04 |
 
 ## Known limits and open points

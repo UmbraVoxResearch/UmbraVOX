@@ -4,7 +4,7 @@ For whoever continues the work. Every commit that changes the state (a result, a
 started or finished) updates sections 2 and 3. This page is a map, not evidence. The full history up to
 2026-12-25 is in [the attic](../../attic/doc/recovery/HANDOFF-2026-12-25.md).
 
-Last updated: 2026-12-25 13:00.
+Last updated: 2026-12-25 15:54.
 
 ## 0. Read first
 
@@ -46,15 +46,15 @@ Last updated: 2026-12-25 13:00.
 - **Finish line (D22-46):** a release candidate with all features built, all checks and installed-program tests passed,
   the agent usability run done, the reviewer packages prepared and everything pushed. Signing and publishing are
   the owner's.
-- **All work goes to `main`.** `main` can be ahead of its last full gate run. **Last fully gated commit: 03616730**
-  (2026-12-25 12:13: test, strict, check, sbom).
+- **All work goes to `main`.** `main` can be ahead of its last full gate run. **Last fully gated commit: 36d8bcdc**
+  (2026-12-25 14:57: test, strict, check, sbom).
 - **Results on 7f4af713** (package `57cfd5fc...e1a6`, the same digest from three checkouts): `uat` 338, `journeys` 128,
   `nearby` 159, `manifest` 92, `dht` 155, `uat-relay` 130, `manual` 98, `lan` 49 steps and the Debian check passed. `nat`
   failed one of 174 steps through a fault of the app (the status line kept waiting after an acceptance); `uat-crash` and
   `uat-power` stopped at an outdated text of the test.
 - **That fault is fixed in d1303679** (9 affected suites, strict build and Go tests passed; `nat` 190, `uat-power` 99 and
   `uat-crash` 89 passed with it).
-- The full `./uv verify` passed on 45542030 (56 of 56 modules); no proof or C file has changed since.
+- The full `./uv verify` passed on the candidate 36d8bcdc (56 of 56 modules).
 - The UX contract has 174 points (UAT-REGISTER.md, section REV-D1): 168 covered, 3 not applicable, 3 for people.
 - **Agent usability run, session 1 (mouse first): not passed** (2026-12-25 02:30 to 04:29; SUS 42.5). Critical: the chat
   border said "direct" on a relayed chat (not redrawn; cured by c0fbb599); no warning about an impostor (partly a
@@ -98,21 +98,19 @@ Last updated: 2026-12-25 13:00.
   exists: a chat with an unverified contact lost `[?]` and `[UNVERIFIED]` when the connection ended. Fixed after it (suite
   `ux-contract`, testOfflineMark). Also noted: a lock ends chats and notes without a question. That is intended (a lock
   must be quick); the help now says it. Records: `build/worktrees/lead/build/test-tmp/keep/study-run3/` (local).
-- **Release candidate: the program of 03616730** (package `f54c47b0...29ef`). Full gates passed on it (11:21 to 12:13), and
-  on the installed package `uat` 338, `journeys` 128, `uat-crash` 89, `uat-relay` 130, `nearby` 159, `manifest` 92,
-  `uat-power` 99, `dht` 155 steps and the Debian check. `nat` passed 173 of 174 steps: the test script did not know a name
-  that the app had made up, while the screen was right. The script is corrected in the commit after it; the program is
-  unchanged, so the package must keep its digest.
+- **Release candidate: 36d8bcdc** (package `7fb803d8...dbd3`). Every check passed on it: full gates, `./uv verify`,
+  `oracle-assurance` (with the accepted deviations), the second clean build, Debian and all 11 scenarios; the table is in
+  UAT-REGISTER.md. `./uv release secure-mvp` is BLOCKED by its six standing items. An earlier build of the same program,
+  03616730, differs only in three files that carry the commit and the date. Commits after 36d8bcdc that change only
+  documents do not change the candidate; a package built from them has another digest.
 - **Documentation revision 2026-12-25:** public documents rewritten, old documents moved to `attic/`. Leftovers of the
   removed blockchain design (legal notice, MC/DC targets, package description) were cleaned afterwards.
 
 ## 3. Next, in order
 
-1. Final candidate, all on one commit: full gates, the 11 scenarios (`manual`, `lan`, `nearby`, `nat`, `dht`,
-   `journeys`, `manifest`, `uat`, `uat-relay`, `uat-crash`, `uat-power`), `./uv vm distro`,
-   `./uv dist reproducible`, `./uv release secure-mvp`. Any change of the program makes a new candidate.
-2. "Candidate commit" in doc/review 01 to 08, and the results in UAT-REGISTER.md.
-3. For the owner: scan a QR code with a phone; look over L22-08 to L22-27; the outside reviews; at least three starting
+1. Nothing is left to build or test for the candidate. Any change of the program makes a new one: then every check in the
+   table of UAT-REGISTER.md runs again on one commit.
+2. For the owner: scan a QR code with a phone; look over L22-08 to L22-27; the outside reviews; at least three starting
    nodes in different networks; an independent build on another machine with the same digest (UAT-32); the builder seed;
    sign and publish. Before the full release: the study with people.
 

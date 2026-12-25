@@ -9,10 +9,6 @@ recovery/POST-MVP.md.
 
 First release
 -------------
-[ ] Usability session 2 (keyboard only), and the failed tasks again with a new participant.
-[ ] Final candidate: every gate, every installed-program scenario, the Debian run, the second
-    identical build and the release check, all on one commit.
-[ ] Write that commit into the packages for outside reviewers (doc/review/).
 [ ] Project owner: scan a QR code with a phone; outside reviews; at least three starting nodes
     in different networks; sign and publish.
 [ ] Before the full release: usability study with people (doc/recovery/UX-STUDY.md).

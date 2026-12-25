@@ -2,7 +2,9 @@
 
 Status: **OPEN. Not reviewed.** This package is prepared for an outside reviewer (D22-46, D22-48). It
 decides and approves nothing.
-Candidate commit: to be filled in.
+Candidate commit: `36d8bcdc61fcbcf3351a16f201e8991aec0bcbfc`; package
+`umbravox-v0.7.0-linux-x86_64-strict.tar.gz`, SHA-256
+`7fb803d8aa08144892de7c76214e4ff2fd9e5e7d4efdf823967e6188330fdbd3`.
 
 ## Scope
 
