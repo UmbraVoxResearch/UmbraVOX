@@ -27,10 +27,11 @@ import Data.IORef (readIORef)
 import Data.Char (isAlpha, isHexDigit, toLower)
 import Data.List (isPrefixOf, stripPrefix)
 import Data.Map.Strict (Map)
+import Data.Maybe (isJust)
 import qualified Data.Map.Strict as Map
 
 import UmbraVox.App.Config (AppConfig(..), SessionId)
-import UmbraVox.App.Types (SessionInfo(..))
+import UmbraVox.App.Types (ContactStatus(..), SessionInfo(..))
 import UmbraVox.Chat.Contacts
     (Contact(..), ContactList, contactListToList, isVerifiedContact, lookupContact)
 import UmbraVox.Identity.Pin (Fingerprint(..), sanitizeDisplayName, shortFingerprint)
@@ -43,17 +44,19 @@ sessionPeerVerified cfg sid = do
     pure (maybe False (\fpb -> isVerifiedContact (Fingerprint fpb) cl) (Map.lookup sid peers))
 
 -- | The sessions for display: a remote session whose peer is not verified
--- gets 'unverifiedMark' before its name.  Computed each frame, so a
--- verification shows at once; local sessions (notes) are not marked.
+-- gets 'unverifiedMark' before its name, also after its connection has
+-- ended.  Computed each frame, so a verification shows at once; local
+-- sessions (notes) are not marked.
 markUnverified :: AppConfig -> Map SessionId SessionInfo -> IO (Map SessionId SessionInfo)
 markUnverified cfg sessions = do
     peers <- readIORef (cfgSessionPeers cfg)
     cl <- readIORef (cfgContacts cfg)
     let verified sid = maybe False (\fpb -> isVerifiedContact (Fingerprint fpb) cl) (Map.lookup sid peers)
-        mark sid si = case siTransport si of
-            Just _ | not (verified sid) -> si { siPeerName = unverifiedMark ++ siPeerName si }
-            _ -> si
-    pure (Map.mapWithKey mark sessions)
+        mark sid si = do
+            status <- readIORef (siStatus si)
+            let remote = isJust (siTransport si) || Map.member sid peers || status == Offline
+            pure (if remote && not (verified sid) then si { siPeerName = unverifiedMark ++ siPeerName si } else si)
+    Map.traverseWithKey mark sessions
 
 -- | The mark before an unverified peer's name in the session list.
 unverifiedMark :: String

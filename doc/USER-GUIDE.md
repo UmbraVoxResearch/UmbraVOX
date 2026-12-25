@@ -360,7 +360,7 @@ To verify:
    nothing private until you know why.
 
 An unverified conversation shows `[?]` before the name and `[UNVERIFIED]`
-above the message box.
+above the message box, also after the connection has ended.
 
 ## 8. Write messages
 

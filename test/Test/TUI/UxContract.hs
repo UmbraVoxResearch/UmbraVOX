@@ -24,7 +24,7 @@ import UmbraVox.TUI.Input (handleEvent)
 import UmbraVox.TUI.RuntimeCommand (runRuntimeCommand)
 import UmbraVox.TUI.RuntimeNetwork (cardRelayOnlyRefused)
 import UmbraVox.TUI.Render (sizeWarningLines, smallScreenNow)
-import UmbraVox.TUI.Dialog (promptOverlayLines, regenKeyOverlayLines)
+import UmbraVox.TUI.Dialog (helpOverlayLines, promptOverlayLines, regenKeyOverlayLines)
 import UmbraVox.TUI.EmptyPane (emptyPaneLines)
 import UmbraVox.TUI.Contacts.View (nameAfterAccept)
 import UmbraVox.TUI.RuntimeRelay (relayRefusedStatus)
@@ -55,6 +55,7 @@ runTests = do
         , testPathLabelChanges, testSmallHelp, testEmptyPane, testToolbarWhole, testOwnPanel
         , testTypedAddressName, testRefusalWords, testRegisteredClearsNotes
         , testKeptContacts, testKeysOnList, testDialogKeys, testResetWords
+        , testOfflineMark, testLockHelp
         , EntryPoints.runTests ]
 
 running :: AppState -> IO Bool
@@ -613,6 +614,39 @@ testKeptContacts = do
     let kept = concat (filter ("Your contacts are kept: " `isPrefixOf`) said)
     assertEq "five names and the rest counted" (True, 4)
         ("and 2 more" `isSuffixOf` kept, length (filter (== ',') kept))
+
+-- | An unverified contact stays marked once its connection has ended
+-- (usability session 3): in the list and on the separator.
+testOfflineMark :: IO Bool
+testOfflineMark = do
+    me <- mkPeer "offline-mark"
+    them <- mkIdentity
+    let st = pSt me
+        cfg = asConfig st
+        Fingerprint fpb = snd them
+        marks t = ("[?] Dana" `isInfixOf` t, "Dana [UNVERIFIED]" `isInfixOf` t)
+    addContactRow me (row them (Just "Dana") ContactAccepted)
+    sid <- session st "relay 10.77.1.20:7" Offline
+    modifyIORef' (cfgSessionPeers cfg) (Map.insert sid fpb)
+    a <- assertEq "offline and unverified: marked" (True, True) . marks =<< screenText (40, 132) st
+    store <- storeOf me
+    markPersistentContactVerified cfg (snd them) True >>= either (ioError . userError . show) pure
+    syncContactsFromStore cfg store
+    after <- screenText (40, 132) st
+    b <- assertEq "offline and verified: named, not marked" (True, (False, False))
+        ("Dana" `isInfixOf` after, marks after)
+    other <- mkTestState
+    _ <- session other "Stranger" Offline
+    c <- assertEq "an ended chat with nobody known is marked" True . ("[?] Stranger" `isInfixOf`)
+        =<< screenText (40, 132) other
+    notes <- mkTestState
+    _ <- session notes "Private Notes" Local
+    d <- assertEq "Private Notes are not marked" False . ("[?]" `isInfixOf`) =<< screenText (40, 132) notes
+    pure (and [a, b, c, d])
+
+testLockHelp :: IO Bool
+testLockHelp = assertEq "the help says what a lock ends" True
+    ("Messages and Private Notes are lost; contacts are kept" `isInfixOf` unwords (words (unlines helpOverlayLines)))
 
 -- | A key typed for a message while the chat list has the keyboard.
 testKeysOnList :: IO Bool

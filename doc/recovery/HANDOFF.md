@@ -4,7 +4,7 @@ For whoever continues the work. Every commit that changes the state (a result, a
 started or finished) updates sections 2 and 3. This page is a map, not evidence. The full history up to
 2026-12-25 is in [the attic](../../attic/doc/recovery/HANDOFF-2026-12-25.md).
 
-Last updated: 2026-12-25 11:50.
+Last updated: 2026-12-25 10:56.
 
 ## 0. Read first
 
@@ -92,19 +92,24 @@ Last updated: 2026-12-25 11:50.
   test closed the database while the receiver finished its write. The test now waits for the receiver; the app closes that
   database only when message saving, which is not in the MVP, is switched off. The filled dot after Jo left was the lab's
   cut network, no fault.
+- On 0a754c51 (fixes of session 2) the strict build, complexity and Go tests passed.
+- **Usability session 3 (short, mouse and keyboard), 10:40 to 10:54 on 0a754c51:** all tasks that had failed or confused
+  before were done without help, every question answered right, SUS 55. It showed a real safety fault, there since the mark
+  exists: a chat with an unverified contact lost `[?]` and `[UNVERIFIED]` when the connection ended. Fixed after it (suite
+  `ux-contract`, testOfflineMark). Also noted: a lock ends chats and notes without a question. That is intended (a lock
+  must be quick); the help now says it. Records: `build/worktrees/lead/build/test-tmp/keep/study-run3/` (local).
 - **Documentation revision 2026-12-25:** public documents rewritten, old documents moved to `attic/`. Leftovers of the
   removed blockchain design (legal notice, MC/DC targets, package description) were cleaned afterwards.
 
 ## 3. Next, in order
 
-1. C2 again with a new participant, with a chat open when the contact leaves and
-   once without, and the task of finding contacts after unlocking.
-2. Final candidate, all on one commit: full gates, the 11 scenarios (`manual`, `lan`, `nearby`, `nat`, `dht`,
+1. Final candidate, all on one commit: full gates, the 11 scenarios (`manual`, `lan`, `nearby`, `nat`, `dht`,
    `journeys`, `manifest`, `uat`, `uat-relay`, `uat-crash`, `uat-power`), `./uv vm distro`,
    `./uv dist reproducible`, `./uv release secure-mvp`. Any change of the program makes a new candidate.
-3. "Candidate commit" in doc/review 01 to 08, and the results in UAT-REGISTER.md.
-4. For the owner: scan a QR code with a phone; look over L22-08 to L22-27; the outside reviews; at least three starting
-   nodes in different networks; an independent build on another machine with the same digest (UAT-32); the builder seed; sign and publish. Before the full release: the study with people.
+2. "Candidate commit" in doc/review 01 to 08, and the results in UAT-REGISTER.md.
+3. For the owner: scan a QR code with a phone; look over L22-08 to L22-27; the outside reviews; at least three starting
+   nodes in different networks; an independent build on another machine with the same digest (UAT-32); the builder seed;
+   sign and publish. Before the full release: the study with people.
 
 Known small faults are in [TODO.txt](../TODO.txt).
 
