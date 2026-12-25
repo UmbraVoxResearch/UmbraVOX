@@ -105,7 +105,12 @@ Last updated: 2026-12-25 02:55 (first usability session found gaps; 7f4af713 is 
   network address and messages come from "Peer" although the contact's name is stored; the side panel's Rename lasts for
   one run; the first main screen says "Listener already running on 7853"; an incoming request shows no name
   (L22-22, threat A110, contract point CR4 back to PARTLY). In work in `build/worktrees/fix`: first `names.patch` (display
-  only), then L22-22 (new payload UVDN). Session material: `lead/build/test-tmp/ur/`.
+  only), then L22-22 (new payload UVDN). Session material: [usability-run/](usability-run/) and
+  `scripts/dev/study-talk.sh`; the talk, screens and sheet of the session are in `lead/build/test-tmp/ur/run1/`.
+  At 03:22: A1 to A4, B1a to B1c and B2 ended. The participant found the wrong safety number read out for Dana and left
+  Dana unverified; but a chat made through Find Nearby and the request from Alex showed no name either.
+- **Names fix, 2026-12-25 03:22:** written (10 files, uncommitted in `build/worktrees/fix`), reviewed once, its 11 suites
+  running. Not on `main` until they pass; then the app test harness is adapted to the shown names.
 - **`nearby` passed all 159 steps on the installed app, 59bd74e0** (package `7a10b110...ff07`; run 1 stopped at a
   fault of the test itself). The last 3 PARTLY claims are closed: COVERED 141, PARTLY 0, MISSING 0, HUMAN 7, NOT
   APPLICABLE 1. 861a4c1c was to be the release candidate.

@@ -1,7 +1,7 @@
 # Agent usability run: how to drive the `study` lab
 
 The agent run of D22-11 and D22-44, by the protocol of [UX-STUDY.md](UX-STUDY.md). It is not the study with people, which
-is required before a full release. No counted run has taken place yet; the lab itself was tried on 2026-12-24.
+is required before a full release. The lab was tried on 2026-12-24; the first session (mouse first) began on 2026-12-25.
 
 Start (lead): `./uv build`, then `./uv vm testnet study` (needs `./uv vm build-testnet-image`; VMs
 net, p1, q1 Dana, q2 Sam, r1 relay; about 3.5 GB of guests). Ready when it prints "study: serving".
@@ -94,6 +94,11 @@ A declined scope (the default answer): separate card after A1 (p1: F5, then 1, t
 - One run of the lab is one participant. Each participant is a fresh agent that gets the task cards (UX-STUDY M7) one at a
   time, the list of `S p1` commands above and nothing else: no source, no guide, no control map. It says before each
   step what it looks for and why. A second agent, which knows the map, plays the partners and moderates by M5 and M6.
+- The instructions of both agents are [usability-run/moderator.md](usability-run/moderator.md) and
+  [usability-run/participant.md](usability-run/participant.md). Per session, fill in the capital words: REPO and STUDY
+  (checkouts with this document and with the running lab), RUN (an empty folder under `build/test-tmp/` with a folder
+  `screens`) and MODE ("Use the mouse first" or "Use only the keyboard"). They talk through `scripts/dev/study-talk.sh`,
+  which keeps every message in `RUN/talk/`.
 - Half of the participants use the mouse first, half only the keyboard (UX-STUDY 3.2). An agent that sends a click in a
   keyboard run is recorded as a deviation.
 - Outcomes, hints and safety answers are recorded as in UX-STUDY 5.1 to 5.5, with the session log as evidence. A
