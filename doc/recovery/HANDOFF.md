@@ -4,7 +4,7 @@ For whoever continues the work. Every commit that changes the state (a result, a
 started or finished) updates sections 2 and 3. This page is a map, not evidence. The full history up to
 2026-12-25 is in [the attic](../../attic/doc/recovery/HANDOFF-2026-12-25.md).
 
-Last updated: 2026-12-25 03:35.
+Last updated: 2026-12-25 04:45.
 
 ## 0. Read first
 
@@ -55,13 +55,14 @@ Last updated: 2026-12-25 03:35.
 - **That fault is fixed in d1303679** (9 affected suites, strict build and Go tests passed; `nat` 190, `uat-power` 99 and
   `uat-crash` 89 passed with it).
 - The full `./uv verify` passed on 45542030 (56 of 56 modules); no proof or C file has changed since.
-- The UX contract has 174 points (UAT-REGISTER.md, section REV-D1): 167 covered, 1 partly (CR4: the name in an incoming
-  request), 3 not applicable, 3 for people.
-- **Agent usability run, session 1 (mouse first)** started 2026-12-25 02:30; tasks A1 to A4, B1 and B2 have ended.
-  Findings so far: chats are listed by network address and messages come from "Peer" although the contact's name is
-  stored; Rename in the side panel lasts for one run; the first screen says "Listener already running"; requests
-  show no name. The participant noticed a wrong safety number and left that contact unverified. Talk, screens and the
-  result sheet are in `build/worktrees/lead/build/test-tmp/ur/run1/` (local, not in the repository).
+- The UX contract has 174 points (UAT-REGISTER.md, section REV-D1): 166 covered, 2 partly (CR4: the name in an incoming
+  request; A4b: Help in the notice for a small window), 3 not applicable, 3 for people.
+- **Agent usability run, session 1 (mouse first): not passed** (2026-12-25 02:30 to 04:29; SUS 42.5). Critical: the chat
+  border said "direct" on a relayed chat (not redrawn; cured by c0fbb599); no warning about an impostor (partly a
+  limit of the lab; the request part is L22-22); the notice for a small window offers no Help. Major: no names, no
+  advice after Lock or for an unreachable contact, nothing said when a message is not confirmed. Decisions L22-23 to
+  L22-25. Records: `build/worktrees/lead/build/test-tmp/keep/study-run1/` (local, not in the repository). Good: the wrong
+  safety number was noticed, and every warning before a risky step was understood.
 - **Names fix committed:** contacts are shown by name in the list, titles, messages and status texts; Rename is stored;
   equal names and names like a fingerprint also show the short fingerprint. Affected suites and the strict gate passed;
   the installed-program scenarios run with the next candidate.
@@ -72,13 +73,13 @@ Last updated: 2026-12-25 03:35.
 1. Installed-program check of the names fix (`journeys`, `nat`), together with step 2.
 2. L22-22: a card request carries the sender's display name (payload UVDN). Afterwards update the user guide
    (6.2, 6.3), threat A110, contract point CR4 and doc/review/01.
-3. Usability run: finish session 1, fix its findings by severity, session 2 (keyboard only) on the fixed version, then
-   repeat the failed tasks with new participants.
+3. Fix the findings of session 1 (after step 2, same coding lane), then session 2 (keyboard only) on the fixed version,
+   and repeat the failed tasks with a new participant. The lab must route a dial of Dana to the impostor for B6.
 4. Final candidate, all on one commit: full gates, the 11 scenarios (`manual`, `lan`, `nearby`, `nat`, `dht`,
    `journeys`, `manifest`, `uat`, `uat-relay`, `uat-crash`, `uat-power`), `./uv vm distro`,
    `./uv dist reproducible`, `./uv release secure-mvp`. Any change of the program makes a new candidate.
 5. "Candidate commit" in doc/review 01 to 08, and the results in UAT-REGISTER.md.
-6. For the owner: scan a QR code with a phone; look over L22-08 to L22-22; the outside reviews; at least three starting
+6. For the owner: scan a QR code with a phone; look over L22-08 to L22-25; the outside reviews; at least three starting
    nodes in different networks; the builder seed; sign and publish. Before the full release: the study with people.
 
 Known small faults are in [TODO.txt](../TODO.txt).
