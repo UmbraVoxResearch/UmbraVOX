@@ -4,7 +4,7 @@ For whoever continues the work. Every commit that changes the state (a result, a
 started or finished) updates sections 2 and 3. This page is a map, not evidence. The full history up to
 2026-12-25 is in [the attic](../../attic/doc/recovery/HANDOFF-2026-12-25.md).
 
-Last updated: 2026-12-25 04:45.
+Last updated: 2026-12-25 08:20.
 
 ## 0. Read first
 
@@ -75,15 +75,19 @@ Last updated: 2026-12-25 04:45.
   The suite now also says when a publication was not handed over, so a repeat would name its reason.
 - **Findings of session 1 fixed** (L22-23 to L22-25 and smaller faults): notice after 30 s without a confirmation, texts
   for the empty pane, own name instead of the self-only safety number, short help in a small window, clearer texts;
-  the views Show QR and Text went blank at the next tick (a real fault, fixed). On 6b0374fb: 47 suites, complexity, strict
-  and Go tests passed. The empty module
+  the views Show QR and Text went blank at the next tick (a real fault, fixed). On 6b0374fb: 47 suites, complexity, strict,
+  Go tests and, installed, `uat` (338) and `journeys` (128) passed. The empty module
   `Network/Transport/Blockchain.hs` and the comments about chains and doc/spec/ are gone.
+- **Lookup fix (A111) on `main` as 692a76e7:** 26 suites, complexity, strict and Go tests passed. `nearby` and `nat` are
+  running on the installed package (`05495a54...a1d8` in the lab).
+- **Usability session 2 (keyboard only) began 08:17** on 692a76e7 in `build/worktrees/study`; records in
+  `build/worktrees/lead/build/test-tmp/ur/run2/` (local).
 - **Documentation revision 2026-12-25:** public documents rewritten, old documents moved to `attic/`. Leftovers of the
   removed blockchain design (legal notice, MC/DC targets, package description) were cleaned afterwards.
 
 ## 3. Next, in order
 
-1. Usability session 2 (keyboard only) on the fixed version, and the failed tasks of session 1 with a new
+1. Finish usability session 2 and fix what it finds; then the failed tasks of session 1 with a new
    participant. B6 is run by L22-26 (the lab needs no change).
 2. Final candidate, all on one commit: full gates, the 11 scenarios (`manual`, `lan`, `nearby`, `nat`, `dht`,
    `journeys`, `manifest`, `uat`, `uat-relay`, `uat-crash`, `uat-power`), `./uv vm distro`,
