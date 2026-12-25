@@ -114,7 +114,8 @@ Last updated: 2026-12-25 19:31.
    the round); selection, copy and paste, links (running); emoji picker, highlighting, Remove Contact, wording; then weak passphrases
    accepted after a y/N question and "Change passphrase", the first start and the unlock as dialogs (D25-25 to D25-31); then the covered screen with
    erase and emergency delete; then cards for one person. The last two were reviewed (local:
-   `build/worktrees/lead/build/test-tmp/agents/review-design.md`, `review-security.md`; threat rows from A112). The
+   `build/worktrees/lead/build/test-tmp/agents/review-design.md`, `review-security.md`; threat rows from A112;
+   settled in L22-29, work order parts P9 and P10 in `ui-round.md` in the same place). The
    architecture is decided (D25-21, D25-22; reviews `review-arch-structure.md`, `review-arch-security.md` in the same
    place); the core stays in Haskell, with a trial on Windows and Android right
    after the MVP (D25-23).
