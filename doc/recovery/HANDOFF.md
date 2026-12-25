@@ -4,7 +4,7 @@ For whoever continues the work. Every commit that changes the state (a result, a
 started or finished) updates sections 2 and 3. This page is a map, not evidence. The full history up to
 2026-12-25 is in [the attic](../../attic/doc/recovery/HANDOFF-2026-12-25.md).
 
-Last updated: 2026-12-25 08:20.
+Last updated: 2026-12-25 09:25.
 
 ## 0. Read first
 
@@ -78,22 +78,26 @@ Last updated: 2026-12-25 08:20.
   the views Show QR and Text went blank at the next tick (a real fault, fixed). On 6b0374fb: 47 suites, complexity, strict,
   Go tests and, installed, `uat` (338) and `journeys` (128) passed. The empty module
   `Network/Transport/Blockchain.hs` and the comments about chains and doc/spec/ are gone.
-- **Lookup fix (A111) on `main` as 692a76e7:** 26 suites, complexity, strict and Go tests passed. `nearby` and `nat` are
-  running on the installed package (`05495a54...a1d8` in the lab).
-- **Usability session 2 (keyboard only) began 08:17** on 692a76e7 in `build/worktrees/study`; records in
-  `build/worktrees/lead/build/test-tmp/ur/run2/` (local).
+- **Lookup fix (A111) on `main` as 692a76e7:** 26 suites, complexity, strict and Go tests passed. On the
+  installed package (`05495a54...a1d8`, same digest from two checkouts) `nearby` 159, `nat` 190, `uat-relay` 130,
+  `uat-crash` 89, `uat-power` 99, `manual` 98, `lan` 49 and `manifest` 92 steps passed; `dht` is running.
+- **Usability session 2 (keyboard only), 08:16 to 09:14 on 692a76e7:** 23 task steps done without help, one failed (C2, a
+  contact who is offline), no critical finding, SUS 60 (session 1: 42.5), every safety question answered right. The
+  participant is an AI agent and had project notes in its context. Major: the advice for an unreachable contact hidden
+  behind Private Notes; contacts seem gone after unlocking; the focus is hard to see; a filled dot after a contact left.
+  Records: `build/worktrees/lead/build/test-tmp/keep/study-run2/` (local). The fixes (L22-27) are being written.
 - **Documentation revision 2026-12-25:** public documents rewritten, old documents moved to `attic/`. Leftovers of the
   removed blockchain design (legal notice, MC/DC targets, package description) were cleaned afterwards.
 
 ## 3. Next, in order
 
-1. Finish usability session 2 and fix what it finds; then the failed tasks of session 1 with a new
-   participant. B6 is run by L22-26 (the lab needs no change).
+1. Finish the fixes of session 2; then C2 again with a new participant, with a chat open when the contact leaves and
+   once without, and the task of finding contacts after unlocking.
 2. Final candidate, all on one commit: full gates, the 11 scenarios (`manual`, `lan`, `nearby`, `nat`, `dht`,
    `journeys`, `manifest`, `uat`, `uat-relay`, `uat-crash`, `uat-power`), `./uv vm distro`,
    `./uv dist reproducible`, `./uv release secure-mvp`. Any change of the program makes a new candidate.
 3. "Candidate commit" in doc/review 01 to 08, and the results in UAT-REGISTER.md.
-4. For the owner: scan a QR code with a phone; look over L22-08 to L22-26; the outside reviews; at least three starting
+4. For the owner: scan a QR code with a phone; look over L22-08 to L22-27; the outside reviews; at least three starting
    nodes in different networks; the builder seed; sign and publish. Before the full release: the study with people.
 
 Known small faults are in [TODO.txt](../TODO.txt).
