@@ -123,11 +123,11 @@ Last updated: 2026-12-26.
    test wrote its events while the loop already read them; they now wait in the pipe before it starts);
    passphrases and dialogs: first start and unlock as dialogs, weak ones after y/N, Change passphrase, Show in every
    field, "relay" as the one word, Reconnect on the contact's page and for all (D25-25 to D25-31, D25-38 to D25-43;
-   **written and reviewed, on `main`**: 63 suites, strict profile, build, fast checks and Go tests passed before a last
-   tidy-up of comments and imports; **the full run after it (build, `./uv test`, strict, fast checks) was still going at
-   this commit**: its result belongs here; a pseudo-terminal check in the VM showed the terminal restored on every way
-   out; the lab harness is adapted but no scenario has run on it); **next**: the covered screen with erase and emergency
-   delete; then cards for one person. The last two were reviewed (local:
+   **done, on `main`** as d71dee7f: build, `./uv test`, strict profile and the fast checks passed on that commit. The first
+   build of the run was refused because the commit was made while it packaged; repeated on the clean tree it passed:
+   **never commit while `./uv build` runs**; a pseudo-terminal check in the VM showed the terminal restored on every way
+   out; the lab harness is adapted but no scenario has run on it); **now**: the covered screen with erase and emergency
+   delete, in three parts (9a cover and full lock is being written since 2026-12-26); then cards for one person. The last two were reviewed (local:
    `build/test-tmp/interface-round/review-design.md`, `review-security.md`; threat rows from A112;
    settled in L22-29, work order parts P9 and P10 in `ui-round.md` in the same place). The
    architecture is decided (D25-21, D25-22; reviews `review-arch-structure.md`, `review-arch-security.md` in the same
