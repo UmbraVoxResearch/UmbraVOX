@@ -30,6 +30,8 @@ import qualified Test.App.MVPGate as AppMVPGate
 import qualified Test.App.MVPScope as AppMVPScope
 import qualified Test.App.IdentityStartup as AppIdentityStartup
 import qualified Test.App.LockWorkflow as AppLockWorkflow
+import qualified Test.App.ChangePassphrase as AppChangePassphrase
+import qualified Test.App.StartFlow as AppStartFlow
 import qualified Test.Chat.API as ChatAPI
 import qualified Test.Chat.Contacts as ChatContacts
 import qualified Test.Chat.Groups as ChatGroups
@@ -638,6 +640,8 @@ coreSuites =
     , Suite "display-name" AppDisplayName.runTests
     , Suite "identity-startup" AppIdentityStartup.runTests
     , Suite "lock-workflow" AppLockWorkflow.runTests
+    , Suite "change-passphrase" AppChangePassphrase.runTests
+    , Suite "start-flow" AppStartFlow.runTests
     , Suite "identity-pin" IdentityPin.runTests
     , Suite "identity-store" IdentityStore.runTests
     , Suite "contact-card" IdentityCard.runTests
@@ -829,6 +833,8 @@ secureMVPSuites =
     , Suite "display-name" AppDisplayName.runTests
     , Suite "identity-startup" AppIdentityStartup.runTests
     , Suite "lock-workflow" AppLockWorkflow.runTests
+    , Suite "change-passphrase" AppChangePassphrase.runTests
+    , Suite "start-flow" AppStartFlow.runTests
     , Suite "identity-pin" IdentityPin.runTests
     , Suite "identity-store" IdentityStore.runTests
     , Suite "contact-card" IdentityCard.runTests

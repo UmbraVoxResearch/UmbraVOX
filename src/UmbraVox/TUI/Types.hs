@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
 module UmbraVox.TUI.Types
-    ( EditUi(..), EditDrag(..), FieldCursor(..), Pick(..), emptyEdit,
+    ( EditUi(..), EditDrag(..), FieldCursor(..), Pick(..), emptyEdit, SecretEntry(..), noSecret,
       SessionId
     , ContactStatus(..)
     , statusTag
@@ -47,6 +47,9 @@ module UmbraVox.TUI.Types
     , quitDialogId, isQuitDialog
     ) where
 
+import UmbraVox.App.SecretField (Secret)
+import UmbraVox.App.StartFlow (Flow, Step)
+import UmbraVox.Crypto.SecureBytes (SecureBytes)
 import UmbraVox.Edit.Highlight (Look)
 import UmbraVox.Edit.Picker (Picker)
 import UmbraVox.Edit.Clicks (Click)
@@ -145,6 +148,7 @@ allMenuEntries MenuContacts =
     [ ("Add Contact", CmdAddContact), ("Find Nearby", CmdFindNearby), ("Contact Requests", CmdOpenRequests)
     , ("Manage Contacts", CmdManageContacts), ("Blocked Contacts", CmdBlockedContacts)
     , ("Remove Contact", CmdRemoveContact), ("Reconnect Contacts", CmdReconnect)
+    , ("Reconnect all", CmdReconnectAll)
     ]
 allMenuEntries MenuQuit =
     [ ("Quit", CmdQuit) ]
@@ -232,6 +236,7 @@ data RuntimeCommand
     | CmdBlockedContacts
     | CmdRemoveContact
     | CmdReconnect
+    | CmdReconnectAll
     | CmdCreateGroup
     | CmdInviteGroupMember
     | CmdRemoveGroupMember
@@ -396,12 +401,14 @@ data DialogMode = DlgHelp | DlgAbout | DlgSettings | DlgVerify | DlgNewConn
     | DlgPrompt String (String -> IO ())
     | DlgGuide String [String]
       -- ^ A fixed text (title, lines) that scrolls; any other key closes it.
-    | DlgPassphrase String (String -> IO Bool)
+    | DlgPassphrase String (SecureBytes -> IO Bool)
       -- ^ A secret prompt (WF-09: the unlock, the passphrase check before
       -- Reset): the typed text is not echoed, only its length as dots.  The
       -- callback gets the typed text and returns whether what is open stays
       -- open as it is (a wrong passphrase keeps the prompt); 'False' closes
       -- the prompt.
+    | DlgFlow Step (IORef Flow)
+      -- ^ A passphrase flow inside the app; the step tells its views apart.
     | DlgModal Modal
     | DlgFull FullView
 
@@ -460,6 +467,7 @@ instance Eq DialogMode where
     DlgPrompt a _ == DlgPrompt b _ = a == b
     DlgGuide a _ == DlgGuide b _ = a == b
     DlgPassphrase a _ == DlgPassphrase b _ = a == b
+    DlgFlow a _ == DlgFlow b _ = a == b
     _             == _             = False
 
 instance Show DialogMode where
@@ -484,6 +492,7 @@ instance Show DialogMode where
     show (DlgGuide s _) = "DlgGuide " ++ show s
     show (DlgPrompt s _) = "DlgPrompt " ++ show s ++ " <callback>"
     show (DlgPassphrase s _) = "DlgPassphrase " ++ show s ++ " <callback>"
+    show (DlgFlow s _) = "DlgFlow " ++ show s
 
 data Layout = Layout
     { lCols :: Int        -- ^ total terminal columns
@@ -553,7 +562,14 @@ data EditUi = EditUi
     , euField :: FieldCursor
     , euPick  :: Maybe Pick      -- ^ selected messages or dialog text
     , euHeld  :: (Int, Int)      -- ^ where the dragging pointer is
+    , euSecret :: SecretEntry    -- ^ the open passphrase field
     }
+
+-- | A passphrase field ('UmbraVox.TUI.SecretEntry'); 'Nothing' is empty.
+data SecretEntry = SecretEntry { seField :: Maybe Secret, seShown :: Bool }
+
+noSecret :: SecretEntry
+noSecret = SecretEntry Nothing False
 
 -- | A drag in the message box or a field grows by characters (1), words
 -- (2) or lines (3) from the span first taken; in shown text it starts at a
@@ -570,4 +586,4 @@ data Pick = PickChat Int Pos Pos | PickMessages Int Int Int | PickDialog Pos Pos
     deriving stock (Eq, Show)
 
 emptyEdit :: EditUi
-emptyEdit = EditUi "" Nothing Nothing (FieldCursor "" 0 0 Nothing) Nothing (0, 0)
+emptyEdit = EditUi "" Nothing Nothing (FieldCursor "" 0 0 Nothing) Nothing (0, 0) noSecret

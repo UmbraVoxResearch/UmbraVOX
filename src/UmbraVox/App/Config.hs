@@ -13,6 +13,7 @@ module UmbraVox.App.Config
     , PendingRequest(..)
     ) where
 
+import UmbraVox.App.Backoff (Misses)
 import Control.Concurrent (ThreadId)
 import Control.Concurrent.MVar (MVar)
 import Data.ByteString (ByteString)
@@ -300,4 +301,6 @@ data AppConfig = AppConfig
     , cfgUnreachable         :: IORef (Maybe Fingerprint)
       -- ^ The contact the last connect could not reach (L22-24).  Both
       -- are memory only.
+    , cfgPassphraseMisses    :: IORef Misses
+      -- ^ Wrong current passphrases at Change passphrase.
     }

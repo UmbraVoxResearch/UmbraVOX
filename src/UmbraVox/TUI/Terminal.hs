@@ -46,6 +46,10 @@ isPfx (x:xs) (y:ys) = x == y && isPfx xs ys
 
 withRawMode :: IO a -> IO a
 withRawMode act = do
+    -- The runtime restores at exit the settings it first saw: let it see the
+    -- terminal before stty makes it raw, or the shell is left raw.
+    hSetBuffering stdin NoBuffering
+    hSetEcho stdin False
     -- Disable XON/XOFF BEFORE entering raw mode (uses /dev/tty explicitly)
     void (readProcess "stty" ["-F", "/dev/tty", "-ixon", "-ixoff", "raw", "-echo"] "" `catch`
           (\(_ :: SomeException) -> pure ""))
@@ -54,8 +58,6 @@ withRawMode act = do
     hFlush stdout
     -- A frame goes out in one flush ('frame').
     hSetBuffering stdout (BlockBuffering (Just 262144))
-    hSetBuffering stdin NoBuffering
-    hSetEcho stdin False
     result <- act `catch` (\(e :: SomeException) -> do
         cleanup
         throw e)

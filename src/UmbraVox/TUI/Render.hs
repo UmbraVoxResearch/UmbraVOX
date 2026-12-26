@@ -30,6 +30,7 @@ import UmbraVox.TUI.ChatWrap
 import UmbraVox.TUI.Composer
     ( composerBlock, notConfirmed, notConfirmedNotice, rowWaits, unconfirmedContacts, waitingForApp
     , waitingForWhom )
+import UmbraVox.TUI.SecretEntry (secretView)
 import UmbraVox.TUI.Types
 import UmbraVox.TUI.EmptyPane (emptyPaneLines)
 import UmbraVox.TUI.Draft (syncComposer)
@@ -1186,10 +1187,10 @@ renderLockedScreen st = do
         status <- readIORef (asStatusMsg st)
         saved <- messagesSavedFlag st
         dlg <- readIORef (asDialogMode st)
-        dlgBuf <- readIORef (asDialogBuf st)
+        field <- secretView st
         drawn <- readIORef (asDrawn st)
         let lns = lockScreenLines saved
-            prompt title = lockedPromptLines status title (length dlgBuf)
+            prompt title = lockedPromptLines status title field
             box = case dlg of
                 Just (DlgPassphrase title _) ->
                     paintBare (lockOverlayBounds lay (length (prompt title))) title (prompt title)

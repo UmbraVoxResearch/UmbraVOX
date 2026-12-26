@@ -70,7 +70,7 @@ import qualified UmbraVox.Version
 import UmbraVox.TUI.Types
 import UmbraVox.TUI.Scrollbar (Bar(..), barGlyph)
 import UmbraVox.TUI.Contacts.View (nameAfterAccept)
-import Data.Maybe (fromMaybe, listToMaybe)
+import Data.Maybe (fromMaybe, isJust, listToMaybe)
 import UmbraVox.App.LanConsent (lanShown)
 import UmbraVox.Network.LocalNet (LanState(..), NetInfo(..), showIPv4)
 import UmbraVox.App.Connectivity (internetState, localState, netStateText, routeText)
@@ -542,10 +542,15 @@ helpOverlayLines =
     , "   unreachable. A new identity is a new, unverified contact: check by"
     , "   voice or in person."
     , ""
-    , "   Relay: it sees your network address, when and how long you connect,"
-    , "   how much data (sizes rounded up) and who talks with whom. It cannot"
-    , "   read or change messages or pose as your contact. It can delay or"
-    , "   cut the connection."
+    , "   Passphrase: change it in Preferences (F2), Security tab, p. Older"
+    , "   copies of the store still open with the old one. Ctrl+R shows a"
+    , "   passphrase as you type it; it cannot be copied."
+    , ""
+    , "   Relay: a computer someone runs that passes your messages on when"
+    , "   no direct connection works. It sees your network address, when and"
+    , "   how long you connect, how much data (sizes rounded up) and who talks"
+    , "   with whom. It cannot read or change messages or pose as your"
+    , "   contact. It can delay or cut the connection."
     , ""
     , "   Unblock only lifts the block; it does not restore the contact or a"
     , "   verified mark."
@@ -856,11 +861,12 @@ settingsOverlayLines st = do
     reachMode <- currentReachMode (asConfig st)
     packagedPluginRuntimeCatalog <- readIORef (cfgPackagedPluginRuntimeCatalog (asConfig st))
     transportProviderRuntimeCatalog <- readIORef (cfgTransportProviderRuntimeCatalog (asConfig st))
+    savedIdentity <- isJust <$> readIORef (cfgIdentityStore (asConfig st))
     let modeLabel = privacySettingLabel reachMode
         tabLine = tabRowLine settingsTabLabels tabIx
         ctx = SettingsCtx port name mdns debugLog debugPath modeLabel storageLines
                 packagedPluginRuntimeCatalog transportProviderRuntimeCatalog richText highlight
-                pluginReg (asConfig st)
+                pluginReg (asConfig st) savedIdentity
         tab = settingsTabAt tabIx
     tabBody <-
         if buildChasteOnly
@@ -872,7 +878,7 @@ settingsOverlayLines st = do
         ] ++ tabBody ++
         [ ""
         , " Press Left/Right to switch tabs"
-        , " Press 0-9/a/b/c/h to change, Esc to close"
+        , " Press 0-9/a/b/c/h/p to change, Esc to close"
         , ""
         , "[ Close ]" ]
 
@@ -890,6 +896,7 @@ data SettingsCtx = SettingsCtx
     , sctxHighlight :: String
     , sctxPluginRegistry :: PluginRegistry
     , sctxAppConfig :: AppConfig
+    , sctxSavedIdentity :: Bool
     }
 
 settingsStorageLines :: AppState -> (Bool -> String) -> Bool -> Bool -> IO [String]
@@ -964,10 +971,11 @@ settingsFullTab ctx tab =
         TabStorage ->
             pure ([ " Storage" ] ++ drop 1 (sctxStorageLines ctx))
         TabSecurity ->
-            pure
+            pure $
                 [ " Security"
                 , "   c. Privacy panel:  [" ++ sctxModeLabel ctx ++ "]   (also F5)"
-                , "   Requests: none (default) or card; relay-only: off (default) or on"
+                ] ++ [ "   p. Change passphrase" | sctxSavedIdentity ctx ] ++
+                [ "   Requests: none (default) or card; relay-only: off (default) or on"
                 , ""
                 , "   Requests card: contacts, plus requests from holders of your contact card (k);"
                 , "             a request waits until you answer it; nothing is accepted for you"
@@ -1414,24 +1422,25 @@ promptOverlayLines title buf =
 -- | A secret prompt (WF-09): the typed text is shown as one dot per
 -- character (at most 32) and never echoed; the buttons are Unlock (OK)
 -- and Cancel.
-passphraseOverlayLines :: String -> Int -> [String]
-passphraseOverlayLines title n =
-    [ "Enter the identity store passphrase (not shown):"
-    , "\x25B8 " ++ replicate (min 32 n) '\x25CF' ++ "\x2588"
+passphraseOverlayLines :: String -> (Bool, String) -> [String]
+passphraseOverlayLines title (shown, field) =
+    [ "Enter the identity store passphrase (Ctrl+R shows it):"
+    , field
     , ""
-    , "[ " ++ (if "Unlock" `isPrefixOf` title then "Unlock" else "Continue") ++ " ]  [ Cancel ]" ]
+    , "[ " ++ (if "Unlock" `isPrefixOf` title then "Unlock" else "Continue") ++ " ]  [ "
+        ++ (if shown then "Hide" else "Show") ++ " ]  [ Cancel ]" ]
 
 -- | The locked screen's passphrase prompt: the review mark (L22-02) above
 -- the prompt, so that the buttons stay the last line.
-lockedPassphraseLines :: String -> Int -> [String]
-lockedPassphraseLines title n = reviewNoticeLines ++ passphraseOverlayLines title n
+lockedPassphraseLines :: String -> (Bool, String) -> [String]
+lockedPassphraseLines title field = reviewNoticeLines ++ passphraseOverlayLines title field
 
 -- | 'lockedPassphraseLines' under the status @status@: a refused passphrase
 -- is said inside the box too.
-lockedPromptLines :: String -> String -> Int -> [String]
-lockedPromptLines status title n =
+lockedPromptLines :: String -> String -> (Bool, String) -> [String]
+lockedPromptLines status title field =
     [ "Wrong passphrase: still locked." | "Wrong passphrase" `isPrefixOf` status ]
-    ++ lockedPassphraseLines title n
+    ++ lockedPassphraseLines title field
 
 -- | Lines for the key-regeneration confirmation dialog.
 -- The checkbox state is shown inline; the "Yes" button is only labelled

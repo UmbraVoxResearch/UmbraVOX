@@ -100,6 +100,8 @@ module UmbraVox.Identity.Store
     , unlockIdentityStore
     , identityStoreIdentity
     , identityStoreReplaceIdentity
+    , identityStoreCheckPassphrase
+    , identityStoreChangePassphrase
     , identityStoreRelease
     , identityStoreFingerprint
     , identityStoreContacts
@@ -162,6 +164,7 @@ module UmbraVox.Identity.Store
     , deriveStoreKey
     ) where
 
+import UmbraVox.Crypto.ConstantTime (constantEq)
 import Control.Exception
     ( IOException, SomeAsyncException, SomeException, catch, fromException, onException, throwIO, try
     , uninterruptibleMask_ )
@@ -273,10 +276,10 @@ data BlockedKey = BlockedKey
 -- it passed in) and is used only to re-encrypt on save.
 data IdentityStore = IdentityStore
     { isPath       :: !FilePath
-    , isPassphrase :: !SecureBytes
+    , isSecret     :: !(IORef (ByteString, SecureBytes))
+      -- ^ salt and passphrase; changed only under 'isLock'
     , isIdentity   :: !IdentityKey
     , isContacts   :: !(IORef [StoredContact])
-    , isSalt       :: !ByteString
     , isDHTSecret  :: !(IORef (Maybe ByteString))
       -- ^ X25519 static secret of the DHT node (payload version 3)
     , isSettings   :: !(IORef (Map.Map String ByteString))
@@ -964,12 +967,12 @@ createIdentityStore path passphrase identity = do
             lock <- newMVar ()
             current <- newIORef 0
             own <- copySecureBytes passphrase
+            secretRef <- newIORef (salt, own)
             let store = IdentityStore
                     { isPath = path
-                    , isPassphrase = own
+                    , isSecret = secretRef
                     , isIdentity = identity
                     , isContacts = contactsRef
-                    , isSalt = salt
                     , isDHTSecret = dhtRef
                     , isSettings = settingsRef
                     , isExtras = extrasRef
@@ -1023,12 +1026,12 @@ unlockIdentityStore path passphrase = do
                                             lock <- newMVar ()
                                             current <- newIORef 0
                                             own <- copySecureBytes passphrase
+                                            secretRef <- newIORef (salt, own)
                                             pure (Right IdentityStore
                                                 { isPath = path
-                                                , isPassphrase = own
+                                                , isSecret = secretRef
                                                 , isIdentity = identity
                                                 , isContacts = ref
-                                                , isSalt = salt
                                                 , isDHTSecret = dhtRef
                                                 , isSettings = settingsRef
                                                 , isExtras = extrasRef
@@ -1077,7 +1080,7 @@ identityStoreIdentity = isIdentity
 identityStoreRelease :: IdentityStore -> IO ()
 identityStoreRelease store = withMVar (isLock store) $ \_ -> do
     writeIORef (isCurrent store) releasedEpoch
-    zeroAndFree (isPassphrase store)
+    zeroAndFree . snd =<< readIORef (isSecret store)
     writeIORef (isContacts store) []
     writeIORef (isDHTSecret store) Nothing
     writeIORef (isSettings store) Map.empty
@@ -1114,6 +1117,37 @@ identityStoreReplaceIdentity store ik = do
             Right () -> do
                 writeIORef (isCurrent store) next
                 pure (Right store' { isEpoch = next })
+
+-- | Whether @given@ is the passphrase of this open store, compared in
+-- constant time.
+identityStoreCheckPassphrase :: IdentityStore -> SecureBytes -> IO Bool
+identityStoreCheckPassphrase store given = withMVar (isLock store) $ \_ -> do
+    current <- readIORef (isCurrent store)
+    if current /= isEpoch store
+        then pure False
+        else do
+            (_, own) <- readIORef (isSecret store)
+            constantEq <$> toByteString own <*> toByteString given
+
+-- | Write the store again under @new@, with a fresh salt and nonce, in one
+-- atomic replace.  On any failure the old passphrase and salt stay in
+-- memory and the old state is written back (the failure can be the
+-- directory sync after the rename).  The old buffer is freed only after the
+-- new file is written.
+identityStoreChangePassphrase :: IdentityStore -> SecureBytes -> IO (Either StoreError ())
+identityStoreChangePassphrase store new = withMVar (isLock store) $ \_ -> uninterruptibleMask_ $ do
+    old@(_, oldPw) <- readIORef (isSecret store)
+    current <- readIORef (isCurrent store)
+    if current /= isEpoch store
+        then pure (Left StoreReleased)
+        else do
+            salt <- randomBytes saltLen
+            own <- copySecureBytes new
+            writeIORef (isSecret store) (salt, own)
+            let restore = writeIORef (isSecret store) old >> (() <$ writeStore store) >> zeroAndFree own
+            r <- writeStore store `onException` restore
+            either (const restore) (const (zeroAndFree oldPw)) r
+            pure r
 
 -- | Full fingerprint of the stored identity.
 identityStoreFingerprint :: IdentityStore -> IO (Maybe Fingerprint)
@@ -1538,13 +1572,14 @@ writeStoreFile store = do
         Just payload
             | BS.length payload > storeMaxSize -> pure (Left StoreTooLarge)
             | otherwise -> do
-                pw <- toByteString (isPassphrase store)
-                key <- deriveStoreKey (isSalt store) pw
+                (salt, own) <- readIORef (isSecret store)
+                pw <- toByteString own
+                key <- deriveStoreKey salt pw
                 nonce <- randomBytes nonceLen
                 (ct, tag) <- GCMFFI.gcmEncrypt key nonce (storeMagic <> BS.singleton storeVersion) payload
                 let blob = storeMagic
                         <> BS.singleton storeVersion
-                        <> isSalt store
+                        <> salt
                         <> nonce
                         <> ct
                         <> tag

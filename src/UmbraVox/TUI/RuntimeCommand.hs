@@ -50,7 +50,7 @@ import UmbraVox.TUI.Contacts.Blocked (openBlockedContacts)
 import UmbraVox.TUI.Contacts.Nearby (openNearby)
 import UmbraVox.TUI.BootstrapScreen (offerBootstrapNode, openBootstrap)
 import UmbraVox.TUI.Contacts.Manage (openManageContacts, openRemoveContact)
-import UmbraVox.TUI.Reconnect (openReconnect)
+import UmbraVox.TUI.Reconnect (openReconnect, reconnectAll)
 import UmbraVox.TUI.Contacts.Share (openMyIdentity, openShareContact)
 import UmbraVox.TUI.Guides (gettingStarted, troubleshooting)
 import UmbraVox.TUI.Contacts.AddContact (openAddContact)
@@ -195,6 +195,7 @@ dispatchCommand st cmd = case cmd of
     CmdBlockedContacts     -> openBlockedContacts st
     CmdRemoveContact       -> openRemoveContact st
     CmdReconnect           -> openReconnect st
+    CmdReconnectAll        -> reconnectAll st
     CmdCreateGroup         -> promptCreateGroup st
     CmdInviteGroupMember   -> promptInviteGroupMember st
     CmdRemoveGroupMember   -> promptRemoveGroupMember st

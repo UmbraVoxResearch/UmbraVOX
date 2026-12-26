@@ -1,6 +1,12 @@
 {-# LANGUAGE CPP #-}
 module Main (main) where
 
+import UmbraVox.App.SecretField (secretBytes)
+import UmbraVox.App.StartFlow (Flow(..), chosenPassphrase, wipeFlow)
+import UmbraVox.Edit.Line (Line(..))
+import UmbraVox.TUI.StartDialog (newUnlockDialog, refuseUnlock, runFirstStart, runUnlock)
+import UmbraVox.App.Startup (PassphraseUI(..), textPassphraseUI)
+import UmbraVox.TUI.FirstStart (isYes)
 import UmbraVox.Edit.Highlight (Look(..), plainLook)
 import UmbraVox.App.Highlight (loadHighlight)
 import UmbraVox.TUI.Terminal (probeColour)
@@ -23,6 +29,7 @@ import System.Posix.Signals (installHandler, Handler(Catch))
 import Foreign.C.Types (CInt(..))
 import UmbraVox.App.RuntimeLog (logEvent, runtimeLoggingEnabled)
 import UmbraVox.Crypto.SecureBytes (fromByteString)
+import UmbraVox.Crypto.Signal.X3DH (IdentityKey)
 import UmbraVox.ReviewMark (reviewNoticeLines)
 import UmbraVox.BuildProfile
     (buildProfileName, buildSupportsDiscovery, buildSupportsPersistentStorage, mvpStrictProfile
@@ -295,6 +302,13 @@ promptPassphrase newStore = do
         Right line -> Just . TypedPassphrase <$> fromByteString (C8.pack line)
         Left _ -> pure Nothing
 
+-- | The y/N question for a weak passphrase (D25-25); only a yes uses it.
+askWeak :: a -> IO Bool
+askWeak _ = do
+    hPutStr stderr "  Use it anyway? [y/N] "
+    hFlush stderr
+    maybe False isYes <$> readAnswer
+
 -- | Ask for the display name of a new identity, echoed; 'Nothing' when the
 -- terminal gives nothing.
 promptName :: IO (Maybe String)
@@ -307,6 +321,59 @@ promptName = do
 -- caught.
 readAnswer :: IO (Maybe String)
 readAnswer = either (const Nothing) Just <$> (try getLine :: IO (Either IOException String))
+
+-- | The shared core, started: its configuration and identity, whether the
+-- store is new, whether the start dialogs were used and what they answered
+-- about contact requests.
+data Started = Started AppConfig IdentityKey Bool Bool Bool
+
+startCore :: IO Started
+startCore = do
+    -- Set by the step that runs only before a new store is made.
+    newStore <- newIORef False
+    terminal <- hIsTerminalDevice stdin
+    outTerminal <- hIsTerminalDevice stdout
+    let dialogs = terminal && outTerminal
+    -- The start dialogs (D25-28): at a terminal the questions are asked in
+    -- the app; otherwise the text prompts stay.
+    startSize <- getTermSize >>= newIORef
+    when dialogs $ void $ installHandler sigWINCH (Catch $ getTermSize >>= writeIORef startSize) Nothing
+    firstFlow <- newIORef Nothing
+    unlockFlow <- newUnlockDialog
+    let textUI = (textPassphraseUI (promptPassphrase newStore)) { uiAcceptWeak = askWeak }
+        textNewStore c = writeIORef newStore True >> askDisplayName promptName putStrLn c
+        dialogNewStore c = do
+            writeIORef newStore True
+            flow <- runFirstStart startSize
+            writeIORef firstFlow (Just flow)
+            askDisplayName (pure (Just (lnText (flName flow)))) (const (pure ())) c
+        dialogPrompt = do
+            isNew <- readIORef newStore
+            flow <- if isNew then readIORef firstFlow else Just <$> runUnlock startSize unlockFlow
+            traverse (fmap TypedPassphrase . secretBytes . chosenPassphrase) flow
+        dialogUI = PassphraseUI
+            { uiPrompt = dialogPrompt
+            -- The question was asked in its own step.
+            , uiAcceptWeak = const (pure True)
+            , uiWrong = \_ -> refuseUnlock unlockFlow >> pure True
+            , uiSay = const (pure ())
+            }
+    (cfg, identity) <- initCoreRuntimeWith Nothing (Just (if dialogs then dialogUI else textUI))
+        (if dialogs then dialogNewStore else textNewStore)
+    allowRequests <- maybe False flAllow <$> readIORef firstFlow
+    readIORef firstFlow >>= mapM_ wipeFlow
+    readIORef unlockFlow >>= wipeFlow
+    isNew <- readIORef newStore
+    pure (Started cfg identity isNew dialogs allowRequests)
+
+-- | A new store at a terminal is asked once, before anything starts.
+askRequests :: Bool -> Bool -> Bool -> AppState -> IO ()
+askRequests isNew dialogs allowRequests st = do
+    terminal <- hIsTerminalDevice stdin
+    when (isNew && dialogs) $
+        firstStartQuestion (pure (Just (if allowRequests then "y" else "n"))) (const (pure ())) st
+    when (isNew && terminal && not dialogs) $
+        firstStartQuestion (hFlush stdout >> readAnswer) putStrLn st
 
 runUi :: UiFlags -> IO ()
 runUi flags = do
@@ -321,10 +388,7 @@ runUi flags = do
     -- Layer 3: CLI flags override config file values.
     -- The identity store passphrase is prompted with no echo; headless
     -- deployments instead set passphrase_file (configuration).
-    -- Set by the step that runs only before a new store is made.
-    newStore <- newIORef False
-    (cfg, identity) <- initCoreRuntimeWith Nothing (Just (promptPassphrase newStore))
-        (\c -> writeIORef newStore True >> askDisplayName promptName putStrLn c)
+    Started cfg identity newStore dialogs allowRequests <- startCore
     applyUiFlags flags cfg
     -- After the flags: an ephemeral run keeps its name for the run only.
     keepDisplayName cfg >>= either (hPutStrLn stderr . ("WARNING: display name not saved: " ++)) pure
@@ -383,11 +447,7 @@ runUi flags = do
             Just n -> do
                 putStrLn ("  Privacy: " ++ n)
                 writeIORef (asStatusMsg st) n
-    -- A new store at a terminal is asked once, before anything starts.
-    isNew <- readIORef newStore
-    terminal <- hIsTerminalDevice stdin
-    when (isNew && terminal) $
-        firstStartQuestion (hFlush stdout >> readAnswer) putStrLn st
+    askRequests newStore dialogs allowRequests st
     activeListenPort <- readIORef (cfgListenPort cfg)
     putStrLn ""
     -- A listener only with an inbound path, never with relay-only on

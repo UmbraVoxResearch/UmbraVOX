@@ -30,9 +30,10 @@ import UmbraVox.App.Startup
     ( addPersistentContact, identityStorePassphraseGuidance
     , initializePersistentIdentity, initializePersistentIdentityWith
     , markPersistentContactVerified, newDefaultAppConfig
-    , removePersistentContact, chooseNewPassphrase, PassphraseEntry(..) )
+    , removePersistentContact, chooseNewPassphrase, fileWeakWarning, PassphraseEntry(..) )
 import UmbraVox.Chat.Contacts (contactCount, verifiedContacts)
 import UmbraVox.Crypto.SecureBytes (fromByteString, toByteString)
+import UmbraVox.TUI.FirstStart (isYes)
 import UmbraVox.Identity.Passphrase
     ( PassphraseVerdict(..), PassphraseWeakness(..), assessPassphrase
     , generatedPassphraseWords, generateStorePassphrase, minPassphraseBits )
@@ -64,7 +65,8 @@ runTests = do
         , testPassphrasePolicy
         , testGeneratedPassphrase
         , testChooseNewPassphrase
-        , testWeakPassphraseFileRefused dir
+        , testWeakPassphraseFile dir
+        , testWeakAccepted
         , testWrongPassphraseRetry pwPath storePath
         ]) (cleanup saved dir)
     pure (and results)
@@ -346,7 +348,7 @@ testChooseNewPassphrase :: IO Bool
 testChooseNewPassphrase = do
     (asked1, prompt1) <- scriptedPrompt [Just "x", Just sixWords, Just sixWords]
     said1 <- newIORef []
-    r1 <- chooseNewPassphrase 3 prompt1 (record said1)
+    r1 <- chooseNewPassphrase 3 prompt1 no (record said1)
     n1 <- readIORef asked1
     l1 <- readIORef said1
     v1 <- traverse toByteString r1
@@ -355,11 +357,11 @@ testChooseNewPassphrase = do
         (any ("too short" `isInfixOf`) l1 && any ("generated passphrase" `isInfixOf`) l1
             && not (any (sixWords `isInfixOf`) l1))
     (asked2, prompt2) <- scriptedPrompt (replicate 3 (Just "x"))
-    r2 <- chooseNewPassphrase 3 prompt2 (const (pure ()))
+    r2 <- chooseNewPassphrase 3 prompt2 no (const (pure ()))
     n2 <- readIORef asked2
     c <- assertEq "three weak entries give no passphrase" (True, 3) (isNothingV r2, n2)
     (asked3, prompt3) <- scriptedPrompt [Just sixWords, Just "another phrase entirely", Just "x"]
-    r3 <- chooseNewPassphrase 3 prompt3 (const (pure ()))
+    r3 <- chooseNewPassphrase 3 prompt3 no (const (pure ()))
     n3 <- readIORef asked3
     -- The differing confirmation uses one attempt, the weak "x" the next;
     -- the fourth prompt gives nothing.
@@ -375,7 +377,7 @@ testChooseNewPassphrase = do
                 else do
                     l <- readIORef said4
                     typed (generatedPhrase l)
-    r4 <- chooseNewPassphrase 3 prompt4 (record said4)
+    r4 <- chooseNewPassphrase 3 prompt4 no (record said4)
     l4 <- readIORef said4
     e <- case r4 of
         Nothing -> assertEq "an empty entry gives the generated passphrase" True False
@@ -393,7 +395,7 @@ testChooseNewPassphrase = do
     let prompt5 = do
             k <- atomicModifyIORef' count5 (\n -> (n + 1, n))
             if k == 0 then pure (Just GeneratePassphrase) else typed "not the phrase"
-    r5 <- chooseNewPassphrase 3 prompt5 (record said5)
+    r5 <- chooseNewPassphrase 3 prompt5 no (record said5)
     l5 <- readIORef said5
     n5 <- readIORef count5
     f <- assertEq "three wrong confirmations of a generated passphrase give nothing" (True, 4, 3)
@@ -403,25 +405,52 @@ testChooseNewPassphrase = do
         , filter ((> 80) . length) (l4 ++ identityStorePassphraseGuidance) )
     pure (and [a, b, c, d, e, f, g])
 
--- | REV-D2 on the file route: a weak passphrase in the passphrase file
--- does not create a store; the start exits instead.
-testWeakPassphraseFileRefused :: FilePath -> IO Bool
-testWeakPassphraseFileRefused dir = do
+-- | D25-26: a weak passphrase in the passphrase file is accepted (with a
+-- warning) and the start goes on; an empty file is still fatal.
+testWeakPassphraseFile :: FilePath -> IO Bool
+testWeakPassphraseFile dir = do
     let weakPw = dir </> "weak-passphrase"
         weakStore = dir </> "weak-identity.store"
+        emptyPw = dir </> "empty-passphrase"
+        emptyStore = dir </> "empty-identity.store"
     C8.writeFile weakPw "x\n"
-    setFileMode weakPw (ownerReadMode `unionFileModes` ownerWriteMode)
+    C8.writeFile emptyPw "\n"
+    mapM_ (`setFileMode` (ownerReadMode `unionFileModes` ownerWriteMode)) [weakPw, emptyPw]
     good <- currentOptions
-    setOptions good { optIdentityStore = Just weakStore, optPassphraseFile = Just weakPw }
-    cfg <- newDefaultAppConfig
-    result <- try (initializePersistentIdentity cfg) :: IO (Either ExitCode IdentityKey)
-    setOptions good
-    exists <- doesFileExist weakStore
-    case result of
-        Left (ExitFailure _) -> assertEq "a weak passphrase file creates no store" False exists
-        _ -> do
-            putStrLn "  FAIL: a weak passphrase file was accepted"
-            pure False
+    let start store pw = do
+            setOptions good { optIdentityStore = Just store, optPassphraseFile = Just pw }
+            cfg <- newDefaultAppConfig
+            r <- try (initializePersistentIdentity cfg) :: IO (Either ExitCode IdentityKey)
+            setOptions good
+            (,) (either (const False) (const True) r) <$> doesFileExist store
+    a <- assertEq "a weak passphrase file makes the store and the start goes on" (True, True)
+        =<< start weakStore weakPw
+    b <- assertEq "an empty passphrase file is still fatal" (False, False) =<< start emptyStore emptyPw
+    let warning = fileWeakWarning (WeakTooShort 1)
+    c <- assertEq "the warning gives the reason, no length or passphrase" (True, False)
+        ("too short" `isInfixOf` warning, any (`elem` ['0' .. '9']) warning)
+    pure (a && b && c)
+
+-- | D25-25: only a yes accepts a weak typed passphrase; it is then typed
+-- again.  An empty entry is never a weak passphrase.
+testWeakAccepted :: IO Bool
+testWeakAccepted = do
+    (asked, prompt) <- scriptedPrompt [Just "1234", Just "1234"]
+    r <- chooseNewPassphrase 3 prompt (const (pure True)) (const (pure ()))
+    v <- traverse toByteString r
+    n <- readIORef asked
+    a <- assertEq "yes accepts 1234, confirmed by the second entry" (Just "1234", 2) (v, n)
+    (_, prompt') <- scriptedPrompt [Just "1234", Just "1234"]
+    said <- newIORef (0 :: Int)
+    r' <- chooseNewPassphrase 1 prompt' (const (atomicModifyIORef' said (\k -> (k + 1, False)))) (const (pure ()))
+    k <- readIORef said
+    b <- assertEq "no refuses, and was asked once" (True, 1) (isNothingV r', k)
+    (_, empty) <- scriptedPrompt [Just ""]
+    r'' <- chooseNewPassphrase 1 empty (const (ioError (userError "asked"))) (const (pure ()))
+    c <- assertEq "an empty entry is not asked about" True (isNothingV r'')
+    d <- assertEq "only y or yes is a yes (Enter is no)" [False, False, False, True, True]
+        (map isYes ["", "n", "maybe", "y", "Yes"])
+    pure (a && b && c && d)
 
 -- | REV-08 at the start: a wrong passphrase at the prompt is asked again
 -- and changes nothing; the right one unlocks the same identity (no
@@ -456,3 +485,6 @@ testWrongPassphraseRetry pwPath storePath = do
         (either (/= ExitSuccess) (const False) result, n')
     d <- assertEq "the store file is unchanged by a refused start" before after'
     pure (and [a, b, c, d])
+
+no :: PassphraseWeakness -> IO Bool
+no _ = pure False

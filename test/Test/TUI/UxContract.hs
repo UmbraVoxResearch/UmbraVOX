@@ -12,7 +12,7 @@ import qualified Data.Map.Strict as Map
 
 import qualified Test.TUI.EntryPoints as EntryPoints
 import Test.TUI.Contacts (Peer(..), addContactRow, mkIdentity, mkPeer, row, storeOf)
-import Test.TUI.Sim.Util (addTestSession, mkTestState)
+import Test.TUI.Sim.Util (addTestSession, mkTestState, typedSecret)
 import Test.TUI.Screens (reshot, screenLines, shot, textAt)
 import Test.Util (assertEq)
 import UmbraVox.TUI.Dialog (DialogView(..), dialogView, emojiPickerOverlayLines)
@@ -164,7 +164,10 @@ inDialog :: DialogMode -> InputEvent -> IO AppState
 inDialog d key = do
     st <- mkTestState
     writeIORef (asDialogMode st) (Just d)
-    writeIORef (asDialogBuf st) "secret"
+    case d of
+        -- A passphrase has its own field.
+        DlgPassphrase _ _ -> handleEvent st (KeyPaste "secret")
+        _ -> writeIORef (asDialogBuf st) "secret"
     handleEvent st key
     pure st
 
@@ -173,7 +176,7 @@ testQuitKeyEverywhere = do
     left <- forM [ (n, d, k) | (n, d) <- dialogs, k <- [KeyCtrlQ, KeyCtrlD] ] $ \(name, d, k) -> do
         st <- inDialog d k
         up <- running st
-        buf <- readIORef (asDialogBuf st)
+        buf <- (++) <$> readIORef (asDialogBuf st) <*> typedSecret st
         pure [ name | up || buf /= "" ]
     assertEq "Ctrl+Q and Ctrl+D quit from every dialog and clear what was typed" [] (concat left)
 
@@ -183,7 +186,7 @@ testLockKeyEverywhere = do
         st <- inDialog d KeyCtrlL
         locked <- readIORef (cfgLocked (asConfig st))
         said <- readIORef (asStatusMsg st)
-        buf <- readIORef (asDialogBuf st)
+        buf <- (++) <$> readIORef (asDialogBuf st) <*> typedSecret st
         pure [ name | not (locked || "lock" `isInfixOf` said || "Lock" `isInfixOf` said) || buf /= "" ]
     assertEq "Ctrl+L locks from every dialog and clears what was typed" [] (concat left)
 

@@ -71,24 +71,15 @@ func (r *tnRun) uatLast(fps map[string]string) bool {
 	return r.uatReset(fps) && r.uatWireClean()
 }
 
-// uatWrongPassphrase (UAT-01): three wrong entries end the start and leave
-// the store as it was; the right one then gives the same identity.
+// uatWrongPassphrase (UAT-01): after three wrong entries Quit ends the start
+// and leaves the store as it was; the right one then gives the same identity.
 func (r *tnRun) uatWrongPassphrase(n, fp string) bool {
 	t := r.terms[n]
 	t.Screen.Reset()
 	if !r.expectCtl(r.clients[n], n+" stops and starts again", testnet.UATStopScript, 0, 60*time.Second) {
 		return false
 	}
-	for i, want := range []string{"Identity store passphrase", "(entry 2 of 3)", "(entry 3 of 3)"} {
-		if !r.step(fmt.Sprintf("%s is asked for the passphrase, entry %d", n, i+1), t.WaitText(want, 3*time.Minute)) {
-			return false
-		}
-		time.Sleep(time.Second)
-		if !r.step(fmt.Sprintf("%s enters a wrong passphrase, entry %d", n, i+1), t.Send(uatWrong+"\r")) {
-			return false
-		}
-	}
-	if !r.step(n+" says the passphrase is wrong and stops", t.WaitText("FATAL: wrong passphrase", time.Minute)) {
+	if !r.uatThreeWrong(n) {
 		return false
 	}
 	if !r.expectCtl(r.clients[n], n+" ended with a failure and its identity store is unchanged",
@@ -96,6 +87,25 @@ func (r *tnRun) uatWrongPassphrase(n, fp string) bool {
 		return false
 	}
 	return r.restartApp(n, "") && r.sameFingerprint(n, fp, "after the refused start and a restart")
+}
+
+// uatThreeWrong types three wrong entries into n's unlock dialog and quits
+// from it.
+func (r *tnRun) uatThreeWrong(n string) bool {
+	t := r.terms[n]
+	if !r.step(n+" is asked for the passphrase", t.WaitText(testnet.UnlockText, 3*time.Minute)) {
+		return false
+	}
+	for i := 1; i <= 3; i++ {
+		// Past the longest wait after the second miss.
+		time.Sleep(2 * time.Second)
+		if !r.step(fmt.Sprintf("%s enters a wrong passphrase, entry %d", n, i), t.Send(uatWrong+"\r")) ||
+			!r.step(n+" says the passphrase is wrong", t.WaitText("Wrong passphrase. Nothing was changed.", time.Minute)) {
+			return false
+		}
+	}
+	time.Sleep(2 * time.Second)
+	return r.step(n+" quits from the dialog", t.Type(testnet.KeyCtrlQ))
 }
 
 // sameFingerprint is a recorded step: n's identity panel shows fp.

@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
 module UmbraVox.TUI.Input
-    ( readKey, readCSI, readSS3, drainSeq
+    ( readKey, readCSI, readSS3, drainSeq, dropTyped
     , eventLoop, handleEvent, inputStep, readPasteWith
     , handleNormal, handleContact, handleChat, handleDialog, handleMouseDrag
     , handleSettingsDlg, handleNewConnDlg, handlePrivacyDlg
@@ -9,16 +9,21 @@ module UmbraVox.TUI.Input
     , strip'
     ) where
 
+import UmbraVox.TUI.PassphraseChange (changeEvent, openChangePassphrase)
+import UmbraVox.TUI.FlowView (startEvent)
+import UmbraVox.TUI.SecretEntry (clearSecret, secretKey, secretView, takeSecret, toggleShow)
+import UmbraVox.App.StartFlow (Flow, Outcome(..), flStep, isQuestion, wipeFlow)
+import UmbraVox.Crypto.SecureBytes (SecureBytes, zeroAndFree)
 import Control.Concurrent (threadWaitRead)
 import System.Timeout (timeout)
 import Data.Maybe (isJust, isNothing)
-import Control.Monad (void, when, unless, mfilter)
+import Control.Monad (void, when, unless, mfilter, forM_)
 import Data.Bits ((.&.))
 import Data.Char (toLower, toUpper, isControl)
 import Data.List (findIndex, intercalate, isPrefixOf, dropWhileEnd)
 import Data.IORef (IORef, readIORef, writeIORef, modifyIORef')
 import qualified Data.Map.Strict as Map
-import System.IO (stdin, hReady)
+import System.IO (stdin, hReady, hIsTerminalDevice)
 import UmbraVox.App.Capabilities (Capability(..), requireCapability)
 import UmbraVox.BuildProfile
     ( BuildPluginId(..), buildChasteOnly, pluginEnabled, pluginUnavailableStatus )
@@ -50,7 +55,7 @@ import UmbraVox.TUI.Constants
     , fieldTooLongNote, noFieldNote, pasteLostNote, pasteIdleUs )
 import UmbraVox.TUI.Actions (addSecureNotes, sendCurrentMessage,
     setStatus, adjustContactScroll)
-import UmbraVox.TUI.RuntimeLock (resetIdentityKey, tryUnlock)
+import UmbraVox.TUI.RuntimeLock (resetIdentityKey, tryUnlockSecret)
 import UmbraVox.TUI.Layout (dropdownCol, sizeValid)
 import qualified UmbraVox.TUI.Layout as Layout
 import UmbraVox.TUI.InputBuffer
@@ -497,10 +502,44 @@ hintKey part = case words part of
     [c] : _ : _ | c >= 'A' && c <= 'Z' -> Just (KeyChar (toLower c))
     _ -> Nothing
 
+-- | Read away what was typed and not yet handled: keys typed before a
+-- y/N question is drawn do not answer it.
+dropTyped :: IO ()
+dropTyped = hIsTerminalDevice stdin >>= \terminal -> when terminal go
+  where
+    go = hReady stdin >>= \ready -> when ready (readKey >> go)
+
+-- | A key, paste or click on an open passphrase flow.
+flowKey :: AppState -> IORef Flow -> InputEvent -> IO ()
+flowKey st ref key = do
+    flow <- readIORef ref
+    lay <- readIORef (asLayout st)
+    ov <- overlayOf st (DlgFlow (flStep flow) ref)
+    forM_ (ov >>= \o -> startEvent lay o flow key) $ \event -> do
+        outcome <- changeEvent st ref event
+        if outcome == Quit then closeDialog st else do
+            after <- flStep <$> readIORef ref
+            when (outcome == Going && after /= flStep flow && isQuestion after) dropTyped
+
+-- | A passphrase dialog that is left keeps nothing.
+wipeDialog :: AppState -> Maybe DialogMode -> IO ()
+wipeDialog st dlg = case dlg of
+    Just (DlgPassphrase _ _) -> clearSecret st
+    Just (DlgFlow _ ref) -> readIORef ref >>= wipeFlow
+    _ -> pure ()
+
 -- | A paste is text, never keys: it goes whole into the message box or a
 -- text field, or nowhere.  It never presses Enter, Tab or a shortcut.
 handlePaste :: AppState -> String -> IO ()
-handlePaste st raw = do
+handlePaste st raw = readIORef (asDialogMode st) >>= \dlg -> case dlg of
+    Just (DlgFlow _ ref) -> flowKey st ref (KeyPaste raw)
+    Just (DlgPassphrase _ _)
+        | length raw >= maxPasteKept -> writeIORef (asStatusMsg st) fieldTooLongNote
+        | otherwise -> secretKey st (KeyPaste raw)
+    _ -> pasteElsewhere st raw
+
+pasteElsewhere :: AppState -> String -> IO ()
+pasteElsewhere st raw = do
     target <- pasteTarget st
     case target of
         Nothing -> note noFieldNote
@@ -519,7 +558,6 @@ pasteTarget st = do
     maybe (boxTarget st locked) (dialogTarget st locked) dlg
 
 dialogTarget :: AppState -> Bool -> DialogMode -> IO (Maybe (Maybe (IORef String)))
-dialogTarget st _ (DlgPassphrase _ _) = pure (Just (Just (asDialogBuf st)))
 dialogTarget _ True _ = pure Nothing
 dialogTarget st _ (DlgPrompt _ _) = pure (Just (Just (asDialogBuf st)))
 dialogTarget st _ DlgInsertLink = fmap Just <$> linkField st
@@ -729,6 +767,7 @@ handleDialogMouseClick st lay dlg view rawLines row col = do
         sbHandled <- pressScrollbar st [ScrollDialog] row col
         unless sbHandled $ case dlg of
             DlgModal m -> modalClick st (closeDialog st) m view row col
+            DlgFlow _ ref -> flowKey st ref (KeyMouseLeft row col)
             _ -> dialogButtonClick st dlg (viewFooterAt view row col)
                     (dialogBodyClick st dlg view rawLines row col)
 
@@ -755,7 +794,8 @@ dialogButtons st dlg = own ++ [("close", closeDialog st) | dlg /= DlgExportWarn]
         DlgPrompt _ cb -> promptButtons st cb "ok"
         DlgPassphrase _ cb ->
             [ (label, handlePassphraseDlg st KeyEnter cb) | label <- ["unlock", "continue", "ok"] ]
-            ++ [ ("cancel", writeIORef (asDialogBuf st) "" >> closeDialog st) ]
+            ++ [ (label, toggleShow st) | label <- ["show", "hide"] ]
+            ++ [ ("cancel", closeDialog st) ]
         DlgRegenKey -> [ ("yes, reset", resetIdentityKey st), cancel ]
         DlgExportWarn ->
             [ ("continue export", writeIORef (asDialogMode st) (Just DlgExportKeys)), cancel ]
@@ -1116,9 +1156,7 @@ closeDialog :: AppState -> IO ()
 closeDialog st = do
     -- The typed passphrase never outlives its prompt (WF-09).
     dlg <- readIORef (asDialogMode st)
-    case dlg of
-        Just (DlgPassphrase _ _) -> writeIORef (asDialogBuf st) ""
-        _ -> pure ()
+    wipeDialog st dlg
     writeIORef (asDialogMode st) Nothing
     writeIORef (asDialogScroll st) 0
     case dlg of
@@ -1147,9 +1185,11 @@ handleDialog st KeyEscape = do
     mode <- readIORef (asDialogMode st)
     searching <- pkSearching <$> readIORef (asPicker st)
     -- In a search of the emoji picker Esc leaves the search only.
-    if mode == Just DlgEmojiPicker && searching
-        then handleEmojiPickerDlg st KeyEscape
-        else closeDialog st
+    case mode of
+        Just DlgEmojiPicker | searching -> handleEmojiPickerDlg st KeyEscape
+        -- Esc goes a step back in a passphrase flow.
+        Just (DlgFlow _ ref) -> flowKey st ref KeyEscape
+        _ -> closeDialog st
 handleDialog st key = case globalCommand key of
     -- Quit and Lock work in every dialog and prompt.
     Just cmd -> dropDialog st >> runRuntimeCommand st cmd
@@ -1163,6 +1203,7 @@ globalCommand key = lookup key [(KeyCtrlQ, CmdQuit), (KeyCtrlD, CmdQuit), (KeyCt
 dropDialog :: AppState -> IO ()
 dropDialog st = do
     dlg <- readIORef (asDialogMode st)
+    wipeDialog st dlg
     writeIORef (asDialogBuf st) ""
     writeIORef (asDialogMode st) Nothing
     writeIORef (asDialogScroll st) 0
@@ -1207,6 +1248,7 @@ handleOwnDialog st key = do
         Just DlgBridgeAuth     -> handleBridgeAuthDlg st key
         Just DlgBridgeContacts -> handleScrollableReadOnly st key DlgBridgeContacts
         Just (DlgPassphrase _ cb) -> handlePassphraseDlg st key cb
+        Just (DlgFlow _ ref) -> flowKey st ref key
         Just (DlgPrompt _ cb) ->
             handleScrollableInteractive st key $ case key of
                 KeyEnter     -> submitPrompt st cb
@@ -1242,9 +1284,7 @@ handleLockedInput :: AppState -> InputEvent -> IO ()
 handleLockedInput st key = do
     dlg <- readIORef (asDialogMode st)
     case dlg of
-        Just (DlgPassphrase _ cb) -> do
-            used <- fieldKey st key
-            unless used (handlePassphraseDlg st key cb)
+        Just (DlgPassphrase _ cb) -> handlePassphraseDlg st key cb
         Just _ -> do
             -- Nothing else opens while locked; a dialog of the unlocked
             -- screen left here is closed without running anything.
@@ -1263,12 +1303,10 @@ handleLockedInput st key = do
 -- echoed and goes only to the unlock.
 openUnlockPrompt :: AppState -> IO ()
 openUnlockPrompt st = do
-    writeIORef (asDialogBuf st) ""
+    clearSecret st
     writeIORef (asDialogScroll st) 0
     writeIORef (asDialogMode st) (Just (DlgPassphrase "Unlock: enter the passphrase"
-        (\pass -> do
-            stillLocked <- tryUnlock st pass
-            pure stillLocked)))
+        (tryUnlockSecret st)))
 
 -- | A click on the locked screen: Unlock asks for the passphrase, Quit
 -- quits; the passphrase prompt's own buttons are handled like a dialog's.
@@ -1288,30 +1326,24 @@ lockButtonHit lay lns lineIx row col target =
         Just label -> map toLower label == target
         Nothing -> False
 
--- | A secret prompt (WF-09): the typed text is kept in the dialog buffer
--- and shown as dots only.  Enter hands it to the callback, which says
--- whether what is open stays open (a wrong passphrase keeps the prompt;
--- 'False' closes it).  Esc closes the prompt and clears the buffer.
-handlePassphraseDlg :: AppState -> InputEvent -> (String -> IO Bool) -> IO ()
+-- | A secret prompt (WF-09): the field is 'UmbraVox.TUI.SecretEntry'.
+-- Enter hands it to the callback, which says whether what is open stays
+-- open (a wrong passphrase keeps the prompt; 'False' closes it).  Esc
+-- closes the prompt and wipes the field.
+handlePassphraseDlg :: AppState -> InputEvent -> (SecureBytes -> IO Bool) -> IO ()
 handlePassphraseDlg st key cb = case key of
     KeyEnter -> do
-        pass <- readIORef (asDialogBuf st)
-        writeIORef (asDialogBuf st) ""
+        pass <- takeSecret st
         keep <- cb pass
+        zeroAndFree pass
         -- What an unlock opened stays.
         here <- readIORef (asDialogMode st)
         case here of
             Just (DlgPassphrase _ _) | not keep -> closeDialog st
             _ -> pure ()
-    KeyChar c
-        | c == '\t' -> pure ()
-        | otherwise -> modifyIORef' (asDialogBuf st) (\s ->
-            if length s >= maxDialogBufLen then s else s ++ [c])
-    KeyBackspace -> modifyIORef' (asDialogBuf st) (\s -> if null s then s else init s)
-    KeyCtrlU -> writeIORef (asDialogBuf st) ""
-    KeyEscape -> writeIORef (asDialogBuf st) "" >> closeDialog st
+    KeyEscape -> closeDialog st
     KeyMouseLeft row col -> handleLockedPassphraseClick st row col
-    _ -> pure ()
+    _ -> secretKey st key
 
 -- | A click on the passphrase prompt of the locked screen (the prompt's
 -- own geometry, 'lockOverlayBounds').
@@ -1321,15 +1353,16 @@ handleLockedPassphraseClick st row col = do
     dlg <- readIORef (asDialogMode st)
     case dlg of
         Just (DlgPassphrase title cb) -> do
-            n <- length <$> readIORef (asDialogBuf st)
+            field <- secretView st
             status <- readIORef (asStatusMsg st)
-            let lns = lockedPromptLines status title n
+            let lns = lockedPromptLines status title field
                 lineIx = length (lockBoxLines lay lns) - 1
-            if lockButtonHit lay lns lineIx row col "unlock"
+                hit = lockButtonHit lay lns lineIx row col
+            if hit "unlock"
                 then handlePassphraseDlg st KeyEnter cb
-                else when (lockButtonHit lay lns lineIx row col "cancel") $ do
-                    writeIORef (asDialogBuf st) ""
-                    closeDialog st
+                else if hit "show" || hit "hide"
+                    then toggleShow st
+                    else when (hit "cancel") (closeDialog st)
         _ -> pure ()
 
 -- | Handle key input for a read-only scrollable dialog.
@@ -1638,6 +1671,7 @@ handleSettingsDlg st (KeyChar 'h') = do
     writeIORef (asLook st) look { lkChoice = next }
     saveHighlight (asConfig st) next >>= mapM_ (setStatus st)
 handleSettingsDlg st (KeyChar 'H') = handleSettingsDlg st (KeyChar 'h')
+handleSettingsDlg st (KeyChar 'p') = openChangePassphrase st
 handleSettingsDlg st (KeyChar 'c') = runRuntimeCommand st CmdOpenPrivacy
 handleSettingsDlg st (KeyChar 'C') = handleSettingsDlg st (KeyChar 'c')
 handleSettingsDlg _ _ = pure ()

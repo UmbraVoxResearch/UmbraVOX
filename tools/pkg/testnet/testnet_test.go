@@ -718,9 +718,9 @@ func checkStartupTexts(t *testing.T) {
 		}
 	}
 	startup := source(t, "src/UmbraVox/App/Startup.hs")
-	if !strings.Contains(startup, `"  Enter the same passphrase again to confirm."`) {
-		t.Error("Startup.hs: the passphrase confirmation changed")
-	}
+	lacks(t, "src/UmbraVox/App/StartFlow.hs", FirstStartText, "Step 2 of 5", "Step 3 of 5", "Step 5 of 5",
+		UnlockText, `"Type a passphrase: six`, `"Type the passphrase again."`, `ChoosePass -> [BBack, BMake, BOwn, BQuit]`,
+		`ChoosePass -> BMake`)
 	// The clients name their identity store in the configuration file
 	// (tnAppClient) because a development build defaults to none: when
 	// that changes the prompt the harness answers (or its absence) moves.
@@ -732,7 +732,7 @@ func checkStartupTexts(t *testing.T) {
 		t.Error("Options.hs: the identity_store configuration key changed")
 	}
 	main := source(t, "app/umbravox/Main.hs")
-	for _, want := range []string{NamePromptText, `"  Identity store passphrase (no echo; leave empty for a generated one): "`, `"  Identity store passphrase (no echo): "`, `"  Network: DHT participation enabled"`, `"  Network: DHT bootstrap entry: "`} {
+	for _, want := range []string{`"  Network: DHT participation enabled"`, `"  Network: DHT bootstrap entry: "`} {
 		if !strings.Contains(main, want) {
 			t.Errorf("Main.hs lacks %q", want)
 		}

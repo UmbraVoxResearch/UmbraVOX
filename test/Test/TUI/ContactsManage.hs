@@ -100,7 +100,7 @@ testMenus = do
         identity = menuTabItems MenuIdentity
     a <- assertEq "F4 holds management, not Verify"
         ["Add Contact", "Find Nearby", "Contact Requests", "Manage Contacts", "Blocked Contacts"
-        , "Remove Contact", "Reconnect Contacts"]
+        , "Remove Contact", "Reconnect Contacts", "Reconnect all"]
         contacts
     b <- assertEq "Identity shares the card instead of Create Invitation" (True, False)
         ("Share My Card" `elem` identity, "Create Invitation" `elem` identity)
@@ -117,7 +117,7 @@ testPendingLimits = do
         _ <- manage me (snd them)
         labels <- labelsOf (pSt me)
         assertEq "an accepted contact's actions"
-            ["Open Chat", "Rename", "Verify", "Remove", "Block", "Back"] labels
+            ["Open Chat", "Reconnect", "Rename", "Verify", "Remove", "Block", "Back"] labels
     b <- withContactOf "m-pending" ContactPending $ \me them -> do
         _ <- manage me (snd them)
         labels <- labelsOf (pSt me)

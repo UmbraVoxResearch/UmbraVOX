@@ -2,7 +2,7 @@
 -- | Shared test utilities for TUI simulation tests.
 -- Provides mock state construction and dialog mode helpers.
 module Test.TUI.Sim.Util
-    ( mkTestState, mkChatState
+    ( mkTestState, mkChatState, typedSecret
     , mkTestConfig
     , addTestContact
     , addTestContactAt
@@ -16,6 +16,7 @@ module Test.TUI.Sim.Util
     , isDlgInsertLink, isDlgEmojiPicker
     ) where
 
+import UmbraVox.App.SecretField (secretText)
 import UmbraVox.Edit.Highlight (plainLook)
 import UmbraVox.Edit.Picker (newPicker)
 import Control.Concurrent.MVar (newMVar)
@@ -249,3 +250,7 @@ isDlgInsertLink (Just DlgInsertLink) = True; isDlgInsertLink _ = False
 
 isDlgEmojiPicker :: Maybe DialogMode -> Bool
 isDlgEmojiPicker (Just DlgEmojiPicker) = True; isDlgEmojiPicker _ = False
+
+-- | What the open passphrase field holds.
+typedSecret :: AppState -> IO String
+typedSecret st = maybe (pure "") secretText . seField . euSecret =<< readIORef (asEdit st)

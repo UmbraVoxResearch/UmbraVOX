@@ -2,10 +2,10 @@
 -- | The identity-store passphrase policy (owner decision REV-D2 of
 -- 2026-12-19, review R05).
 --
--- A new store refuses a weak passphrase on every route (the interactive
--- prompt and the passphrase file): the estimated strength must reach
--- 'minPassphraseBits', and a common password or an obvious pattern is
--- refused whatever its estimate.  'generateStorePassphrase' is the local
+-- This module judges a new passphrase; it does not decide (D25-25, D25-26):
+-- a weak one is accepted after a question, or with a warning from a
+-- passphrase file.  Weak: below 'minPassphraseBits' estimated strength, or a
+-- common password or an obvious pattern whatever its estimate.  'generateStorePassphrase' is the local
 -- alternative that is offered instead.  An existing store's passphrase
 -- is never judged again: it already protects the store, and the remedy
 -- for a wrong entry is to enter it again, never a reset.

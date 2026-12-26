@@ -2,12 +2,12 @@
 -- | Connect to contacts again, one or all, when the user says so: nothing
 -- connects by itself.
 module UmbraVox.TUI.Reconnect
-    ( openReconnect, offerReconnect
+    ( openReconnect, offerReconnect, reconnectAll
     ) where
 
-import Control.Monad (when)
+import Control.Monad (filterM, when)
 import Data.IORef (readIORef)
-import Data.Maybe (isJust)
+import Data.Maybe (isJust, isNothing)
 
 import UmbraVox.Chat.Contacts (Contact(..), contactListToList)
 import UmbraVox.Identity.Pin (shortFingerprint)
@@ -31,20 +31,32 @@ offerReconnect st = do
             _ -> False
     when (free && null warnings && any ((== ContactAccepted) . contactState) contacts) $ openReconnect st
 
+-- | Connect to every accepted contact that has no open chat.
+reconnectAll :: AppState -> IO ()
+reconnectAll st = do
+    waiting <- notConnected st
+    if null waiting
+        then setStatus st "No contact to reconnect"
+        else mapM_ (connectToContact st . contactFingerprint) waiting
+
+accepted :: AppState -> IO [Contact]
+accepted st = filter ((== ContactAccepted) . contactState) . contactListToList
+    <$> readIORef (cfgContacts (asConfig st))
+
+notConnected :: AppState -> IO [Contact]
+notConnected st = accepted st >>= filterM (\c -> isNothing <$> liveSession st (contactFingerprint c))
+
 -- | The accepted contacts with their state; a row connects to one.
 openReconnect :: AppState -> IO ()
 openReconnect st = do
-    contacts <- filter ((== ContactAccepted) . contactState) . contactListToList
-        <$> readIORef (cfgContacts (asConfig st))
+    contacts <- accepted st
     live <- mapM (fmap isJust . liveSession st . contactFingerprint) contacts
-    let fingerprints = [ contactFingerprint c | (c, False) <- zip contacts live ]
-        dial fp = leaveModal st >> connectToContact st fp
+    let dial fp = leaveModal st >> connectToContact st fp
         line c on = claimedName 14 (contactDisplayName c) ++ " " ++ shortFingerprint (contactFingerprint c)
             ++ (if on then "  connected" else "  not connected - Reconnect")
         body
             | null contacts = [ "No contacts to connect to yet." ]
             | otherwise = "Choose a contact to reconnect:" : "" : zipWith line contacts live
         rows = [ (i, dial (contactFingerprint c)) | (i, c, False) <- zip3 [2 ..] contacts live ]
-        actions = [ ("Reconnect all", leaveModal st >> mapM_ (connectToContact st) fingerprints)
-                  | not (null fingerprints) ]
+        actions = [ ("Reconnect all", leaveModal st >> reconnectAll st) | not (and live) ]
     showModal st (plainModal "reconnect" "Your Contacts" body actions) { mdRows = rows }

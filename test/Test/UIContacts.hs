@@ -16,6 +16,7 @@ import UmbraVox.App.ContactMatch
 import UmbraVox.Identity.Pin
     (Fingerprint(..), InvEndpoint(..), formatFingerprint, shortFingerprint)
 import UmbraVox.Identity.Store (ContactState(..), StoredContact(..))
+import UmbraVox.TUI.Dialog (helpOverlayLines)
 import UmbraVox.TUI.EmptyPane (unreachableLines)
 import UmbraVox.TUI.IdentityWarning (fingerprintRows)
 import UmbraVox.TUI.Input (handleDialog, handleEvent)
@@ -31,7 +32,8 @@ runTests = withLoopback $ do
     putStrLn "[ui-contacts] remove, rows, words, reconnect"
     and <$> sequence
         [ testMatch, testRows, testRemove, testAmbiguous, testWords, testPreview, testReconnect
-        , testBack, testReconnectAll, testNotCovering ]
+        , testBack, testReconnectAll, testNotCovering, testContactPage, testMenuReconnectAll
+        , testRelayExplained ]
 
 fpA, fpB :: Fingerprint
 fpA = Fingerprint (BS.pack ([0xab, 0xcd, 0x12, 0x34, 0x56, 0x78] ++ replicate 26 0))
@@ -197,3 +199,51 @@ testNotCovering = two "cover" $ \me (one, _) -> do
     offerReconnect st
     b <- assertEq "an open dialog is kept" (Just DlgHelp) =<< readIORef (asDialogMode st)
     pure (a && b)
+
+-- | A contact's own page offers Reconnect, unless a chat is open.
+testContactPage :: IO Bool
+testContactPage = withCounter 47844 $ \dialled -> do
+    me <- mkPeer "page"
+    let st = pSt me
+    one <- mkIdentity
+    addContactRow me (row one (Just "Ann") ContactAccepted)
+        { scEndpoints = [InvEndpoint "127.0.0.1" 47844] }
+    runRuntimeCommand st CmdManageContacts
+    mapM_ (handleDialog st) [KeyDown, KeyEnter]
+    a <- assertEq "the contact's page offers Reconnect" True . ("Reconnect" `elem`) =<< labelsOf st
+    render st
+    _ <- press st "Reconnect"
+    b <- assertEq "and it dials them" True =<< waitFor ((> 0) <$> readIORef dialled)
+    sid <- addTestSession (asConfig st) "Ann"
+    sessions <- readIORef (cfgSessions (asConfig st))
+    mapM_ (\si -> writeIORef (siStatus si) Online) (Map.lookup sid sessions)
+    let Fingerprint ann = snd one
+    modifyIORef' (cfgSessionPeers (asConfig st)) (Map.insert sid ann)
+    runRuntimeCommand st CmdManageContacts
+    mapM_ (handleDialog st) [KeyDown, KeyEnter]
+    c <- assertEq "none while connected" False . ("Reconnect" `elem`) =<< labelsOf st
+    pure (a && b && c)
+
+testMenuReconnectAll :: IO Bool
+testMenuReconnectAll = withCounter 47845 $ \dialled -> do
+    me <- mkPeer "menu-all"
+    let st = pSt me
+    one <- mkIdentity
+    addContactRow me (row one (Just "Ann") ContactAccepted)
+        { scEndpoints = [InvEndpoint "127.0.0.1" 47845] }
+    let entry = findIndex (== "Reconnect all") (menuTabItems MenuContacts)
+    a <- assertEq "F4 offers Reconnect all" True (entry /= Nothing)
+    mapM_ (runRuntimeCommand st) (entry >>= commandForMenuItem MenuContacts)
+    b <- assertEq "and it dials without a box" True =<< waitFor ((> 0) <$> readIORef dialled)
+    pure (a && b)
+
+testRelayExplained :: IO Bool
+testRelayExplained = assertEq "the help says what a relay is at its first use" True
+    (any ("Relay: a computer" `isInfixOf`) helpOverlayLines)
+
+waitFor :: IO Bool -> IO Bool
+waitFor check = go (100 :: Int)
+  where
+    go n = do
+        done <- check
+        if done || n == 0 then pure done else threadDelay 50000 >> go (n - 1)

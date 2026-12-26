@@ -33,7 +33,7 @@ import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.ReviewMark (reviewNoticeLines)
 import UmbraVox.App.Shutdown (releaseSecrets, shutdownNetworking)
 import UmbraVox.App.Startup
-    ( newDefaultAppConfig, initializeIdentityWith, PassphrasePrompt )
+    ( newDefaultAppConfig, initializeIdentityUI, PassphraseUI )
 import UmbraVox.App.DisplayName (keepDisplayName)
 import UmbraVox.Crypto.Random (initCSPRNG)
 import UmbraVox.Network.Discovery (discoverPeers)
@@ -136,7 +136,7 @@ initCoreRuntime mPort = initCoreRuntimeWith mPort Nothing (const (pure ()))
 -- the options are read strictly, and an unsafe file is refused.
 initCoreRuntimeWith
     :: Maybe Int
-    -> Maybe PassphrasePrompt
+    -> Maybe PassphraseUI
     -> (AppConfig -> IO ())  -- ^ before a new store at the prompt
     -> IO (AppConfig, IdentityKey)
 initCoreRuntimeWith mPort mPrompt onNewStore = do
@@ -159,7 +159,7 @@ initCoreRuntimeWith mPort mPrompt onNewStore = do
     -- L22-02: before the passphrase is asked for or read from a file, at
     -- every start of the client and of the headless node.
     mapM_ (hPutStrLn stderr) reviewNoticeLines
-    identity <- initializeIdentityWith onNewStore appCfg mPrompt
+    identity <- initializeIdentityUI onNewStore appCfg mPrompt
     -- M24.2: static discovery (the peers option, DNS)
     discovered <- discoverPeers (cfgDiscoveryManager appCfg)
     when (not (null discovered)) $

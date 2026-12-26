@@ -482,7 +482,7 @@ testCardSlot = do
                         writeIORef (asStatusMsg aliceSt) ""
                         connectWithCard aliceSt [] uri
                         refused <- waitForStatus aliceSt
-                            "Relay-only sends a card request only through a forwarding server you configured" 5000
+                            "Relay-only sends a card request only through a relay you configured" 5000
                         writeIORef (cfgRelayEntries aliceCfg) [entry]
                         writeIORef (cfgRelayOnly bobCfg) True
                         writeIORef (asStatusMsg bobSt) ""
@@ -500,7 +500,7 @@ testCardSlot = do
                         answer <- answerFirst 1 blockRequest bobCfg
                         writeIORef (asStatusMsg bobSt) ""
                         connectWithCard carolSt [] uri
-                        _ <- waitForStatus carolSt "No forwarding server connected for a request to" 15000
+                        _ <- waitForStatus carolSt "No relay connected for a request to" 15000
                         stillOne <- Map.size <$> readIORef (cfgRequests bobCfg)
                         -- Accept Alice: her pending row becomes accepted through the circuit.
                         writeIORef (cfgRelayOnly bobCfg) False
@@ -522,7 +522,7 @@ testCardSlot = do
                             , assertEq "a stranger with the slot's capability and no card knock: refused, no request"
                                 (True, True) (not (isRight' carolJoin), noRequests)
                             , assertEq "relay-only holder without a relay: refused with a status" True
-                                ("Relay-only sends a card request only through a forwarding server you configured"
+                                ("Relay-only sends a card request only through a relay you configured"
                                     `isInfixOf` refused)
                             , assertEq "relay-only on both sides: a request by card, out of the session list"
                                 (True, True, 1, 0, [True])

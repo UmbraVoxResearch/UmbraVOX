@@ -45,7 +45,7 @@ testSurfaces = do
     results <- forM
         [ ("Help", helpOverlayLines), ("About", aboutOverlayLines)
         , ("--help", lines uiUsage), ("headless --help", lines headlessUsage)
-        , ("lock screen", lockScreenLines False), ("unlock prompt", lockedPassphraseLines "Unlock" 0) ]
+        , ("lock screen", lockScreenLines False), ("unlock prompt", lockedPassphraseLines "Unlock" (False, "")) ]
         (\(name, ls) -> assertEq (name ++ " carries the notice") True (has ls))
     near <- assertEq "About: the notice is near the version" True
         (any (\ls -> version `isInfixOf` concat (take 2 ls)

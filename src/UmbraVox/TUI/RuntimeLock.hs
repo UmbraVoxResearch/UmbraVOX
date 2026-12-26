@@ -28,6 +28,7 @@
 module UmbraVox.TUI.RuntimeLock
     ( lockApp
     , tryUnlock
+    , tryUnlockSecret
     , askResetPassphrase
     , resetIdentityKey
     , lockedStatus
@@ -46,7 +47,7 @@ import UmbraVox.App.Shutdown
     ( ShutdownReport(..), abortDirectDials, closeRequestsWhere, releaseSecrets
     , dropSessions, shutdownNetworking, wipeIdentity, wipeStore )
 import UmbraVox.App.Startup (identityStorePathFromOptions, reopenIdentityStore)
-import UmbraVox.Crypto.SecureBytes (fromByteString, zeroAndFree)
+import UmbraVox.Crypto.SecureBytes (SecureBytes, fromByteString, zeroAndFree)
 import UmbraVox.Identity.Store
     ( StoreError(..), identityStoreIdentity, identityStoreReplaceIdentity, unlockIdentityStore )
 import UmbraVox.Network.Listener (closeListener)
@@ -58,6 +59,7 @@ import UmbraVox.TUI.RuntimeReach (resumeNetworking)
 import UmbraVox.TUI.RuntimeRelay (restartRelayRuntime)
 import UmbraVox.TUI.RuntimeSettings (restartMDNS)
 import UmbraVox.TUI.StartupPrivacy (applyStartupPrivacy, startupEnvFromProcess)
+import UmbraVox.TUI.SecretEntry (clearSecret)
 import UmbraVox.TUI.Types
 import UmbraVox.TUI.ChatWrap (emptyPaneCache)
 import UmbraVox.TUI.Draft (dropDrafts)
@@ -108,15 +110,21 @@ lockApp st = do
 -- without the passphrase says so.
 tryUnlock :: AppState -> String -> IO Bool
 tryUnlock st pass = do
+    -- The same bytes the start's prompt produces for typed input.
+    pw <- fromByteString (C8.pack pass)
+    keep <- tryUnlockSecret st pw
+    zeroAndFree pw
+    pure keep
+
+-- | 'tryUnlock' with the typed bytes, which stay the caller's to free.
+tryUnlockSecret :: AppState -> SecureBytes -> IO Bool
+tryUnlockSecret st pw = do
     let cfg = asConfig st
     mPath <- identityStorePathFromOptions
     case mPath of
         Nothing -> True <$ lockedStatus st lockNoStore
         Just path -> do
-            -- The same bytes the start's prompt produces for typed input.
-            pw <- fromByteString (C8.pack pass)
             r <- reopenIdentityStore cfg path pw
-            zeroAndFree pw
             case r of
                 Left e -> do
                     logEvent cfg "identity.unlock" [("result", "refused")]
@@ -157,8 +165,9 @@ tryUnlock st pass = do
                                     logEvent cfg "identity.unlock" [("result", "ok")]
                                     applyRuntimeEvents st [EventSetStatus (maybe "" (++ "; ") notice ++ "Unlocked"
                                         ++ either ("; DHT start failed: " ++) (const "") dht)]
-                                    -- The lock closed the chats: offer them again.
-                                    offerReconnect st
+                                    -- Offer them again, if the lock closed any chat.
+                                    closed <- readIORef (cfgLockClosed cfg)
+                                    when closed (offerReconnect st)
                             pure False
 
 -- | Why an unlock was refused, in the store's words (never the
@@ -202,17 +211,15 @@ askResetPassphrase st = do
     mPath <- identityStorePathFromOptions
     case mPath of
         Nothing -> openResetDialog st
-        Just path -> applyRuntimeEvents st
+        Just path -> clearSecret st >> applyRuntimeEvents st
             [EventSetDialog (Just (DlgPassphrase "Reset identity: enter the passphrase"
                 (checkResetPassphrase st path)))]
 
 -- | The prompt's callback: 'True' keeps what is open as it is (a wrong
 -- passphrase keeps the prompt, the right one has opened the Reset dialog).
-checkResetPassphrase :: AppState -> FilePath -> String -> IO Bool
-checkResetPassphrase st path pass = do
-    pw <- fromByteString (C8.pack pass)
+checkResetPassphrase :: AppState -> FilePath -> SecureBytes -> IO Bool
+checkResetPassphrase st path pw = do
     r <- unlockIdentityStore path pw
-    zeroAndFree pw
     case r of
         Left e -> do
             logEvent (asConfig st) "identity.reset" [("result", "refused")]

@@ -134,6 +134,8 @@ review-mark
 display-name
 identity-startup
 lock-workflow
+change-passphrase
+start-flow
 identity-pin
 identity-store
 contact-card

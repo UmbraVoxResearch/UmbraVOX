@@ -17,7 +17,7 @@ import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BC
 import qualified Data.Map.Strict as Map
 
-import Test.TUI.Sim.Util (addTestContact, addTestContactAt, addTestSession, mkTestState)
+import Test.TUI.Sim.Util (addTestContact, addTestContactAt, addTestSession, mkTestState, typedSecret)
 import Test.Util (assertEq)
 import UmbraVox.App.Options (Options(..), currentOptions, setOptions)
 import UmbraVox.App.Startup (addPendingContact, removePersistentContact)
@@ -640,7 +640,7 @@ testPasteFields = do
     writeIORef (asDialogBuf st) ""
     handleEvent st (KeyPaste "correct horse\n")
     d <- assertEq "the passphrase prompt takes it whole and waits" ("correct horse", 0)
-        =<< ((,) <$> readIORef (asDialogBuf st) <*> readIORef called)
+        =<< ((,) <$> typedSecret st <*> readIORef called)
     pure (and [a, b, c, d])
   where
     wrapped s = case splitAt 40 s of

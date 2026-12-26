@@ -114,14 +114,20 @@ Last updated: 2026-12-26.
 
 ## 3. Next, in order
 
-0. **In progress since 2026-12-25: the interface round (D25-01 to D25-41, L22-28)**, after the owner's own test on the
+0. **In progress since 2026-12-25: the interface round (D25-01 to D25-43, L22-28, L22-29)**, after the owner's own test on the
    old build 544894a6. One coding agent at a time, in this order: drawing, drag, scrolling, dialog titles (**done, on
    `main`**); selection by letter, word and line, copy, cut and paste, links (**done, on `main`**: `./uv test`, strict
    profile, build and the fast checks pass; lab scenarios and a real terminal follow at the end of the round); emoji
    picker, highlighting, Remove Contact, Reconnect, wording (**done, on `main`**: strict profile, build, fast checks and
    Go tests passed; `./uv test` failed once in `tui-redraw`, "fifty waiting wheel events", and passed when repeated: the
-   test wrote its events while the loop already read them; they now wait in the pipe before it starts); **next**: D25-38, D25-39 and D25-41; weak passphrases accepted after a y/N question and "Change passphrase", the first start and the unlock as dialogs (D25-25 to D25-31); then the covered screen with
-   erase and emergency delete; then cards for one person. The last two were reviewed (local:
+   test wrote its events while the loop already read them; they now wait in the pipe before it starts);
+   passphrases and dialogs: first start and unlock as dialogs, weak ones after y/N, Change passphrase, Show in every
+   field, "relay" as the one word, Reconnect on the contact's page and for all (D25-25 to D25-31, D25-38 to D25-43;
+   **written and reviewed, on `main`**: 63 suites, strict profile, build, fast checks and Go tests passed before a last
+   tidy-up of comments and imports; **the full run after it (build, `./uv test`, strict, fast checks) was still going at
+   this commit**: its result belongs here; a pseudo-terminal check in the VM showed the terminal restored on every way
+   out; the lab harness is adapted but no scenario has run on it); **next**: the covered screen with erase and emergency
+   delete; then cards for one person. The last two were reviewed (local:
    `build/test-tmp/interface-round/review-design.md`, `review-security.md`; threat rows from A112;
    settled in L22-29, work order parts P9 and P10 in `ui-round.md` in the same place). The
    architecture is decided (D25-21, D25-22; reviews `review-arch-structure.md`, `review-arch-security.md` in the same

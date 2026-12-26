@@ -16,8 +16,6 @@ First release
 Known limits and small faults
 -----------------------------
 [ ] At 80 columns some status texts are cut when OFFLINE stands before the privacy tag.
-[ ] Ctrl+C at the questions of the first start has not been tried at a real terminal.
-[ ] The questions of the first start cannot be answered with the mouse.
 [ ] A node that only receives connections shows "Joining".
 [ ] "Update addresses" accepts an older card that is still valid (decision D22-29).
 [ ] A failed discovery lookup caused by an internal error reads as "nothing found".

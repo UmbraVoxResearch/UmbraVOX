@@ -9,6 +9,16 @@ Interface round (2026-12-25; UNRELEASED)
   local address is for when you add a contact.
 - Copying inside one message takes its text only; across messages, each with
   time and name. The link key on a link edits it or removes it.
+- The first start is five dialogs, and the passphrase at later starts is a
+  dialog too, with growing waits after three wrong entries.
+- A weak passphrase is used if you say so; a weak one in a passphrase file only
+  gives a warning.
+- New: change the passphrase (Preferences, Security, "p"), with a made one
+  or your own.
+- Every passphrase field has Show (Ctrl+R); what is typed cannot be copied.
+- After an unlock the list of contacts opens only if the lock closed a chat.
+  "Reconnect" is on each contact's page, "Reconnect all" in the Contacts menu.
+  One word now: "relay".
 - Selecting, deleting and copying formatted text no longer leaves stray marks;
   dragging past an edge scrolls; copied fingerprints and links are one line.
 

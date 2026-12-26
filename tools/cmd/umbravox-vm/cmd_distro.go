@@ -266,7 +266,7 @@ func (c *distroCheck) secondStart() error {
 	if err := c.tui.Startup(tnPass, 3*time.Minute); err != nil {
 		return err
 	}
-	if strings.Contains(c.tui.Screen.RawSince(mark), testnet.NamePromptText) {
+	if strings.Contains(c.tui.Screen.RawSince(mark), testnet.FirstStartText) {
 		return errors.New("the second start asked for a name: the identity was not found")
 	}
 	return c.quit()

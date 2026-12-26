@@ -87,7 +87,7 @@ func (r *tnRun) studyPartners() bool {
 	card, ok := r.shareCard("q1")
 	return ok && r.expectCtl(r.clients["p1"], "Dana's card link is in p1's home",
 		testnet.StudyWriteScript(studyFromDana, []byte(card+"\n")), 0, time.Minute) &&
-		r.step("p1 shows its first start", r.terms["p1"].WaitText(testnet.NamePromptText, 3*time.Minute))
+		r.step("p1 shows its first start", r.terms["p1"].WaitText(testnet.FirstStartText, 3*time.Minute))
 }
 
 func (r *tnRun) studyServe() {

@@ -146,8 +146,8 @@ routeLines st ticked endpoints = do
         ready
             | offline = ["You are offline: go online before sending."]
             | mode /= Penumbra = []
-            | relays == 0 = ["Relay-only is on and you have no forwarding server."]
-            | otherwise = ["Relay-only is on: only your forwarding servers are used."]
+            | relays == 0 = ["Relay-only is on and you have no relay."]
+            | otherwise = ["Relay-only is on: only your relays are used."]
     let locals = any isLocal endpoints
         explain = [ line | locals, line <-
             [ "Tick a local address only if you are both in"

@@ -29,7 +29,8 @@ import System.Directory (createDirectoryIfMissing, doesFileExist, removeFile)
 import System.FilePath ((</>))
 import System.Posix.Files (setFileMode)
 
-import Test.TUI.Sim.Util (addTestContact, addTestContactAt, addTestSessionWithHistory, mkTestState)
+import Test.TUI.Sim.Util
+    (addTestContact, addTestContactAt, addTestSession, addTestSessionWithHistory, mkTestState, typedSecret)
 import Test.Util (assertEq, getProjectTmpDir, strToBS)
 import UmbraVox.App.Options (Options(..), currentOptions, setOptions)
 import UmbraVox.App.Shutdown
@@ -57,6 +58,7 @@ import UmbraVox.Network.DHT.Types (DHTMessage(..), DHTNode(..), deriveNodeId)
 import UmbraVox.Network.Discovery (DiscoveryManager(..))
 import UmbraVox.Network.Listener (ListenerCallbacks(..))
 import qualified UmbraVox.Network.Transport as TCP
+import UmbraVox.Network.Transport.Loopback (newLoopbackPair)
 import UmbraVox.Network.TransportClass (AnyTransport(..), anyClose)
 import UmbraVox.Protocol.Handshake (genIdentity)
 import UmbraVox.Protocol.Knock (KnockState(..))
@@ -88,6 +90,7 @@ runTests = do
         , testSaveAfterUnlockKeepsPassphrase
         , testSaveAfterTwoLockRounds
         , testLockDuringSaves
+        , testNoChatNoReconnect
         , testInterruptedMigration
         , testReleasedHandleRefusesWrites
         , testResetAfterUnlock
@@ -136,6 +139,10 @@ testSaveAfterUnlockKeepsPassphrase = withLockStore "resave" $ \alice aliceIk pas
     fp <- fingerprintOf aliceIk
     bobIk <- genIdentity
     added <- addTestContact alice bobIk
+    sid <- addTestSession (asConfig alice) "peer"
+    (near, _) <- newLoopbackPair "open-chat"
+    atomicModifyIORef' (cfgSessions (asConfig alice))
+        (\m -> (Map.adjust (\si -> si { siTransport = Just (AnyTransport near) }) sid m, ()))
     lockApp alice
     still <- tryUnlock alice pass
     offered <- readIORef (asDialogMode alice)
@@ -150,6 +157,17 @@ testSaveAfterUnlockKeepsPassphrase = withLockStore "resave" $ \alice aliceIk pas
         (True, False, Right (), Just (fp, 1, 1), Nothing) (added, still, saved, real, zero)
         `finally` closeAll alice
     pure (kept && reconnect)
+
+-- | The box is for chats a lock closed: with none open, none is offered.
+testNoChatNoReconnect :: IO Bool
+testNoChatNoReconnect = withLockStore "no-chat" $ \alice _ pass -> do
+    bobIk <- genIdentity
+    _ <- addTestContact alice bobIk
+    lockApp alice
+    still <- tryUnlock alice pass
+    offered <- readIORef (asDialogMode alice)
+    assertEq "no chat was closed: no Reconnect box after the unlock" (False, Nothing) (still, offered)
+        `finally` closeAll alice
 
 testSaveAfterTwoLockRounds :: IO Bool
 testSaveAfterTwoLockRounds = withLockStore "rounds" $ \alice aliceIk pass -> do
@@ -752,10 +770,10 @@ testLockReachable = withLockStore "reachable" $ \alice _ pass -> do
     handleLockedInput alice KeyEnter
     dlg3 <- readIORef (asDialogMode alice)
     handleLockedInput alice (KeyChar 'p')
-    buf1 <- readIORef (asDialogBuf alice)
+    buf1 <- typedSecret alice
     handleLockedInput alice KeyEnter
     dlg4 <- readIORef (asDialogMode alice)
-    buf2 <- readIORef (asDialogBuf alice)
+    buf2 <- typedSecret alice
     locked3 <- readIORef (cfgLocked cfg)
     s1 <- status alice
     box <- unwords . Screens.screenLines (24, 80) <$> Screens.shot alice (24, 80)
@@ -763,7 +781,7 @@ testLockReachable = withLockStore "reachable" $ \alice _ pass -> do
         ("Wrong passphrase: still locked." `isInfixOf` box)
     handleLockedInput alice KeyEscape
     dlg5 <- readIORef (asDialogMode alice)
-    buf3 <- readIORef (asDialogBuf alice)
+    buf3 <- typedSecret alice
     handleLockedInput alice (KeyChar 'q')
     runningFlag <- readIORef (asRunning alice)
     putStrLn "      (menu entry, Privacy x, Ctrl+L; locked screen keys: nothing, prompt, dots, wrong keeps"

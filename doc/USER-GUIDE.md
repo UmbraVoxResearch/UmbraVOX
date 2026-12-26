@@ -48,7 +48,7 @@ The folder `share/doc/umbravox/` inside it holds `INSTALL.txt`,
 Your identity, contacts and settings go into the **data folder**,
 `~/.umbravox`. To use another one, add `--data FOLDER` at every start.
 
-On the first start you are asked for two things.
+On the first start the app asks a few things, one step at a time.
 
 ### 3.1 Display name
 
@@ -68,32 +68,51 @@ keys, your contacts, your blocked list, your name and your settings.
   passphrase into a key with one fast step. Anyone who copies the file can try
   many passphrases very quickly. A slower method is planned for later.
 
-You have two choices.
+In a terminal the first start is five dialogs, "Step 1 of 5" to "Step 5 of
+5": welcome, your name, the passphrase, the confirmation and who may ask you.
+**Back** goes back and keeps what you typed, but a confirmation is asked
+again. **Quit** (also Ctrl+Q or Ctrl+C) leaves nothing behind. You have two
+choices for the passphrase.
 
-- **Let the app make one (recommended).** Press Enter on an empty line. It
-  shows eight words, **once**. Write them down and keep the paper safe. Then
-  type them back (nothing appears while you type). Your terminal may keep the
-  words in its scrollback: clear it.
-- **Type your own.** It needs at least 12 characters and an estimated 60 bits
-  of strength: for example six or more random words, or 16 or more random
-  characters that mix letters with digits or symbols. Never use a sentence
-  you have read or used. You type it twice.
+- **Make one for me (recommended).** It shows eight words. Write them down
+  and keep the paper safe. **Next**, then type all eight; **Back** shows them
+  again.
+- **Type my own.** Best is six or more random words, or 16 or more random
+  characters that mix letters with digits or symbols. Never use a sentence you
+  have read or used. A weak one (under 12 characters or about 60 bits of
+  strength) is used only if you press **y** or **Yes, use it**; **No** is
+  chosen. You type it twice.
 
-After three refused or unmatched entries, the start stops and nothing is
-created.
+Wherever you type a passphrase (the start, the unlock after a lock, resetting
+your identity, changing it) it shows as dots. **Show** (Ctrl+R or a click)
+reveals it until you press it again or leave the field. You can paste, never
+copy.
+
+Without a terminal the same questions are asked as plain text. A weak
+passphrase from a passphrase file is used, with a warning.
 
 ### 3.3 Who may ask you
 
-A new store asks once whether people who have your contact card may ask to be
-your contact. Only `y` or `yes` turns it on; you can change it later (F5). In
-**Share My Card**, **Take requests** and **Stop requests** change the same
-setting.
+The last step asks whether people who have your contact card may ask to be
+your contact. Press **y** or **n**; **No** is chosen. You can change it
+later (F5). In **Share My Card**, **Take requests** and **Stop requests**
+change the same setting.
 
 ### 3.4 Later starts
 
-You are asked for the passphrase once ("Identity store passphrase (no
-echo):"). You get three tries; an empty entry counts as one. A wrong passphrase changes nothing. Never delete the
-store file because of a wrong passphrase.
+A dialog asks for the passphrase. After a wrong one it says so and you try
+again; after three wrong ones it waits 1, 2, 4 and up to 30 seconds between
+tries. **Quit** always works, also with Tab and Enter during a wait. Nothing
+is changed or erased. Never delete the store file because of a wrong
+passphrase. Without a terminal you get three tries.
+
+To change your passphrase, open F2, **Settings**, the **Security** tab and
+press **p**. It asks for the current one. Then, as at the first start, choose
+**Make one for me** (write the eight words down, then type them all) or
+**Type my own** (twice). A weak one gets the same question: **y** or **n**,
+and Enter means no. Copies or
+backups of the store made earlier still open with the old passphrase. If you
+use a passphrase file, change the file too.
 
 ## 4. The screen
 
@@ -214,6 +233,9 @@ your network can ask, get your identity and know you again. It also ends when
 you quit, lock, go offline, turn on relay-only or turn Find Nearby off.
 
 ### 5.3 Relays
+
+A relay is a computer someone runs that passes your messages on when no
+direct connection works. It cannot read them.
 
 Press F2, **Settings**, use the right arrow to the **Discovery** tab, press
 **7** and enter the relay entry (`host:port#key`, at most four, separated by
@@ -431,9 +453,10 @@ reads it again.
   fingerprint** and type or paste at least 8 of its characters (spaces, colons
   and capitals do not matter). If several contacts match, you choose one. The
   question shows the name and the full fingerprint.
-- **Reconnect**: after you unlock, a list of your contacts appears (also F4,
-  **Reconnect Contacts**). Choose one, or **Reconnect all**. Nothing connects
-  by itself.
+- **Reconnect**: if the lock closed a chat, a list of your contacts appears
+  after you unlock (also F4, **Reconnect Contacts**). Choose one, or
+  **Reconnect all**, which is also in the F4 menu. A contact's own page (F4,
+  **Manage Contacts**) has **Reconnect** too. Nothing connects by itself.
 - **Block** (same place, or on a request): removes them and refuses this
   identity until you unblock it. **Unblock**: F4, **Blocked Contacts**. It
   does not bring back the contact.
@@ -622,7 +645,8 @@ firewall or provider may keep records of their own.
 |---|---|
 | "Terminal size ... At least 80x24 is needed." | Make the window bigger or the font smaller. |
 | "Wrong passphrase: nothing was changed." | Try again. Check keyboard layout and Caps Lock. |
-| "Refused: ..." at the passphrase prompt | Your passphrase is too weak. Read the reason, or press Enter on an empty line. |
+| "Weak: ..." when you choose a passphrase | It can be guessed from a copy of the store file. Choose **No** and type a longer one, or let the app make one. |
+| "WARNING: the passphrase in the passphrase file is weak" | Change it in the app (F2, Settings, Security, **p**) and then in the file. |
 | "No conversation: press Ctrl+N" | Choose a conversation first. |
 | "Session offline: reconnect first" | Open the chat again (F4, Reconnect Contacts). |
 | "Request pending: not accepted yet" | They have not accepted you. Wait or send again. |
@@ -638,7 +662,7 @@ firewall or provider may keep records of their own.
 | "... is blocked: nothing was stored or sent" | Unblock first (F4, Blocked Contacts) if you want that. |
 | "The contact card has no address to connect to, and Internet discovery is off" | Turn on discovery, or ask them to set a relay or an address. |
 | "No current address was found ..." or "Failed: no address answered" | They are not running, not reachable, or published nothing. |
-| "No forwarding server connected for a request to ..." | A forwarding server is what the settings call a relay. Check your relay entry. In relay-only you both need a shared one. |
+| "No relay connected for a request to ..." | A relay is a computer that passes messages on (see 5.3). Check your relay entry. In relay-only you both need a shared one. |
 | "Relay-only needs a relay first" | Add one (section 5.3). |
 | "Joining: no other node reached yet" | You have no working starting node. |
 | "not published: need 3 other networks" | Too few nodes are known. Contacts need an address or a relay. |

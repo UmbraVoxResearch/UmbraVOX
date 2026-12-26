@@ -344,7 +344,7 @@ connectWithCard st ticked raw = do
 -- relay a record names).
 cardRelayOnlyRefused :: String
 cardRelayOnlyRefused =
-    "Relay-only sends a card request only through a forwarding server you configured, and there is none: add one"
+    "Relay-only sends a card request only through a relay you configured, and there is none: add one"
     ++ " (Settings, F2: Discovery, 7)"
 
 -- | Send a request with a card (owner decision 2026-12-18, CONTACT-CARD.md
@@ -534,7 +534,7 @@ dialOpen cfg fp g = do
 cardViaRelays :: AppState -> Maybe Int -> ContactCard -> Fingerprint -> Int -> [RelayEntry] -> MismatchLog -> IO ()
 cardViaRelays st asked card fp g relays mismatches = do
     let cfg = asConfig st
-    emitStatus st ("Connecting with a contact card to " ++ shortFingerprint fp ++ " through a forwarding server...")
+    emitStatus st ("Connecting with a contact card to " ++ shortFingerprint fp ++ " through a relay...")
     ik <- getOrCreateIdentity cfg
     configured <- usableRelays cfg
     r <- try (do
@@ -561,8 +561,8 @@ cardViaRelays st asked card fp g relays mismatches = do
 -- the log: a relay's entry names its key, which stays out of the status).
 cardRelayFailed :: Fingerprint -> String
 cardRelayFailed fp =
-    "No forwarding server connected for a request to " ++ shortFingerprint fp
-    ++ ": its owner waits at the forwarding servers it set, so share one (Settings, F2: Discovery, 7),"
+    "No relay connected for a request to " ++ shortFingerprint fp
+    ++ ": its owner waits at the relays it set, so share one (Settings, F2: Discovery, 7),"
     ++ " or try again later"
 
 -- | N1: the relays announced in the DHT (NODE-EXCHANGE.md section 5),
@@ -1453,16 +1453,16 @@ connectToContactPrivate st asked fp c = do
         known <- ownRelays cfg contactRelays
         if null known
             then emitStatus st $ if null contactRelays
-                then "Relay-only: no forwarding server known for " ++ shortFingerprint fp
+                then "Relay-only: no relay known for " ++ shortFingerprint fp
                     ++ " (a session with it names them)"
                 else "Relay-only: " ++ shortFingerprint fp
-                    ++ " waits only at forwarding servers you have not configured; add one of them to reach it"
+                    ++ " waits only at relays you have not configured; add one of them to reach it"
             else do
                 name <- dialName cfg fp
-                emitStatus st ("Connecting to " ++ name ++ " through a forwarding server...")
+                emitStatus st ("Connecting to " ++ name ++ " through a relay...")
                 void $ forkIO (contactDialThread st
                     (newMismatchLog >>= \mismatches -> void (joinContactRelays st asked g fp known
-                        ("Forwarding servers of " ++ name ++ " did not connect") mismatches)))
+                        ("Relays of " ++ name ++ " did not connect") mismatches)))
 
 -- | Fast, route order D22-37: the known addresses (cached, then stored), a
 -- lookup only when none of them connected, then the relays.
@@ -1523,9 +1523,9 @@ contactRoutes st asked fp c g mismatches cachedDirect known = do
             relays <- if path == DirectOnly then pure [] else knownContactRelays cfg c
             if not (null relays)
                 then do
-                    emitStatusIfCurrent st g ("Connecting to " ++ name ++ " through a forwarding server...")
+                    emitStatusIfCurrent st g ("Connecting to " ++ name ++ " through a relay...")
                     failed <- joinContactRelays st asked g fp relays
-                        ("Addresses and forwarding servers of " ++ name ++ " did not connect") mismatches
+                        ("Addresses and relays of " ++ name ++ " did not connect") mismatches
                     when failed (notReached st asked g fp mismatches)
                 else if not (null known && null new)
                     then do

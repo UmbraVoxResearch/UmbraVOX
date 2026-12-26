@@ -137,7 +137,7 @@ app_start`
 // UATRefusedStartScript succeeds only when the client has ended with a
 // status other than 0 and the identity store is byte for byte unchanged.
 const UATRefusedStartScript = `for i in $(seq 1 60); do [ -s /output/app-exit ] && break; sleep 1; done
-[ -s /output/app-exit ] || { echo "the client did not end after three wrong passphrases"; exit 1; }
+[ -s /output/app-exit ] || { echo "the client did not end after Quit"; exit 1; }
 [ "$(cat /output/app-exit)" != 0 ] || { echo "the refused start ended with status 0"; exit 1; }
 sha256sum --check --status /run/uat-store.sha || { echo "the identity store changed"; exit 1; }
 echo "refused start: exit $(cat /output/app-exit), identity store unchanged"`

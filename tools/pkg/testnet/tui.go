@@ -71,11 +71,9 @@ func (t *Term) TypeText(s string) error {
 	return nil
 }
 
-// Startup answers the launch prompts of a client: the display name of a
-// new store (left empty), the passphrase of the
-// identity store (asked twice when the store is new, once to unlock it)
-// and the storage question of builds before 2026-12-18 (answered no;
-// since then nothing is asked at start). It
+// Startup goes through the start dialogs of a client: the five steps of a
+// new store (display name left empty, a typed passphrase, no contact
+// requests) or the unlock of an existing one (UmbraVox.App.StartFlow). It
 // returns when the main screen shows. Before a restart on the same
 // terminal, reset the screen (Screen.Reset) so the old main screen does not
 // count.
@@ -83,84 +81,54 @@ func (t *Term) Startup(passphrase string, timeout time.Duration) error {
 	return t.StartupNamed("", passphrase, timeout)
 }
 
+// The texts of the start dialogs that the harness waits for.
+const (
+	// FirstStartText is in the title of a new store's first dialog.
+	FirstStartText = "Step 1 of 5"
+	// UnlockText is in the dialog of an existing store.
+	UnlockText = "Enter your passphrase."
+)
+
 // StartupNamed is Startup with the display name a new store is given.
 func (t *Term) StartupNamed(name, passphrase string, timeout time.Duration) error {
-	if err := t.answerName(name, timeout); err != nil {
+	first := false
+	err := t.WaitFor("the start dialog", timeout, func(s string) bool {
+		first = strings.Contains(s, FirstStartText)
+		return first || strings.Contains(s, UnlockText)
+	})
+	if err != nil {
 		return err
 	}
-	if err := t.WaitText("Identity store passphrase", timeout); err != nil {
+	if first {
+		err = t.firstStart(name, passphrase, timeout)
+	} else {
+		err = t.Send(passphrase + "\r")
+	}
+	if err != nil {
 		return err
 	}
-	if err := t.Send(passphrase + "\r"); err != nil {
-		return err
-	}
-	deadline := time.Now().Add(timeout)
-	var prompts startupPrompts
-	for time.Now().Before(deadline) {
-		s := t.Screen.Text()
-		if strings.Contains(s, "F3 Identity") {
-			return nil
-		}
-		if err := prompts.answer(t, s, passphrase); err != nil {
+	return t.WaitText("F3 Identity", timeout)
+}
+
+// firstStart answers the five steps: each input after the dialog it is for
+// is on screen.  "Type my own" is the button after the chosen one.
+func (t *Term) firstStart(name, passphrase string, timeout time.Duration) error {
+	for _, step := range []struct{ send, then string }{
+		{"\r", "Step 2 of 5"},
+		{name + "\r", "Step 3 of 5"},
+		{"\t\r", "Type a passphrase:"},
+		{passphrase + "\r", "Type the passphrase again."},
+		{passphrase + "\r", "Step 5 of 5"},
+	} {
+		if err := t.Send(step.send); err != nil {
 			return err
 		}
-		time.Sleep(200 * time.Millisecond)
-	}
-	return fmt.Errorf("%w waiting for the main screen", ErrTimeout)
-}
-
-// RequestsPromptText ends the first start's question (TUI/FirstStart.hs).
-const RequestsPromptText = "change this later (F5). [y/N]"
-
-// NamePromptText is the first start's name prompt (Main.hs promptName).
-const NamePromptText = "Display name (leave empty"
-
-// answerName waits for the first prompt and, when a new store asks for the
-// display name, types name (empty: the client picks one).
-func (t *Term) answerName(name string, timeout time.Duration) error {
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		s := t.Screen.Text()
-		if strings.Contains(s, "Identity store passphrase") {
-			return nil
-		}
-		if strings.Contains(s, NamePromptText) {
-			return t.Send(name + "\r")
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
-	return fmt.Errorf("%w waiting for the first prompt", ErrTimeout)
-}
-
-// startupPrompts is which of the further launch prompts were answered.
-type startupPrompts struct{ confirmed, answered, requests bool }
-
-func (p *startupPrompts) answer(t *Term, screen, passphrase string) error {
-	if !p.confirmed && strings.Contains(screen, "Enter the same passphrase again") {
-		time.Sleep(200 * time.Millisecond)
-		if err := t.Send(passphrase + "\r"); err != nil {
+		if err := t.WaitText(step.then, timeout); err != nil {
 			return err
 		}
-		p.confirmed = true
 	}
-	// A new store is asked about contact requests; the scenarios turn
-	// them on in the Privacy panel, so the answer is the default.
-	if err := sendOnce(t, &p.requests, screen, RequestsPromptText, "\r"); err != nil {
-		return err
-	}
-	return sendOnce(t, &p.answered, screen, "Enable persistent storage?", "n\r")
-}
-
-// sendOnce types reply the first time the screen shows prompt.
-func sendOnce(t *Term, done *bool, screen, prompt, reply string) error {
-	if *done || !strings.Contains(screen, prompt) {
-		return nil
-	}
-	if err := t.Send(reply); err != nil {
-		return err
-	}
-	*done = true
-	return nil
+	// No is chosen: nobody may ask yet.
+	return t.Send("\r")
 }
 
 var bootstrapEntry = regexp.MustCompile(`DHT bootstrap entry: ([0-9.]+:[0-9]+#[0-9a-f]{64})`)

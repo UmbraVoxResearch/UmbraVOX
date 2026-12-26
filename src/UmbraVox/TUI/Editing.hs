@@ -13,7 +13,7 @@ module UmbraVox.TUI.Editing
     , fieldOverlay, markDialog, markChatRows
     ) where
 
-import Control.Monad (forM_, when)
+import Control.Monad (forM_, mfilter, when)
 import Data.IORef (IORef, modifyIORef', readIORef, writeIORef)
 import Data.Char (isControl)
 import Data.List (intercalate, findIndex, isInfixOf)
@@ -251,7 +251,6 @@ data Field = Field
     { fdKey :: String
     , fdRef :: IORef String
     , fdRow :: Int       -- ^ the field's line in the dialog
-    , fdSecret :: Bool
     }
 
 field :: AppState -> IO (Maybe Field)
@@ -259,13 +258,12 @@ field st = do
     mode <- readIORef (asDialogMode st)
     focus <- readIORef (asLinkFocus st)
     case mode of
-        Just (DlgPassphrase title _) -> pure (Just (Field title (asDialogBuf st) 1 True))
         Just (DlgPrompt title _) -> do
             lns <- maybe [] ovLines <$> overlayOf st (DlgPrompt title (\_ -> pure ()))
-            pure (Field title (asDialogBuf st) <$> findIndex ("\x25B8 " `isInfixOf`) lns <*> pure False)
+            pure (Field title (asDialogBuf st) <$> findIndex ("\x25B8 " `isInfixOf`) lns)
         Just DlgInsertLink
-            | focus == 0 -> pure (Just (Field "link-text" (asLinkText st) 1 False))
-            | focus == 1 -> pure (Just (Field "link-url" (asLinkUrl st) 2 False))
+            | focus == 0 -> pure (Just (Field "link-text" (asLinkText st) 1))
+            | focus == 1 -> pure (Just (Field "link-url" (asLinkUrl st) 2))
         _ -> pure Nothing
 
 fieldLine :: AppState -> Field -> IO Line
@@ -291,8 +289,6 @@ fieldKey st key = field st >>= maybe (pure False) (\f -> do
     let put x = putField st f x >> pure True
         to extend i = put (moveTo extend i l)
         text = lnText l
-        -- Words of a passphrase are not shown, so it has none.
-        word g i = if fdSecret f then (if g then 0 else length text) else i
     case key of
         KeyChar c | c >= ' ' -> put (replace [c] l)
         KeyBackspace -> put (eraseBack l)
@@ -305,10 +301,10 @@ fieldKey st key = field st >>= maybe (pure False) (\f -> do
         KeyEnd -> to False (length text)
         KeyShiftHome -> to True 0
         KeyShiftEnd -> to True (length text)
-        KeyWordLeft -> to False (word True (wordLeft text (lnCursor l)))
-        KeyWordRight -> to False (word False (wordRight text (lnCursor l)))
-        KeyShiftWordLeft -> to True (word True (wordLeft text (lnCursor l)))
-        KeyShiftWordRight -> to True (word False (wordRight text (lnCursor l)))
+        KeyWordLeft -> to False (wordLeft text (lnCursor l))
+        KeyWordRight -> to False (wordRight text (lnCursor l))
+        KeyShiftWordLeft -> to True (wordLeft text (lnCursor l))
+        KeyShiftWordRight -> to True (wordRight text (lnCursor l))
         KeyCtrlA -> put (selectAll l)
         _ -> pure False)
 
@@ -317,6 +313,11 @@ pasteField :: AppState -> IORef String -> String -> IO ()
 pasteField st ref new = field st >>= \mf -> case mf of
     Just f -> fieldLine st f >>= putField st f . replace new
     Nothing -> modifyIORef' ref (++ new)
+
+isSecretDialog :: DialogMode -> Bool
+isSecretDialog (DlgPassphrase _ _) = True
+isSecretDialog (DlgFlow _ _) = True
+isSecretDialog _ = False
 
 -- Dialog text --------------------------------------------------------------
 
@@ -327,7 +328,8 @@ dialogCells st = do
     lay <- readIORef (asLayout st)
     mode <- readIORef (asDialogMode st)
     scroll <- readIORef (asDialogScroll st)
-    ov <- maybe (pure Nothing) (overlayOf st) mode
+    -- A passphrase dialog is never selected or copied (D25-43).
+    ov <- maybe (pure Nothing) (overlayOf st) (mfilter (not . isSecretDialog) mode)
     pure $ case ov of
         Nothing -> ([], 0, [])
         Just o -> cells (ovLines o) (overlayView lay o scroll)
@@ -375,11 +377,9 @@ pressDialog st row col = dialogPos st row col >>= mapM_ (\p -> do
             l <- fieldLine st f
             let text = lnText l
                 i = fieldIndex (lns !! poDoc p) text (poOff p)
-                (a, b)
-                    | fdSecret f = (i, i)
-                    | otherwise = pressed n text i
-            putField st f (if n == 1 || fdSecret f then moveTo False i l else selectSpan a b l)
-            edit st (\u -> u { euDrag = Just (DragField (if fdSecret f then 1 else n) (a, b)) })
+                (a, b) = pressed n text i
+            putField st f (if n == 1 then moveTo False i l else selectSpan a b l)
+            edit st (\u -> u { euDrag = Just (DragField n (a, b)) })
         _ -> edit st (\u -> u { euDrag = Just (DragPick p) }))
 
 -- Messages -----------------------------------------------------------------
@@ -505,9 +505,8 @@ copy st andCut = do
             | otherwise = either (const none) (copyOut st) (selectedText l)
     case (picked, mf, mode) of
         (Just s, _, _) | not andCut -> copyOut st s
-        (_, Just f, _)
-            | fdSecret f -> note st "A passphrase cannot be copied or cut"
-            | otherwise -> fieldLine st f >>= \l -> take' l (putField st f)
+        (_, Just f, _) -> fieldLine st f >>= \l -> take' l (putField st f)
+        (_, _, Just d) | isSecretDialog d -> note st "A passphrase cannot be copied or cut"
         (_, Nothing, Just _) -> none
         (_, Nothing, Nothing) -> do
             l <- composerLine st
@@ -524,10 +523,9 @@ copy st andCut = do
 openMenu :: AppState -> (InputEvent -> IO ()) -> IO ()
 openMenu st send = do
     under <- readIORef (asDialogMode st)
-    mf <- field st
     let back = writeIORef (asDialogMode st) under
         item label key = (label, back >> send key)
-        secret = maybe False fdSecret mf
+        secret = maybe False isSecretDialog under
         items = [ item "Cut" KeyCtrlX | not secret ] ++ [ item "Copy" KeyCtrlC | not secret ]
             ++ [ item "Paste" KeyCtrlV, item "Select all" KeyCtrlA ]
     case under of

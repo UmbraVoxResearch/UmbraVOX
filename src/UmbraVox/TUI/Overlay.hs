@@ -8,9 +8,12 @@ module UmbraVox.TUI.Overlay
 import Data.Maybe (isJust)
 import UmbraVox.Edit.Markup (selectedLink)
 import Data.IORef (readIORef)
+import GHC.Clock (getMonotonicTime)
 
 import UmbraVox.TUI.Dialog
+import UmbraVox.TUI.FlowView (startOverlay)
 import UmbraVox.TUI.Modal (modalLines)
+import UmbraVox.TUI.SecretEntry (secretView)
 import UmbraVox.TUI.Types
 
 -- | The open dialog; 'Nothing' for a full view, which draws itself.
@@ -49,8 +52,11 @@ overlayOf st dlg = case dlg of
     DlgPrompt title _ -> readIORef (asDialogBuf st) >>= plain title . promptOverlayLines title
     DlgGuide title lns -> plain title lns
     DlgPassphrase title _ -> do
-        n <- length <$> readIORef (asDialogBuf st)
-        plain title (passphraseOverlayLines title n)
+        field <- secretView st
+        plain title (passphraseOverlayLines title field)
+    DlgFlow _ ref -> do
+        now <- getMonotonicTime
+        readIORef ref >>= fmap Just . startOverlay now
     DlgFull _ -> pure Nothing
   where
     plain title = pure . Just . overlay title

@@ -13,6 +13,7 @@ module UmbraVox.TUI.Contacts.Manage
 
 import Control.Monad (forM_, unless, void)
 import Data.IORef (readIORef, writeIORef)
+import Data.Maybe (isJust, isNothing)
 import qualified Data.Map.Strict as Map
 
 import UmbraVox.App.ContactMatch
@@ -33,6 +34,7 @@ import UmbraVox.TUI.Contacts.NewConversation (liveSession, openChat)
 import UmbraVox.TUI.Contacts.View
 import UmbraVox.TUI.IdentityWarning (fingerprintRows)
 import UmbraVox.TUI.Requests (ignoreRequest)
+import UmbraVox.TUI.RuntimeNetwork (connectToContact)
 import UmbraVox.TUI.RuntimeRelay (nudgeRelayRuntime)
 import UmbraVox.TUI.Types
 
@@ -128,11 +130,12 @@ detailView st fp = withContact st fp $ \c -> do
             , "Fingerprint:" ] ++ map ("  " ++) (fingerprintRows fp) ++
             [ if accepted then "Accepted contact." else "Pending: they have not accepted you yet."
             , if contactVerified c then "Verified." else "Not verified."
-            , if maybe False (const True) live then "Connected now." else "Not connected." ]
+            , if isJust live then "Connected now." else "Not connected." ]
             ++ concat [ [ waitingForApp, "If this stays, ask them to choose Send again", "while you are online." ]
                       | fp `elem` waiting ]
         actions =
             [ ("Open Chat", openChat st fp) | accepted ]
+            ++ [ ("Reconnect", leaveModal st >> connectToContact st fp) | accepted, isNothing live ]
             ++ [ ("Rename", askName st fp) ]
             ++ [ ("Verify", verifyView st fp) | accepted ]
             ++ [ ("Remove", confirmRemove st fp), ("Block", confirmBlock st fp)

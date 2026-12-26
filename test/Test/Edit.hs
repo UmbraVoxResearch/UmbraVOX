@@ -95,7 +95,7 @@ testSecret = do
     mapM_ (handleEvent st) [KeyPaste "secret", KeyCtrlA, KeyCtrlC]
     clip <- euClip <$> readIORef (asEdit st)
     mapM_ (handleEvent st) [KeyCtrlX]
-    buf <- readIORef (asDialogBuf st)
+    buf <- typedSecret st
     assertEq "a passphrase is pasted, never copied or cut" ("", "secret") (clip, buf)
 
 testMessages :: IO Bool

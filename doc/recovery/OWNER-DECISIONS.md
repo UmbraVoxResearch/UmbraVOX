@@ -171,6 +171,8 @@ The owner tried the app (an old build, 544894a6) and answered prompted questions
 | D25-39 | One word: "relay" everywhere in the program (not "forwarding server"); its first use in the help explains it. |
 | D25-40 | The active choice in colour is white on blue; the inverse style with a heavy border stays available in Preferences. |
 | D25-41 | Reconnect is on each contact's own page and in the Contacts menu, with "Reconnect all". |
+| D25-42 | "Change passphrase" offers both, as at the first start: "Make one for me" (eight words, typed back to confirm) and "Type my own". |
+| D25-43 | Every passphrase field has Show (Ctrl+R), the lock screen and "Change passphrase" too; it hides again when the field is left. |
 
 ## Owner amendment — simplified production MVP and every-build distributables (APPROVED 2026-12-18)
 

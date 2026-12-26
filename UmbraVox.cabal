@@ -254,6 +254,8 @@ library
       UmbraVox.App.Types
       -- Chat
       UmbraVox.App.RuntimeLog
+      UmbraVox.App.SecretField
+      UmbraVox.App.StartFlow
       UmbraVox.App.Startup
       UmbraVox.App.Shutdown
       UmbraVox.App.CoreDump
@@ -308,6 +310,8 @@ library
       UmbraVox.Edit.Line
       UmbraVox.Edit.Links
       UmbraVox.Edit.Markup
+      UmbraVox.App.Backoff
+      UmbraVox.App.ChangePassphrase
       UmbraVox.App.ContactMatch
       UmbraVox.App.Highlight
       UmbraVox.App.OpenLink
@@ -348,7 +352,11 @@ library
       UmbraVox.TUI.Contacts.AddContact
       UmbraVox.TUI.Contacts.Requests
       UmbraVox.TUI.Contacts.NewConversation
+      UmbraVox.TUI.PassphraseChange
       UmbraVox.TUI.Reconnect
+      UmbraVox.TUI.StartDialog
+      UmbraVox.TUI.FlowView
+      UmbraVox.TUI.SecretEntry
       UmbraVox.TUI.Contacts.Manage
       UmbraVox.TUI.Contacts.Blocked
       UmbraVox.TUI.Contacts.Share
@@ -702,6 +710,8 @@ test-suite umbravox-test
     Test.App.DisplayName
     Test.App.IdentityStartup
     Test.App.LockWorkflow
+    Test.App.ChangePassphrase
+    Test.App.StartFlow
     Test.App.RuntimeLog
     Test.Harness
     Test.EndToEnd
