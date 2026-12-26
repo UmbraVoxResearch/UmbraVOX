@@ -16,6 +16,8 @@ module Test.TUI.Sim.Util
     , isDlgInsertLink, isDlgEmojiPicker
     ) where
 
+import UmbraVox.Edit.Highlight (plainLook)
+import UmbraVox.Edit.Picker (newPicker)
 import Control.Concurrent.MVar (newMVar)
 import Control.Exception (SomeException, catch)
 import System.Directory (createDirectoryIfMissing, removeFile)
@@ -72,6 +74,8 @@ mkTestState = do
         <*> newIORef ""          -- asLinkText
         <*> newIORef ""          -- asLinkUrl
         <*> newIORef 0           -- asLinkFocus
+        <*> newIORef plainLook
+        <*> newIORef newPicker
         <*> newIORef 0           -- asEmojiPage
         <*> newIORef ""          -- asEmojiSearch
         <*> newIORef 0           -- asEmojiCategory

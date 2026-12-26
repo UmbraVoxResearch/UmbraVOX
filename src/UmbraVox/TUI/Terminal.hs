@@ -5,6 +5,7 @@ module UmbraVox.TUI.Terminal
     , hideCursor, showCursor
     , setFg, resetSGR, bold, inverse
     , padR, isPfx
+    , probeColour
     , withRawMode, frame, mouseOff
       -- * Terminal size
     , getTermSize
@@ -19,7 +20,9 @@ import Data.Bits (shiftL, shiftR, (.&.), (.|.))
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Builder as BB
 import qualified Data.ByteString.Lazy as BL
-import System.IO (hFlush, stdout, stdin, hSetBuffering, BufferMode(..),
+import System.Timeout (timeout)
+import UmbraVox.Edit.Highlight (probeAnswer, probeQuery)
+import System.IO (hFlush, hGetChar, stdout, stdin, hSetBuffering, BufferMode(..),
                   hSetEcho)
 import System.Process (readProcess)
 import UmbraVox.TUI.Constants (defaultTermRows, defaultTermCols)
@@ -71,6 +74,21 @@ withRawMode act = do
               (\(_ :: SomeException) -> pure ""))
         hSetBuffering stdin LineBuffering
         hSetEcho stdin True
+
+-- | Whether the terminal answers for colour 1.  Waits at most a fifth of a
+-- second for each character of the answer; no answer is "no".
+probeColour :: IO Bool
+probeColour = do
+    putStr probeQuery
+    hFlush stdout
+    go (0 :: Int) ""
+  where
+    go n sofar = case probeAnswer sofar of
+        Just answer -> pure answer
+        Nothing
+            | n > 200 -> pure False
+            | otherwise -> timeout 200000 (hGetChar stdin) >>= maybe (pure False)
+                (\c -> go (n + 1) (sofar ++ [c]))
 
 -- | xterm mouse reporting: 1000 click and release, 1002 motion while a
 -- button is held, 1006 SGR coordinates; 2004 marks a paste as one.

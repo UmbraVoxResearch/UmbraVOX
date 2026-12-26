@@ -60,7 +60,7 @@ whileBlocked st fp act = do
 
 detailView :: AppState -> Fingerprint -> IO ()
 detailView st fp = whileBlocked st fp $ \_ ->
-    showModal st (plainModal ("blocked-" ++ shortFingerprint fp) "Blocked Identity"
+    showModal st (joinValue " " (fingerprintRows fp) $ plainModal ("blocked-" ++ shortFingerprint fp) "Blocked Identity"
         ([ "Fingerprint:" ] ++ map ("  " ++) (fingerprintRows fp) ++
          [ "Only the keys are kept: no name or address." ])
         [ ("Unblock", confirmUnblock st fp), ("Back", listView st 0) ])

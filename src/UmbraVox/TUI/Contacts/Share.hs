@@ -48,7 +48,7 @@ openMyIdentity st editName = do
     mine <- readIORef (cfgIdentity (asConfig st))
     fp <- maybe (pure Nothing)
         (\ik -> identityFingerprint (ikEd25519Public ik) (ikX25519Public ik)) mine
-    showModal st (plainModal "my-identity" "My Identity"
+    showModal st (maybe id (joinValue " " . fingerprintRows) fp $ plainModal "my-identity" "My Identity"
         ([ "Name your contacts see:", "  " ++ claimedName 32 (Just name), "Your fingerprint:" ]
             ++ map ("  " ++) (maybe ["(no identity yet)"] fingerprintRows fp)
             ++ [ "It is public. A contact compares it with what", "they see, to verify you." ])
@@ -103,7 +103,8 @@ linkViewSaying st shared@(Shared store uri addresses expires days) page heading 
                , ("Copy Link", copyLink st card >> linkViewSaying st shared page' copyRows)
                , ("About it", aboutView st shared), ("Lifetime", lifetimeView st shared)
                , ("New card", confirmRenew st store days (linkView st shared 0)) ]
-    showModal st (plainModal ("share-" ++ show page') "Share My Card" body actions)
+    showModal st (joinValue "" (concat (take 1 (drop page' pages)))
+        (plainModal ("share-" ++ show page') "Share My Card" body actions))
 
 -- | What the dialog says after Copy Link: the status line is cut at 80
 -- columns.
@@ -115,11 +116,11 @@ aboutView st shared = showModal st (plainModal "share-about" "About Your Card"
     [ "While requests are CARD:"
     , "- whoever holds it can send you a request;"
     , "- with Internet discovery on, your advertised"
-    , "  address and your relays are published under"
+    , "  address and forwarding servers are listed under"
     , "  it, so holders find you after you move;"
-    , "- with a relay set (F2: Discovery, 7), requests"
-    , "  reach you through it, behind NAT too; in"
-    , "  relay-only only a relay you both set does."
+    , "- with a forwarding server (F2: Discovery, 7),"
+    , "  requests reach you through it, behind NAT too;"
+    , "  in relay-only only one you both set does."
     , "With requests NONE only contacts connect."
     , "A new card ends all this for the old one." ]
     [ ("Back", linkView st shared 0) ])

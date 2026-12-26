@@ -32,7 +32,7 @@ import UmbraVox.TUI.Composer (whenComposer)
 import UmbraVox.TUI.Render
     (render, lockScreenLines, messagesSavedFlag, placedLines, smallScreenNow)
 import UmbraVox.TUI.Menu (toggleMenu, handleMenu, openMenu, closeMenu, executeMenuItem)
-import UmbraVox.TUI.RuntimeCommand (runRuntimeCommand, wrapSelectionMarkersLink)
+import UmbraVox.TUI.RuntimeCommand (runRuntimeCommand, wrapSelectionMarkersLink, writeComposer)
 import UmbraVox.TUI.Dialog
     ( Overlay(..), overlayBounds, overlayCloseBounds
     , DialogView(..), dialogView, viewRowAt, viewButtonAt, viewFooterAt
@@ -40,7 +40,7 @@ import UmbraVox.TUI.Dialog
     , SettingsTab(..), settingsTabAt, settingsTabLabels, lockedPromptLines, announcedRelaysOverlayLines
     )
 import UmbraVox.TUI.Overlay (overlayOf)
-import UmbraVox.TUI.Scrolling (dragScrollbar, pressScrollbar, wheelPane)
+import UmbraVox.TUI.Scrolling (dragScrollbar, dragTick, pressScrollbar, wheelPane)
 import UmbraVox.TUI.EmojiPicker
     ( emojiCategories, emojiByCategory, searchEmoji
     , emojiPage, emojiPageCount, selectorKeys
@@ -56,8 +56,11 @@ import qualified UmbraVox.TUI.Layout as Layout
 import UmbraVox.TUI.InputBuffer
     ( computeInputBufferLayout, clampInputCursor
     , cursorIndexForLineColumn, ensureCursorVisible, clampInputScroll )
-import UmbraVox.Edit.Format
-import UmbraVox.Edit.Line
+import UmbraVox.Edit.Highlight
+import UmbraVox.Edit.Markup (selectedLink)
+import UmbraVox.Edit.Picker
+import UmbraVox.App.Highlight (saveHighlight)
+import UmbraVox.Edit.Line (Line(..), replace)
 import UmbraVox.TUI.Editing
 import qualified UmbraVox.TUI.InputBuffer as InputBuffer
 import UmbraVox.TUI.RichText
@@ -136,7 +139,7 @@ readKey = do
             if not ready then pure KeyEscape else do
                 c2 <- getChar
                 case c2 of
-                    '[' -> readCSI; 'O' -> readSS3; _ -> pure KeyEscape
+                    '[' -> readCSI; 'O' -> readSS3; ']' -> dropReply oscEnds; _ -> pure KeyEscape
         _ -> pure (KeyChar c)
 
 readCSI :: IO InputEvent
@@ -146,7 +149,9 @@ readCSI = do
         'A' -> pure KeyUp; 'B' -> pure KeyDown
         'C' -> pure KeyRight; 'D' -> pure KeyLeft
         'H' -> pure KeyHome; 'F' -> pure KeyEnd
+        'Z' -> pure KeyShiftTab
         '<' -> readMouseCSI
+        '?' -> dropReply (\_ x -> x >= '@' && x <= '~')
         '2' -> readCSITwo ""
         '3' -> readDelete
         '5' -> drainTilde >> pure KeyPageUp
@@ -157,6 +162,20 @@ readCSI = do
     drainTilde = hReady stdin >>= \r -> when r (void getChar)
     -- ESC[3~ is Delete; other forms with 3 are not used.
     readDelete = getChar >>= \d -> if d == '~' then pure KeyDelete else drainSeq >> pure KeyUnknown
+
+-- | Read a terminal's answer to its end and drop it: it may come long after
+-- it was asked for, and must not be taken as typing.  Gives up after a
+-- pause (a lone Alt+] is no answer) or 512 characters.
+dropReply :: (Char -> Char -> Bool) -> IO InputEvent
+dropReply ends = go (512 :: Int) ' '
+  where
+    go 0 _ = pure KeyUnknown
+    go n before = timeout 300000 getChar >>= maybe (pure KeyUnknown)
+        (\c -> if ends before c then pure KeyUnknown else go (n - 1) c)
+
+-- | An operating system command ends with BEL, or ESC and a backslash.
+oscEnds :: Char -> Char -> Bool
+oscEnds before c = c == '\a' || (before == '\ESC' && c == '\\')
 
 -- | @ESC[2...@: a bracketed paste begins with @ESC[200~@; other keys of
 -- this form (Insert, F9, F10) are not used.
@@ -307,7 +326,8 @@ runEvents st lost = do
         ready <- hReady stdin
         lost' <- if ready
             then readKey >>= takeWaiting st (0 :: Int) lost
-            else timeout uiTickMicros (threadWaitRead 0) >> pure lost
+            else timeout uiTickMicros (threadWaitRead 0)
+                >>= \input -> when (isNothing input) (dragTick st) >> pure lost
         readIORef (asRunning st) >>= \r -> when r (render st >> runEvents st lost')
 
 -- | Handle @key@ and what else already waits, to redraw once.  The screen is
@@ -532,7 +552,7 @@ pasteIntoComposer st raw = whenComposer st $ do
     if not (fitsComposer (lnText l) (lnText new))
         then writeIORef (asStatusMsg st) pasteTooLongNote
         else do
-            putComposer st new
+            composerReplace st text l
             when changed $
                 writeIORef (asStatusMsg st) "Pasted: line breaks and tabs became spaces."
 
@@ -739,8 +759,9 @@ dialogButtons st dlg = own ++ [("close", closeDialog st) | dlg /= DlgExportWarn]
         DlgRegenKey -> [ ("yes, reset", resetIdentityKey st), cancel ]
         DlgExportWarn ->
             [ ("continue export", writeIORef (asDialogMode st) (Just DlgExportKeys)), cancel ]
-        DlgInsertLink -> [ ("insert", submitInsertLink st), cancel ]
+        DlgInsertLink -> [ ("insert", submitInsertLink st), ("remove link", removeLink st), cancel ]
         DlgBridgeSelect -> [ ("select", handleBridgeSelectDlg st KeyEnter), cancel ]
+        DlgBridgeAuth -> [ cancel ]
         _ -> []
 
 promptButtons :: AppState -> (String -> IO ()) -> String -> [(String, IO ())]
@@ -768,19 +789,19 @@ dialogBodyClick st dlg view rawLines row col =
                 DlgInsertLink -> when (ix == 1 || ix == 2) (writeIORef (asLinkFocus st) (ix - 1))
                 DlgAnnouncedRelays -> clickAnnouncedRelay st shown
                 DlgPrivacy -> mapM_ (handlePrivacyDlg st . KeyChar) (privacyRowKey raw)
-                DlgEmojiPicker -> mapM_ (clickEmojiPicker st . snd) (viewButtonAt view row col)
+                DlgEmojiPicker -> mapM_ (clickEmojiPicker st ix . snd) (viewButtonAt view row col)
+                DlgBridgeSelect | key == Just '1' -> handleBridgeSelectDlg st KeyEnter
                 _ -> pure ()
 
--- | A button of the emoji picker: a category, a page arrow or an emoji.
-clickEmojiPicker :: AppState -> String -> IO ()
-clickEmojiPicker st label
-    | Just cat <- lookup label (zip emojiCategories [0 ..]) = do
-        writeIORef (asEmojiSearch st) ""
-        writeIORef (asEmojiCategory st) cat
-        writeIORef (asEmojiPage st) 0
+-- | A button of the emoji picker: a category, a page arrow, an emoji, or
+-- the search box (the second line).
+clickEmojiPicker :: AppState -> Int -> String -> IO ()
+clickEmojiPicker st line label
+    | line == 1 = modifyIORef' (asPicker st) (\p -> p { pkSearching = True })
+    | Just cat <- lookup label (zip emojiCategories [0 ..]) = openEmojiCategory st cat
     | label == "< Left" = stepEmojiPage st (-1)
     | label == "Right >" = stepEmojiPage st 1
-    | (key : ' ' : _) <- label, key `elem` selectorKeys = selectEmojiByKey st key
+    | (key : ' ' : _) <- label = mapM_ (insertShownEmoji st) (lookup key (zip selectorKeys [0 ..]))
     | otherwise = pure ()
 
 toggleIfCheckbox :: AppState -> String -> IO ()
@@ -1017,15 +1038,6 @@ handleChat st key = do
         richCursor0 = richClampCursor richLayout cursor0
         scrollOff = clampInputScroll inputLayout scroll0
         richScrollOff = max 0 (min (richMaxScroll richLayout) scroll0)
-        -- Put a format on the selection or word; without one, the markers.
-        format f open close = whenComposer st $ do
-            l <- composerLine st
-            mask <- composerMask st (lnText l)
-            writeIORef (asRichText st) True
-            putComposer st (either (const (replace (open ++ close) l)
-                                        `andThen` moveTo False (lnCursor l + length open)) id
-                (applyFormat f mask l))
-        andThen g h x = h (g x)
     used <- composerKey st key
     unless used $ case key of
         KeyEnter     -> openSelectedLink st >>= \opened -> unless opened $
@@ -1058,8 +1070,8 @@ handleChat st key = do
         KeyPageUp    -> modifyIORef' (asChatScroll st) (+ch)
         KeyPageDown  -> modifyIORef' (asChatScroll st) (\s -> max 0 (s-ch))
         -- Formatting shortcuts
-        KeyCtrlB -> format Bold "**" "**"
-        KeyCtrlU -> format Underline "<u>" "</u>"
+        KeyCtrlB -> runRuntimeCommand st CmdInsertBold
+        KeyCtrlU -> runRuntimeCommand st CmdInsertUnderline
         KeyCtrlK -> runRuntimeCommand st CmdInsertLink
         _            -> mapM_ (runRuntimeCommand st) (toolbarKey key)
 
@@ -1131,7 +1143,13 @@ scrollDialog st delta = do
             modifyIORef' (asDialogScroll st) (\off -> max 0 (min maxOff (off + delta)))
 
 handleDialog :: AppState -> InputEvent -> IO ()
-handleDialog st KeyEscape = closeDialog st
+handleDialog st KeyEscape = do
+    mode <- readIORef (asDialogMode st)
+    searching <- pkSearching <$> readIORef (asPicker st)
+    -- In a search of the emoji picker Esc leaves the search only.
+    if mode == Just DlgEmojiPicker && searching
+        then handleEmojiPickerDlg st KeyEscape
+        else closeDialog st
 handleDialog st key = case globalCommand key of
     -- Quit and Lock work in every dialog and prompt.
     Just cmd -> dropDialog st >> runRuntimeCommand st cmd
@@ -1149,8 +1167,9 @@ dropDialog st = do
     writeIORef (asDialogMode st) Nothing
     writeIORef (asDialogScroll st) 0
     case dlg of
-        -- The menu's way back would reopen what is being dropped.
-        Just (DlgModal m) | mdId m /= "edit-menu" -> mdClose m
+        -- The menu's way back puts the dialog under it back: drop that too.
+        Just (DlgModal m) | mdId m == "edit-menu" -> mdClose m >> dropDialog st
+        Just (DlgModal m) -> mdClose m
         _ -> pure ()
 
 handleOwnDialog :: AppState -> InputEvent -> IO ()
@@ -1279,7 +1298,11 @@ handlePassphraseDlg st key cb = case key of
         pass <- readIORef (asDialogBuf st)
         writeIORef (asDialogBuf st) ""
         keep <- cb pass
-        unless keep (closeDialog st)
+        -- What an unlock opened stays.
+        here <- readIORef (asDialogMode st)
+        case here of
+            Just (DlgPassphrase _ _) | not keep -> closeDialog st
+            _ -> pure ()
     KeyChar c
         | c == '\t' -> pure ()
         | otherwise -> modifyIORef' (asDialogBuf st) (\s ->
@@ -1378,12 +1401,14 @@ handleExportWarnDlg _ _ = pure ()
 handleInsertLinkDlg :: AppState -> InputEvent -> IO ()
 handleInsertLinkDlg st KeyEscape = closeDialog st
 handleInsertLinkDlg st KeyTab = do
-    modifyIORef' (asLinkFocus st) (\f -> (f + 1) `mod` 4)
+    n <- maybe 4 (const 5) <$> editedLink st
+    modifyIORef' (asLinkFocus st) (\f -> (f + 1) `mod` n)
 handleInsertLinkDlg st KeyEnter = do
     focus <- readIORef (asLinkFocus st)
     case focus of
         2 -> submitInsertLink st
         3 -> closeDialog st
+        4 -> removeLink st
         _ -> modifyIORef' (asLinkFocus st) (\f -> (f + 1) `mod` 4)
 handleInsertLinkDlg st KeyBackspace = do
     focus <- readIORef (asLinkFocus st)
@@ -1405,68 +1430,112 @@ submitInsertLink st = do
     url <- readIORef (asLinkUrl st)
     -- Shared with the toolbar formatting actions: a current selection becomes
     -- the link text, otherwise the dialog's text field is used.
-    unless (null url) (promptStillHere st (wrapSelectionMarkersLink st txt url))
+    existing <- editedLink st
+    unless (null url) $ promptStillHere st $ case existing of
+        Just (a, b, old, _) ->
+            replaceLink st a b ("[" ++ (if null txt then old else txt) ++ "](" ++ url ++ ")")
+                "Applied link formatting"
+        Nothing -> wrapSelectionMarkersLink st txt url
     closeDialog st
+
+-- | The link that the dialog is editing, if it is editing one.
+editedLink :: AppState -> IO (Maybe (Int, Int, String, String))
+editedLink st = selectedLink <$> readIORef (asInputBuf st)
+    <*> readIORef (asSelectionStart st) <*> readIORef (asInputCursor st)
+
+-- | Take the link off; its text stays.
+removeLink :: AppState -> IO ()
+removeLink st = do
+    editedLink st >>= mapM_ (\(a, b, label, _) ->
+        promptStillHere st (replaceLink st a b label "Removed link"))
+    closeDialog st
+
+replaceLink :: AppState -> Int -> Int -> String -> String -> IO ()
+replaceLink st a b new said = whenComposer st $ do
+    buf <- readIORef (asInputBuf st)
+    writeComposer st buf (take a buf ++ new ++ drop b buf) (a + length new) said
 
 -- Emoji picker dialog handling --------------------------------------------
 
 handleEmojiPickerDlg :: AppState -> InputEvent -> IO ()
-handleEmojiPickerDlg st KeyEscape = closeDialog st
-handleEmojiPickerDlg st KeyTab = do
-    -- Tab cycles through categories (wraps around)
-    let nCats = length emojiCategories
-    modifyIORef' (asEmojiCategory st) (\c -> (c + 1) `mod` nCats)
-    writeIORef (asEmojiPage st) 0
-handleEmojiPickerDlg st KeyLeft = stepEmojiPage st (-1)
-handleEmojiPickerDlg st KeyRight = stepEmojiPage st 1
-handleEmojiPickerDlg st KeyPageUp = stepEmojiPage st (-1)
-handleEmojiPickerDlg st KeyPageDown = stepEmojiPage st 1
-handleEmojiPickerDlg _st KeyEnter = pure ()
-handleEmojiPickerDlg st KeyBackspace = do
-    modifyIORef' (asEmojiSearch st) (\s -> if null s then s else init s)
-    writeIORef (asEmojiPage st) 0
-handleEmojiPickerDlg st (KeyChar c)
-    | c `elem` selectorKeys || (c >= 'a' && c <= 'z') = do
-        -- A-Z or a-z: select emoji at that position
-        selectEmojiByKey st (toUpper c)
-    | otherwise = do
-        -- Any other printable char: append to search
-        modifyIORef' (asEmojiSearch st) (++ [c])
+handleEmojiPickerDlg st key = do
+    picker <- readIORef (asPicker st)
+    case key of
+        KeyEscape
+            | pkSearching picker -> searchEmojiFor False
+            | otherwise -> closeDialog st
+        KeyTab -> stepEmojiCategory st 1
+        KeyShiftTab -> stepEmojiCategory st (-1)
+        KeyLeft -> moveEmoji st (-1)
+        KeyRight -> moveEmoji st 1
+        KeyUp -> moveEmoji st (-gridColumns)
+        KeyDown -> moveEmoji st gridColumns
+        KeyPageUp -> stepEmojiPage st (-1)
+        KeyPageDown -> stepEmojiPage st 1
+        KeyEnter -> insertShownEmoji st (pkCell picker)
+        KeyBackspace | pkSearching picker -> retype (\s -> if null s then s else init s)
+        KeyChar c
+            | pkSearching picker -> retype (++ [c])
+            | c == '/' -> searchEmojiFor True
+            | toUpper c `elem` selectorKeys ->
+                mapM_ (insertShownEmoji st) (lookup (toUpper c) (zip selectorKeys [0 ..]))
+        _ -> pure ()
+  where
+    searchEmojiFor on = do
+        writeIORef (asPicker st) (newPicker { pkSearching = on })
+        writeIORef (asEmojiSearch st) ""
         writeIORef (asEmojiPage st) 0
-handleEmojiPickerDlg _ _ = pure ()
+    retype f = do
+        modifyIORef' (asEmojiSearch st) f
+        writeIORef (asEmojiPage st) 0
+        modifyIORef' (asPicker st) (\p -> p { pkCell = 0 })
+
+-- | The emoji of the category, or of the search.
+shownEmoji :: AppState -> IO [(String, String)]
+shownEmoji st = do
+    q <- readIORef (asEmojiSearch st)
+    cat <- readIORef (asEmojiCategory st)
+    pure (if null q then emojiByCategory cat else searchEmoji q)
+
+openEmojiCategory :: AppState -> Int -> IO ()
+openEmojiCategory st cat = do
+    writeIORef (asPicker st) newPicker
+    writeIORef (asEmojiSearch st) ""
+    writeIORef (asEmojiCategory st) cat
+    writeIORef (asEmojiPage st) 0
+
+stepEmojiCategory :: AppState -> Int -> IO ()
+stepEmojiCategory st delta = do
+    cat <- readIORef (asEmojiCategory st)
+    openEmojiCategory st ((cat + delta) `mod` length emojiCategories)
+
+moveEmoji :: AppState -> Int -> IO ()
+moveEmoji st delta = do
+    total <- length <$> shownEmoji st
+    page <- readIORef (asEmojiPage st)
+    cell <- pkCell <$> readIORef (asPicker st)
+    let (page', cell') = stepCell total page cell delta
+    writeIORef (asEmojiPage st) page'
+    modifyIORef' (asPicker st) (\p -> p { pkCell = cell' })
 
 stepEmojiPage :: AppState -> Int -> IO ()
 stepEmojiPage st delta = do
-    q    <- readIORef (asEmojiSearch st)
-    cat  <- readIORef (asEmojiCategory st)
-    page <- readIORef (asEmojiPage st)
-    let entries = if null q then emojiByCategory cat else searchEmoji q
-        total = emojiPageCount entries
-    writeIORef (asEmojiPage st) (max 0 (min (total - 1) (page + delta)))
+    total <- emojiPageCount <$> shownEmoji st
+    modifyIORef' (asEmojiPage st) (\page -> max 0 (min (total - 1) (page + delta)))
+    modifyIORef' (asPicker st) (\p -> p { pkCell = 0 })
 
-selectEmojiByKey :: AppState -> Char -> IO ()
-selectEmojiByKey st key = do
-    q    <- readIORef (asEmojiSearch st)
-    cat  <- readIORef (asEmojiCategory st)
+insertShownEmoji :: AppState -> Int -> IO ()
+insertShownEmoji st cell = do
     page <- readIORef (asEmojiPage st)
-    let entries = if null q then emojiByCategory cat else searchEmoji q
-        pageEntries = emojiPage page entries
-        mIdx = lookup key (zip selectorKeys [0 :: Int ..])
-    case mIdx of
-        Nothing -> pure ()
-        Just idx ->
-            if idx < length pageEntries
-                then do
-                    let (emoji, _) = pageEntries !! idx
-                    insertEmojiIntoInput st emoji
-                else pure ()
+    entries <- emojiPage page <$> shownEmoji st
+    mapM_ (insertEmojiIntoInput st . fst) (take 1 (drop cell entries))
 
 insertEmojiIntoInput :: AppState -> String -> IO ()
 insertEmojiIntoInput st emoji =
     promptStillHere st (whenComposer st (insertEmoji st emoji)) >> closeDialog st
 
 insertEmoji :: AppState -> String -> IO ()
-insertEmoji st emoji = composerLine st >>= putComposer st . replace emoji
+insertEmoji st emoji = composerLine st >>= composerReplace st emoji
 
 -- | Mouse click handler for the emoji picker overlay.
 -- Bridge dialogs -----------------------------------------------------------
@@ -1563,6 +1632,12 @@ handleSettingsDlg st (KeyChar 'b') = do
                 unless (null val) $
                     runRuntimeCommand st (CmdSetDebugLogPath val)))
 handleSettingsDlg st (KeyChar 'B') = handleSettingsDlg st (KeyChar 'b')
+handleSettingsDlg st (KeyChar 'h') = do
+    look <- readIORef (asLook st)
+    let next = nextChoice (lkChoice look)
+    writeIORef (asLook st) look { lkChoice = next }
+    saveHighlight (asConfig st) next >>= mapM_ (setStatus st)
+handleSettingsDlg st (KeyChar 'H') = handleSettingsDlg st (KeyChar 'h')
 handleSettingsDlg st (KeyChar 'c') = runRuntimeCommand st CmdOpenPrivacy
 handleSettingsDlg st (KeyChar 'C') = handleSettingsDlg st (KeyChar 'c')
 handleSettingsDlg _ _ = pure ()

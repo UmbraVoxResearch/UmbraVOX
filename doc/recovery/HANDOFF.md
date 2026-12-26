@@ -109,13 +109,19 @@ Last updated: 2026-12-26.
 - **Documentation revision 2026-12-25:** public documents rewritten, old documents moved to `attic/`. Leftovers of the
   removed blockchain design (legal notice, MC/DC targets, package description) were cleaned afterwards.
 
+- **Open: `self-announce` failed twice in one strict run** of an unfinished tree of the interface round (2026-12-25,
+  "setting off: known to the node...", "setting on: listed at its own address..."); the final strict run passed. That
+  code was not changed; it looks timing-dependent, not proven.
+
 ## 3. Next, in order
 
-0. **In progress since 2026-12-25: the interface round (D25-01 to D25-37, L22-28)**, after the owner's own test on the
-   old build 544894a6. One coding lane (`fix`), in this order: drawing, drag, scrolling, dialog titles (**done, on
+0. **In progress since 2026-12-25: the interface round (D25-01 to D25-41, L22-28)**, after the owner's own test on the
+   old build 544894a6. One coding agent at a time, in this order: drawing, drag, scrolling, dialog titles (**done, on
    `main`**); selection by letter, word and line, copy, cut and paste, links (**done, on `main`**: `./uv test`, strict
    profile, build and the fast checks pass; lab scenarios and a real terminal follow at the end of the round); emoji
-   picker, highlighting, Remove Contact, wording (next); then weak passphrases accepted after a y/N question and "Change passphrase", the first start and the unlock as dialogs (D25-25 to D25-31); then the covered screen with
+   picker, highlighting, Remove Contact, Reconnect, wording (**done, on `main`**: strict profile, build, fast checks and
+   Go tests passed; `./uv test` failed once in `tui-redraw`, "fifty waiting wheel events", and passed when repeated: the
+   test wrote its events while the loop already read them; they now wait in the pipe before it starts); **next**: D25-38, D25-39 and D25-41; weak passphrases accepted after a y/N question and "Change passphrase", the first start and the unlock as dialogs (D25-25 to D25-31); then the covered screen with
    erase and emergency delete; then cards for one person. The last two were reviewed (local:
    `build/test-tmp/interface-round/review-design.md`, `review-security.md`; threat rows from A112;
    settled in L22-29, work order parts P9 and P10 in `ui-round.md` in the same place). The

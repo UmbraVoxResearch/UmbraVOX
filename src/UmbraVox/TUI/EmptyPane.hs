@@ -27,7 +27,7 @@ emptyPaneLines cfg = do
 
 openLines :: Bool -> Bool -> ContactList -> [String]
 openLines closed saved contacts
-    | closed = ["No open chats. Locking closed them."]
+    | closed = ["No open chats. Locking closed them.", "F4, Reconnect Contacts opens them again."]
         ++ ["Messages were not saved." | not saved] ++ next ++ keptLines contacts
     | null (contactListToList contacts) = next
     | otherwise = "No open chats." : next ++ keptLines contacts
@@ -59,6 +59,7 @@ unreachableLines contacts fp = describe <$> lookupContact fp contacts
             name = fromMaybe "" (contactDisplayName c)
             who = if null name then short else name ++ " (" ++ short ++ ")"
             them = if null name then short else name
-        in [ who ++ " cannot be reached. Their app may be closed or locked, or their address or identity changed."
-           , "Try again later. A new card from the same identity offers \"Update addresses\". "
-                ++ "If it does not, check with " ++ them ++ " by voice or in person." ]
+        in [ "Try again when they are online."
+           , who ++ " cannot be reached. Their app may be closed or locked, or their address or identity changed."
+           , "\"Update addresses\" is offered for a new card from the same identity. "
+                ++ "If that does not help, check with " ++ them ++ " by voice or in person." ]

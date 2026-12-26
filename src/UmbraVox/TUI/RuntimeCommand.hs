@@ -3,9 +3,11 @@ module UmbraVox.TUI.RuntimeCommand
     ( RuntimeCommand(..)
     , commandForMenuItem
     , runRuntimeCommand
-    , wrapSelectionMarkersLink
+    , wrapSelectionMarkersLink, writeComposer
     ) where
 
+import Data.Maybe (listToMaybe)
+import UmbraVox.Edit.Markup (links)
 import UmbraVox.TUI.Composer (whenComposer)
 import UmbraVox.TUI.Types
 import UmbraVox.TUI.Draft (notePrompt, sameConversation)
@@ -30,6 +32,7 @@ import UmbraVox.Plugin.Registry
     ( resolveEnable, enablePlugin, disablePlugin )
 import qualified UmbraVox.Plugin.Registry as Registry
 import UmbraVox.Edit.Format
+import UmbraVox.Edit.Picker (newPicker)
 import UmbraVox.Edit.Line (Line(..), lineSpan)
 import UmbraVox.TUI.Editing (composerLine, composerMask, putComposer)
 import UmbraVox.TUI.RuntimeEvent
@@ -46,7 +49,8 @@ import UmbraVox.TUI.RuntimeNetwork
 import UmbraVox.TUI.Contacts.Blocked (openBlockedContacts)
 import UmbraVox.TUI.Contacts.Nearby (openNearby)
 import UmbraVox.TUI.BootstrapScreen (offerBootstrapNode, openBootstrap)
-import UmbraVox.TUI.Contacts.Manage (openManageContacts)
+import UmbraVox.TUI.Contacts.Manage (openManageContacts, openRemoveContact)
+import UmbraVox.TUI.Reconnect (openReconnect)
 import UmbraVox.TUI.Contacts.Share (openMyIdentity, openShareContact)
 import UmbraVox.TUI.Guides (gettingStarted, troubleshooting)
 import UmbraVox.TUI.Contacts.AddContact (openAddContact)
@@ -125,6 +129,7 @@ dispatchCommand st cmd = case cmd of
     CmdToggleRichText      -> toggleRichTextSetting st
     CmdInsertBold          -> insertBoldMarker st
     CmdInsertItalic        -> insertItalicMarker st
+    CmdInsertUnderline     -> insertUnderlineMarker st
     CmdInsertColor         -> insertColorMarker st
     CmdInsertLink          -> openLinkDialog st
     CmdInsertEmoji         -> openEmojiPickerDialog st
@@ -188,6 +193,8 @@ dispatchCommand st cmd = case cmd of
     CmdOpenBootstrap       -> openBootstrap st
     CmdManageContacts      -> openManageContacts st
     CmdBlockedContacts     -> openBlockedContacts st
+    CmdRemoveContact       -> openRemoveContact st
+    CmdReconnect           -> openReconnect st
     CmdCreateGroup         -> promptCreateGroup st
     CmdInviteGroupMember   -> promptInviteGroupMember st
     CmdRemoveGroupMember   -> promptRemoveGroupMember st
@@ -253,11 +260,13 @@ formatOr st f ask = do
             applyRuntimeEvents st [EventSetStatus "Applied formatting"]
         Left _ -> ask
 
-insertBoldMarker, insertItalicMarker, insertColorMarker :: AppState -> IO ()
+insertBoldMarker, insertItalicMarker, insertUnderlineMarker, insertColorMarker :: AppState -> IO ()
 insertBoldMarker st = formatOr st Bold $
     openComposerPrompt st "Bold text" (\val -> wrapSnippet st ("**" ++ val ++ "**"))
 insertItalicMarker st = formatOr st Italic $
     openComposerPrompt st "Italic text" (\val -> wrapSnippet st ("*" ++ val ++ "*"))
+insertUnderlineMarker st = formatOr st Underline $
+    openComposerPrompt st "Underline text" (\val -> wrapSnippet st ("<u>" ++ val ++ "</u>"))
 insertColorMarker st = do
     target <- composerTarget st
     case target of
@@ -280,29 +289,38 @@ composerTarget st = do
     pure $ fmap (\(a, b) -> (a, b, take (b - a) (drop a (lnText l)))) (formatTarget mask l)
 
 -- | The link dialog, with the selection or word as its text.  On a text
--- that is a link already, the link is taken off.
+-- that is a link already, with that link's text and address.
 openLinkDialog :: AppState -> IO ()
 openLinkDialog st = do
     l <- composerLine st
     mask <- composerMask st (lnText l)
-    case applyFormat (Link "") mask l of
-        Right off | length (lnText off) < length (lnText l) -> whenComposer st (putComposer st off)
-        _ -> do
-            notePrompt st
-            target <- composerTarget st
-            -- The word becomes the selection: what the link will replace.
-            mapM_ (\(a, b, _) -> putComposer st l { lnCursor = b, lnAnchor = Just a }) target
-            let selText = maybe "" (\(_, _, s) -> s) target
-            writeIORef (asLinkText st) selText
-            writeIORef (asLinkUrl st) ""
-            writeIORef (asLinkFocus st) (if null selText then 0 else 1)
+    notePrompt st
+    let open select txt url focus = do
+            mapM_ (\(a, b) -> putComposer st l { lnCursor = b, lnAnchor = Just a }) select
+            writeIORef (asLinkText st) txt
+            writeIORef (asLinkUrl st) url
+            writeIORef (asLinkFocus st) focus
             writeIORef (asDialogMode st) (Just DlgInsertLink)
             writeIORef (asDialogScroll st) 0
+        -- The link the Link format would take off is the one to edit.
+        existing = case applyFormat (Link "") mask l of
+            Right off -> listToMaybe
+                [ found | found@(a, b, label, _) <- links (lnText l)
+                , take a (lnText l) ++ label ++ drop b (lnText l) == lnText off ]
+            Left _ -> Nothing
+    case existing of
+        Just (a, b, label, url) -> open (Just (a, b)) label url 1
+        Nothing -> do
+            target <- composerTarget st
+            let selText = maybe "" (\(_, _, s) -> s) target
+            -- The word becomes the selection: what the link will replace.
+            open (fmap (\(a, b, _) -> (a, b)) target) selText "" (if null selText then 0 else 1)
 
 -- | Reset the emoji picker state and open the picker dialog.
 openEmojiPickerDialog :: AppState -> IO ()
 openEmojiPickerDialog st = do
     notePrompt st
+    writeIORef (asPicker st) newPicker
     writeIORef (asEmojiSearch st) ""
     writeIORef (asEmojiCategory st) 0
     writeIORef (asEmojiPage st) 0

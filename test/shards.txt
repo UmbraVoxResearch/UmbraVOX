@@ -156,6 +156,10 @@ tui-redraw
 tui-scroll
 tui-editing
 edit
+ui-followups
+ui-picker
+ui-highlight
+ui-contacts
 composer
 tui-screens
 tui-chat-wrap

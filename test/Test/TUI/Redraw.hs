@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- | Terminal input and drawing: what the mouse reports, how fast and how
 -- often the event loop redraws, and what a redraw writes.
-module Test.TUI.Redraw (runTests) where
+module Test.TUI.Redraw (runTests, written, withStdinPipe) where
 
 import Control.Concurrent (forkIO, threadDelay)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
@@ -100,7 +100,12 @@ await done = go (2000 :: Int)
 -- | Run the event loop over a pipe while @drive@ types into it; what the
 -- loop wrote.
 looping :: AppState -> (Handle -> IO ()) -> IO String
-looping st drive = withStdinPipe $ \w -> written $ do
+looping st = loopingFrom st ""
+
+-- | The same, with @waiting@ already in the pipe when the loop first reads.
+loopingFrom :: AppState -> String -> (Handle -> IO ()) -> IO String
+loopingFrom st waiting drive = withStdinPipe $ \w -> written $ do
+    hPutStr w waiting >> hFlush w
     over <- newEmptyMVar
     _ <- forkIO (eventLoop st `finally` putMVar over ())
     drive w
@@ -144,8 +149,7 @@ testWheelBurst = do
             writeIORef (asTermSize st) (40, 120)
             writeIORef (asChatScroll st) 160
             _ <- written (render st)
-            looping st $ \w -> do
-                hPutStr w (concat (replicate n "\ESC[<65;60;10M")) >> hFlush w
+            loopingFrom st (concat (replicate n "\ESC[<65;60;10M")) $ \_ ->
                 await ((\o -> abs (o - 160) >= 3 * n) <$> readIORef (asChatScroll st))
     one <- length <$> run 1
     many <- length <$> run 50

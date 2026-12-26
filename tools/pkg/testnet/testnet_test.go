@@ -554,7 +554,8 @@ func checkContactsMenu(t *testing.T, items [][]string, pos map[string]int) {
 	t.Helper()
 	commands := map[string]string{"Add Contact": "CmdAddContact", "Find Nearby": "CmdFindNearby",
 		"Contact Requests": "CmdOpenRequests",
-		"Manage Contacts":  "CmdManageContacts", "Blocked Contacts": "CmdBlockedContacts"}
+		"Manage Contacts":  "CmdManageContacts", "Blocked Contacts": "CmdBlockedContacts",
+		"Remove Contact": "CmdRemoveContact", "Reconnect Contacts": "CmdReconnect"}
 	if len(contactsMenu) != len(commands) {
 		t.Fatalf("the harness opens %d Contacts items, %d are checked", len(contactsMenu), len(commands))
 	}
@@ -583,7 +584,7 @@ func TestContactScreensMatchSource(t *testing.T) {
 		`modalLabels m = "Close" : map fst (mdActions m)`,
 		`| mdSelected m == Just i = "*[ " ++ label ++ " ]*"`, `| otherwise = "[ " ++ label ++ " ]"`,
 		`KeyTab -> select 1`, `KeyEnter -> maybe (pure ()) (activate close m) (mdSelected m)`)
-	lacks(t, "src/UmbraVox/TUI/Contacts/View.hs", `mdSelected = Nothing, mdClose = pure () }`)
+	lacks(t, "src/UmbraVox/TUI/Contacts/View.hs", `mdSelected = Nothing, mdClose = pure (), mdJoined = [], mdRows = [] }`)
 	lacks(t, "src/UmbraVox/TUI/Input.hs", `'\t'   -> pure KeyTab`, `_ -> modalKey st (closeDialog st) m key`)
 	lacks(t, "src/UmbraVox/TUI/Dialog.hs", `titleSeg = "\x2500 " ++ borderTitle lay (ovTitle ov) ++ " "`,
 		`top = "\x250C" ++ titleSeg`)
@@ -699,7 +700,7 @@ func checkInputTexts(t *testing.T) {
 		// tnSay focuses the composer by a click in the chat region.
 		"handleChatRegionClick st lay richEnabled row col toolbarRow0 = do\n    writeIORef (asFocus st) ChatPane",
 		"KeyEnter -> runRuntimeCommand st CmdShowMyIdentity",
-		"uiTickMicros = 250000", "if not ready then pure KeyEscape else do", `'[' -> readCSI; 'O' -> readSS3; _ -> pure KeyEscape`,
+		"uiTickMicros = 250000", "if not ready then pure KeyEscape else do", `'[' -> readCSI; 'O' -> readSS3; ']' -> dropReply oscEnds; _ -> pure KeyEscape`,
 	} {
 		if !strings.Contains(input, want) {
 			t.Errorf("Input.hs lacks %q", want)

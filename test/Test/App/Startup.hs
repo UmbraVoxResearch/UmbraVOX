@@ -6,6 +6,8 @@ module Test.App.Startup
     , runStartupProcessChild
     ) where
 
+import UmbraVox.Edit.Highlight (plainLook)
+import UmbraVox.Edit.Picker (newPicker)
 import Control.Exception (SomeException, catch, finally)
 import qualified Data.ByteString as BS
 import Data.IORef (newIORef, readIORef, writeIORef)
@@ -285,6 +287,8 @@ testRestoredOfflineSessionsFailClosedOnSend = withDB "umbravox-startup-restored-
     linkTextRef <- newIORef ""
     linkUrlRef <- newIORef ""
     linkFocusRef <- newIORef 0
+    lookRef <- newIORef plainLook
+    pickerRef <- newIORef newPicker
     emojiPageRef <- newIORef 0
     emojiSearchRef <- newIORef ""
     emojiCategoryRef <- newIORef 0
@@ -301,7 +305,7 @@ testRestoredOfflineSessionsFailClosedOnSend = withDB "umbravox-startup-restored-
             layoutRef contactScrollRef termSizeRef menuOpenRef menuIndexRef
             dialogTabRef renderTokenRef regenCheckboxRef dialogScrollRef selectionStartRef
             showIdentityRef
-            linkTextRef linkUrlRef linkFocusRef emojiPageRef emojiSearchRef emojiCategoryRef
+            linkTextRef linkUrlRef linkFocusRef lookRef pickerRef emojiPageRef emojiSearchRef emojiCategoryRef
             composerRef arrivalsRef paneRef drawnRef dragRef editRef
     sendCurrentMessage st
     sessions <- readIORef (cfgSessions cfg)

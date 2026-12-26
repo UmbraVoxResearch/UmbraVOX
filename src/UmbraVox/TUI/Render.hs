@@ -46,6 +46,7 @@ import UmbraVox.TUI.InputBuffer
     , computeInputBufferLayout, visibleInputLines, visibleInputStart, cursorScreenOffset
     , clampInputScroll, iblShowScrollbar, iblContentW, iblMaxScroll, iblWrapped )
 import UmbraVox.TUI.Editing (fieldOverlay, markChatRows, markDialog)
+import UmbraVox.Edit.Highlight
 import UmbraVox.TUI.RichText
     ( RichChar(rcChar, rcStyle), RichStyle(rsSelected), computeRichInputLayout, richVisibleLines, richCursorScreenOffset
     , richShowScrollbar, richContentW, richMaxScroll
@@ -147,8 +148,8 @@ sizeWarningLines cols rows save =
         ++ [ "S save QR, Esc close" | save ]
 
 -- | Row 1: tabbed menu bar with separators, edge-to-edge.
-renderMenuBar :: Layout -> Maybe MenuTab -> IO ()
-renderMenuBar lay mOpen = do
+renderMenuBar :: Layout -> Style -> Maybe MenuTab -> IO ()
+renderMenuBar lay style mOpen = do
     let totalW = lCols lay
         tabs = [minBound..maxBound] :: [MenuTab]
         tabLabels = map menuTabLabel tabs
@@ -162,7 +163,7 @@ renderMenuBar lay mOpen = do
     mapM_ (\tab -> do
         let label = menuTabLabel tab
         if mOpen == Just tab then do
-            resetSGR; bold; setFg 37; csi "45m"  -- white on cyan
+            resetSGR; bold; putStr (chosenOn style)
             renderUnderlinedLabel label (menuTabUnderlineIndex tab)
             resetSGR; setFg 35
         else do
@@ -234,8 +235,8 @@ isUmbraClawBridge :: BridgeState -> Bool
 isUmbraClawBridge bs = bsProviderId bs == ProviderUmbraClaw
 
 -- | Render a single contact row (left pane content)
-renderContactCell :: Layout -> [(SessionId, SessionInfo)] -> [SessionId] -> Int -> Pane -> Int -> Int -> IO ()
-renderContactCell lay entries quiet sel focus cScroll row = do
+renderContactCell :: Layout -> Style -> [(SessionId, SessionInfo)] -> [SessionId] -> Int -> Pane -> Int -> Int -> IO ()
+renderContactCell lay style entries quiet sel focus cScroll row = do
     let lw = lLeftW lay
         contactsH = Layout.contactRows lay
         total = length entries
@@ -243,16 +244,16 @@ renderContactCell lay entries quiet sel focus cScroll row = do
     let showScrollbar = total > contactsH
         scrollbarChar = barGlyph (Bar 0 0 contactsH total cScroll) row
     if idx >= 0 && idx < length entries
-        then renderContactEntry lw idx sel focus showScrollbar scrollbarChar quiet (entries !! idx)
+        then renderContactEntry style lw idx sel focus showScrollbar scrollbarChar quiet (entries !! idx)
         else do
             let fillW = lw - (if showScrollbar then 3 else 2)
             putStr (replicate fillW ' ')
             when showScrollbar $ csi "2m" >> setFg 37 >> putChar scrollbarChar >> resetSGR
 
 -- | Draw one contact list entry: status tag, selection marker, pending count and scrollbar.
-renderContactEntry :: Int -> Int -> Int -> Pane -> Bool -> Char -> [SessionId] -> (SessionId, SessionInfo)
+renderContactEntry :: Style -> Int -> Int -> Int -> Pane -> Bool -> Char -> [SessionId] -> (SessionId, SessionInfo)
                    -> IO ()
-renderContactEntry lw idx sel focus showScrollbar scrollbarChar quiet (sid, si) = do
+renderContactEntry style lw idx sel focus showScrollbar scrollbarChar quiet (sid, si) = do
     online <- statusTag <$> readIORef (siStatus si)
     -- Half filled: no confirmation for a text (L22-23).
     let tag = if sid `elem` quiet then " \x25D0" else online
@@ -263,8 +264,8 @@ renderContactEntry lw idx sel focus showScrollbar scrollbarChar quiet (sid, si) 
         sbW = if showScrollbar then 1 else 0
         nameW = max 0 (lw - 2 - displayWidth mk - displayWidth tag - displayWidth qTag - sbW)
         cell = mk ++ padR nameW (pfx ++ clipShownName (nameW - length pfx) (siPeerName si)) ++ qTag ++ tag
-    when (idx == sel) $ if focus == ContactPane then bold >> setFg 34 else bold
-    putStr cell
+    when (idx == sel && focus == ContactPane) bold
+    putStr (if idx == sel then chosen style cell else cell)
     resetSGR
     when showScrollbar $ csi "2m" >> setFg 37 >> putChar scrollbarChar >> resetSGR
 
@@ -358,11 +359,11 @@ groupN n xs
         in a : groupN n b
 
 -- | Render one content row: left contact + divider + right chat
-renderPaneRow :: Layout -> RenderGrid -> [(SessionId, SessionInfo)] -> [SessionId] -> PaneView
+renderPaneRow :: Layout -> Style -> RenderGrid -> [(SessionId, SessionInfo)] -> [SessionId] -> PaneView
               -> Int -> Bool -> Pane -> Int -> Int -> IO ()
-renderPaneRow lay grid entries quiet view sel richEnabled focus cScroll row = do
-    renderPaneRowLeft lay grid entries quiet sel focus cScroll row
-    renderPaneRowRight lay grid view richEnabled focus row
+renderPaneRow lay style grid entries quiet view sel richEnabled focus cScroll row = do
+    renderPaneRowLeft lay style grid entries quiet sel focus cScroll row
+    renderPaneRowRight lay style grid view richEnabled focus row
 
 -- | The shown conversation as rows, at the current scroll position.
 paneNow :: AppState -> Layout -> Maybe (SessionId, SessionInfo) -> IO PaneView
@@ -385,9 +386,9 @@ paneNow st lay mSel = do
         | heAuthor e == ByPeer && not (null (heName e)) = e { heName = n }
         | otherwise = e
 
-renderPaneRowLeft :: Layout -> RenderGrid -> [(SessionId, SessionInfo)] -> [SessionId] -> Int -> Pane
+renderPaneRowLeft :: Layout -> Style -> RenderGrid -> [(SessionId, SessionInfo)] -> [SessionId] -> Int -> Pane
                   -> Int -> Int -> IO ()
-renderPaneRowLeft lay grid entries quiet sel focus cScroll row = do
+renderPaneRowLeft lay style grid entries quiet sel focus cScroll row = do
     let contentRow = gContentTop grid + row
         chatH' = lChatH lay
         contactsH = chatH' - lIdentityH lay
@@ -399,22 +400,19 @@ renderPaneRowLeft lay grid entries quiet sel focus cScroll row = do
         isToolbarRow = row >= toolbarStart && row < contactsH
     goto contentRow 1
     -- Left border
-    if (isContactRow || isToolbarRow) && focus == ContactPane
-        then bold >> setFg 34 >> putStr "\x2502" >> resetSGR
-        else setFg 35 >> putStr "\x2502" >> resetSGR
+    let listed = isContactRow || isToolbarRow
+    edge style (listed && focus == ContactPane)
     -- Content: contacts, then toolbar (with separator), then blank/identity rows
     if isContactRow
-        then renderContactCell lay entries quiet sel focus cScroll row
+        then renderContactCell lay style entries quiet sel focus cScroll row
         else if isToolbarRow
         then renderContactsToolbarRow innerW (row - toolbarStart)
         else putStr (replicate innerW ' ')
-    -- Right border
-    if (isContactRow || isToolbarRow) && focus == ContactPane
-        then bold >> setFg 34 >> putStr "\x2502" >> resetSGR
-        else setFg 35 >> putStr "\x2502" >> resetSGR
+    -- Right border; it is the chat pane's left one too.
+    edge style (listed && focus == ContactPane || style == Inverse && focus == ChatPane)
 
-renderPaneRowRight :: Layout -> RenderGrid -> PaneView -> Bool -> Pane -> Int -> IO ()
-renderPaneRowRight lay grid view richEnabled focus row = do
+renderPaneRowRight :: Layout -> Style -> RenderGrid -> PaneView -> Bool -> Pane -> Int -> IO ()
+renderPaneRowRight lay style grid view richEnabled focus row = do
     let contentRow = gContentTop grid + row
         chatH' = lChatH lay
         total = pvTotal view
@@ -429,9 +427,7 @@ renderPaneRowRight lay grid view richEnabled focus row = do
         else putStr (padR msgW (map rcChar line))
     when (pvBar view) $ csi "2m" >> setFg 37 >> putChar scrollbarChar >> resetSGR
     -- Right border
-    if focus == ChatPane
-        then bold >> setFg 34 >> putStr "\x2502" >> resetSGR
-        else setFg 35 >> putStr "\x2502" >> resetSGR
+    edge style (focus == ChatPane)
 
 -- | Render the identity panel separator and content rows, left side only.
 -- Called after renderPaneRow has already drawn all content rows (the right
@@ -445,6 +441,7 @@ renderIdentityPanel lay grid st mIk = do
     focus <- readIORef (asFocus st)
     isEphemeral <- readIORef (cfgEphemeral (asConfig st))
     name <- readIORef (cfgDisplayName (asConfig st))
+    style <- styleOf <$> readIORef (asLook st)
     let lw = lLeftW lay
         chatH' = lChatH lay
         contactsH = chatH' - lIdentityH lay
@@ -464,12 +461,12 @@ renderIdentityPanel lay grid st mIk = do
     forM_ (zip [0..] panelLines) $ \(i, line) -> do
         let panelRow = sepRow + 1 + i
         goto panelRow 1
-        withPanelFrame (putStr "\x2502")
+        edge style active
         when active (bold >> setFg 34)
         putStr line
         resetSGR
         goto panelRow lw
-        withPanelFrame (putStr "\x2502")
+        edge style active
 
 -- | Mid-border separator between content and input row.
 -- When the selected session uses bridge crypto, the right-pane portion
@@ -507,8 +504,9 @@ midLabel lay mName selSi = title ++ marks
 --   1            : text-entry box top border  ╭─...─╮
 --   2..(rows-2)  : text content rows
 --   rows-1       : text-entry box bottom border  ╰─...─╯
-renderInputRow :: Layout -> RenderGrid -> Pane -> Bool -> String -> Int -> Int -> Maybe Int -> Maybe String -> IO ()
-renderInputRow lay grid focus richEnabled buf inputCursor inputScroll mSelStart mWhy = do
+renderInputRow
+    :: Layout -> Style -> RenderGrid -> Pane -> Bool -> String -> Int -> Int -> Maybe Int -> Maybe String -> IO ()
+renderInputRow lay style grid focus richEnabled buf inputCursor inputScroll mSelStart mWhy = do
     let lw = lLeftW lay; rw = lRightW lay
         inputTop = gInputTop grid
         inputRows = Layout.inputAreaRows
@@ -565,16 +563,16 @@ renderInputRow lay grid focus richEnabled buf inputCursor inputScroll mSelStart 
         let inputRow = inputTop + i
         goto inputRow 1
         -- Left pane: blank rows (toolbar is now above the identity panel)
-        setFg 35; putStr "\x2502"; resetSGR
+        edge style False
         putStr (replicate (lw - 2) ' ')
-        setFg 35; putStr "\x2502"; resetSGR
+        edge style (style == Inverse && focus == ChatPane)
         -- Right pane
         if i == toolbarRow
             then renderInputToolbarLine bodyW richEnabled
         else if i == boxTopRow
             then renderInputTopBorder rw mWhy
         else if i >= rightEntryStart && i < rightEntryStart + rightEntryRows
-            then renderInputEntryLine entry (i - rightEntryStart)
+            then renderInputEntryLine style entry (i - rightEntryStart)
         else if i == rightEntryStart + rightEntryRows
             then renderInputBottomBorder rw
             else putStr (replicate bodyW ' ')
@@ -633,14 +631,14 @@ renderInputTopBorder rw mWhy = do
     resetSGR
 
 -- | One text-entry content line (rich or plain), then the right border.
-renderInputEntryLine :: InputEntryState -> Int -> IO ()
-renderInputEntryLine entry lineIx = do
+renderInputEntryLine :: Style -> InputEntryState -> Int -> IO ()
+renderInputEntryLine style entry lineIx = do
     if ieRichEnabled entry
         then renderRichEntryLine entry lineIx
         else if ieFocus entry == ChatPane
             then renderPlainEntryLineFocused entry lineIx
             else renderPlainEntryLine entry lineIx
-    setFg 35 >> putStr "\x2502" >> resetSGR
+    edge style (ieFocus entry == ChatPane)
 
 -- | One rich-text content line with its optional cursor, selection highlight and scrollbar.
 renderRichEntryLine :: InputEntryState -> Int -> IO ()
@@ -1035,7 +1033,9 @@ renderMain st rawRows rawCols lastToken = do
         offlineNow <- readIORef (cfgOffline (asConfig st))
         dlgScroll <- readIORef (asDialogScroll st)
         ov <- maybe (pure Nothing) (overlayOf st) dlg >>= traverse (fieldOverlay st)
-        paint <- traverse (\o -> markDialog st (paintOverlay lay o dlgScroll)) ov
+        style <- styleOf <$> readIORef (asLook st)
+        paint <- fmap (markPaint style)
+            <$> traverse (\o -> markDialog st (paintOverlay lay o dlgScroll)) ov
         drawn <- readIORef (asDrawn st)
         dhtOnNow <- readIORef (cfgDHTEnabled (asConfig st))
         lanOnNow <- readIORef (cfgMDNSEnabled (asConfig st))
@@ -1077,7 +1077,7 @@ renderMain st rawRows rawCols lastToken = do
                 show (rows, cols, sel', scroll', inputScroll, inputCursor, focus, richEnabled, buf,
                       pvGen view, pvTotal view, mSelStart, why, notice, show picked)
             chromeToken =
-                show (rows, cols, mOpen, menuIdx, fmap paintBox paint, status,
+                show (rows, cols, mOpen, menuIdx, fmap paintBox paint, status, show style,
                       privacyTag stopNow dhtOnNow lanOnNow inOnNow offlineNow, separator)
             token =
                 "ok|L:" ++ show (quickHash leftToken) ++ "|R:" ++ show (quickHash rightToken)
@@ -1093,29 +1093,42 @@ renderMain st rawRows rawCols lastToken = do
                 background = chromeChanged || leftChanged || rightChanged
             if chromeChanged then do
                 goto 1 1
-                renderMenuBar lay mOpen
+                renderMenuBar lay style mOpen
                 forM_ [0..chatH'-1] $ \row ->
-                    renderPaneRow lay grid entries quiet view sel' richEnabled focus cScroll' row
+                    renderPaneRow lay style grid entries quiet view sel' richEnabled focus cScroll' row
                 when (lIdentityH lay > 0) $
                     renderIdentityPanel lay grid st mIk
                 renderMidBorder lay grid separator
-                renderInputRow lay grid focus richEnabled buf inputCursor inputScroll mSelStart notice
+                renderInputRow lay style grid focus richEnabled buf inputCursor inputScroll mSelStart notice
                 renderBottomBorder lay grid
                 renderStatusBar lay st status richEnabled nSessions
             else do
                 when leftChanged $ do
                     forM_ [0..chatH'-1] $ \row ->
-                        renderPaneRowLeft lay grid entries quiet sel' focus cScroll' row
+                        renderPaneRowLeft lay style grid entries quiet sel' focus cScroll' row
                     when (lIdentityH lay > 0) $
                         renderIdentityPanel lay grid st mIk
                 when rightChanged $ do
                     forM_ [0..chatH'-1] $ \row ->
-                        renderPaneRowRight lay grid view richEnabled focus row
-                    renderInputRow lay grid focus richEnabled buf inputCursor inputScroll mSelStart notice
+                        renderPaneRowRight lay style grid view richEnabled focus row
+                    renderInputRow lay style grid focus richEnabled buf inputCursor inputScroll mSelStart notice
             -- On top of the content: the menu, then the dialog, of which
             -- only changed rows are written when nothing under it was.
-            when background $ renderOpenDropdown st lay mOpen menuIdx
+            when background $ renderOpenDropdown st lay style mOpen menuIdx
             mapM_ (writePaint (if background then Nothing else drawn)) paint
+
+-- | A dialog's rows with what is chosen in them shown so.
+markPaint :: Style -> Paint -> Paint
+markPaint style p = p { paintRows = [ (r, c, markChosen style t) | (r, c, t) <- paintRows p ] }
+
+-- | A side border of a pane; the active pane's is heavy, or coloured.
+edge :: Style -> Bool -> IO ()
+edge style active = do
+    if not active then setFg 35 >> putStr "\x2502"
+    else case style of
+        Inverse -> bold >> putStr "\x2503"
+        Colour -> bold >> setFg 34 >> putStr "\x2502"
+    resetSGR
 
 -- | Write the rows of @new@ that @old@ does not already show.
 writePaint :: Maybe Paint -> Paint -> IO ()
@@ -1207,12 +1220,12 @@ lockedStatusRow lay status saved = (gStatusRow (mkRenderGrid lay), 1, "\ESC[30m\
     text = padR totalW (left ++ replicate gap ' ' ++ right ++ " ")
 
 -- | Draw the open dropdown menu on top of the frame.
-renderOpenDropdown :: AppState -> Layout -> Maybe MenuTab -> Int -> IO ()
-renderOpenDropdown st lay mOpen menuIdx =
+renderOpenDropdown :: AppState -> Layout -> Style -> Maybe MenuTab -> Int -> IO ()
+renderOpenDropdown st lay style mOpen menuIdx =
     case mOpen of
         Just tab -> do
             waiting <- Map.size <$> readIORef (cfgRequests (asConfig st))
-            renderDropdown lay tab menuIdx waiting
+            renderDropdown lay style tab menuIdx waiting
         Nothing  -> pure ()
 
 sessionRenderToken :: (SessionId, SessionInfo) -> IO String

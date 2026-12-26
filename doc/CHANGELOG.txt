@@ -1,3 +1,17 @@
+Interface round (2026-12-25; UNRELEASED)
+- The emoji list works with the arrows, Enter and Tab; "/" searches by name.
+  Everything drawn as a choice can be clicked.
+- What is chosen is shown one way everywhere, and the active part of the screen
+  has a heavy border or colour. New setting: Preferences, "h. Highlight".
+- New in the Contacts menu: "Remove Contact" (also by fingerprint) and
+  "Reconnect Contacts". After an unlock the app offers to reconnect.
+- Plainer words: "forwarding server" and "addresses" in messages, and what a
+  local address is for when you add a contact.
+- Copying inside one message takes its text only; across messages, each with
+  time and name. The link key on a link edits it or removes it.
+- Selecting, deleting and copying formatted text no longer leaves stray marks;
+  dragging past an edge scrolls; copied fingerprints and links are one line.
+
 Findings of the second usability session (2026-12-25; UNRELEASED)
 - When a contact cannot be reached while a chat or your notes are open, a box
   says so and what to do, with "Try again".

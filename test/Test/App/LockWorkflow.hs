@@ -138,12 +138,18 @@ testSaveAfterUnlockKeepsPassphrase = withLockStore "resave" $ \alice aliceIk pas
     added <- addTestContact alice bobIk
     lockApp alice
     still <- tryUnlock alice pass
+    offered <- readIORef (asDialogMode alice)
+    reconnect <- assertEq "after the unlock the contacts are offered for Reconnect" (Just "Your Contacts")
+        (case offered of
+            Just (DlgModal m) -> Just (mdTitle m)
+            _ -> Nothing)
     saved <- blockSomeone =<< liveStore alice
     real <- restarted pass
     zero <- restarted (zeros pass)
-    assertEq "save after unlock: restart reads identity, contact and change; zero passphrase refused"
+    kept <- assertEq "save after unlock: restart reads identity, contact and change; zero passphrase refused"
         (True, False, Right (), Just (fp, 1, 1), Nothing) (added, still, saved, real, zero)
         `finally` closeAll alice
+    pure (kept && reconnect)
 
 testSaveAfterTwoLockRounds :: IO Bool
 testSaveAfterTwoLockRounds = withLockStore "rounds" $ \alice aliceIk pass -> do

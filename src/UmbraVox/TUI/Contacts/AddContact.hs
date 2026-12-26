@@ -105,7 +105,7 @@ showCard st raw ticked card fp known refusal = do
             Just c | storedAccepted c -> ("Already your contact: nothing to send.", update)
             Just _ -> ("Saved already; they have not accepted you yet.", ("Send Request", send) : update)
         goes = if "Send Request" `elem` map fst actions then nameGoesRows own else []
-    showModal st (plainModal ("card-" ++ shortFingerprint fp) "Contact Card"
+    showModal st (joinValue " " (fingerprintRows fp) $ plainModal ("card-" ++ shortFingerprint fp) "Contact Card"
         (identityLines (ccName card) fp ++ routes ++ validityLines card ++ [relation] ++ goes) (actions ++ ticks))
 
 isLocal :: InvEndpoint -> Bool
@@ -136,7 +136,7 @@ routeLines st ticked endpoints = do
     mode <- currentReachMode (asConfig st)
     relays <- relayCount (asConfig st)
     let listed
-            | null endpoints = ["No address in it: needs a lookup or a relay."]
+            | null endpoints = ["No address in it: it has to be looked up."]
             | otherwise = "Addresses in it:" :
                 [ row n e | (n, e) <- zip [1 :: Int ..] (take 4 endpoints) ]
         row n e@(InvEndpoint h p)
@@ -146,9 +146,16 @@ routeLines st ticked endpoints = do
         ready
             | offline = ["You are offline: go online before sending."]
             | mode /= Penumbra = []
-            | relays == 0 = ["Relay-only is on and you have no relay."]
-            | otherwise = ["Relay-only is on: only your relays are used."]
-    pure (listed ++ ready)
+            | relays == 0 = ["Relay-only is on and you have no forwarding server."]
+            | otherwise = ["Relay-only is on: only your forwarding servers are used."]
+    let locals = any isLocal endpoints
+        explain = [ line | locals, line <-
+            [ "Tick a local address only if you are both in"
+            , "the same network." ]
+            ++ concat [ [ "Internet addresses are used anyway."
+                        , "Nothing ticked is fine when there are others." ]
+                      | not (all isLocal endpoints) ] ]
+    pure (listed ++ explain ++ ready)
 
 -- | Until when the card may be used for a request (D22-14).
 validityLines :: ContactCard -> [String]

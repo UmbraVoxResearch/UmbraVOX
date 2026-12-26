@@ -5,19 +5,21 @@ module UmbraVox.TUI.Scrolling
     ( pressScrollbar
     , dragScrollbar
     , wheelPane
+    , dragTick
     ) where
 
 import Control.Monad (forM_, when)
-import Data.IORef (readIORef, writeIORef)
+import Data.IORef (modifyIORef', readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
 
 import UmbraVox.TUI.ChatWrap (PaneView(..))
 import UmbraVox.TUI.Dialog (DialogView(..), overlayScrollbarBounds, overlayView)
 import UmbraVox.TUI.Draft (syncComposer)
+import UmbraVox.TUI.Editing (composerDragRow, dragText)
 import qualified UmbraVox.TUI.InputBuffer as InputBuffer
 import qualified UmbraVox.TUI.Layout as Layout
 import UmbraVox.TUI.Overlay (overlayOf)
-import UmbraVox.TUI.Render (paneNow)
+import UmbraVox.TUI.Render (paneNow, render)
 import qualified UmbraVox.TUI.RichText as RichText
 import UmbraVox.TUI.Scrollbar
 import UmbraVox.TUI.Types
@@ -121,3 +123,36 @@ wheelPane st row col delta = do
     forM_ target $ \t -> do
         found <- barFor st t
         forM_ found $ \bar -> scrollTo st t bar (barOffset bar + delta)
+
+-- | A tick while the button is held: a drag that left what it selects in
+-- scrolls it one row on, and goes on selecting.
+dragTick :: AppState -> IO ()
+dragTick st = do
+    ui <- readIORef (asEdit st)
+    dlg <- readIORef (asDialogMode st)
+    lay <- readIORef (asLayout st)
+    let (row, col) = euHeld ui
+        -- One row towards the pointer, and the row at that edge.
+        past (top, len)
+            | row < top = Just (-1, top)
+            | row >= top + len = Just (1, top + len - 1)
+            | otherwise = Nothing
+        rows (r0, _, _, h) = (r0, h)
+        on target area = forM_ (past area) $ \(delta, edge) -> do
+            found <- barFor st target
+            forM_ found $ \bar -> scrollTo st target bar (barOffset bar + delta)
+            render st
+            dragText st edge col
+            -- The pointer stays where it is, for the next tick.
+            modifyIORef' (asEdit st) (\u -> u { euHeld = (row, col) })
+    case (euDrag ui, dlg) of
+        (Just (DragPick _), Nothing) -> on ScrollChat (rows (Layout.chatPaneBounds lay))
+        (Just (DragPick _), Just _) -> do
+            bar <- barFor st ScrollDialog
+            mapM_ (\b -> on ScrollDialog (barTop b, barLen b)) bar
+        (Just (DragComposer _ _), Nothing) -> do
+            let (r0, h) = rows (Layout.inputEntryBounds lay)
+            forM_ (past (r0, h)) $ \(delta, _) -> do
+                composerDragRow st delta col
+                render st
+        _ -> pure ()

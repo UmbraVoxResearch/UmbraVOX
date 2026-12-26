@@ -188,8 +188,9 @@ press st label = do
     case findIndex (== label) labels of
         Nothing -> pure False
         Just i -> do
-            -- Close is selected by the first Tab, action i by Tab i + 2.
-            mapM_ (handleDialog st) (replicate (i + 2) KeyTab ++ [KeyEnter])
+            -- The rows come first, then Close, then the actions.
+            rows <- maybe 0 (length . mdRows) <$> modal st
+            mapM_ (handleDialog st) (replicate (rows + i + 2) KeyTab ++ [KeyEnter])
             pure True
 
 status :: AppState -> IO String

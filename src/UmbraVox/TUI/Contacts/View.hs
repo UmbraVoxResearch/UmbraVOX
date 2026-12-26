@@ -5,7 +5,7 @@
 module UmbraVox.TUI.Contacts.View
     ( showModal
     , leaveModal
-    , plainModal
+    , plainModal, joinValue
     , safeText
     , claimedName
     , nameGoesRows
@@ -16,6 +16,8 @@ module UmbraVox.TUI.Contacts.View
     , setStatus
     ) where
 
+import Data.Char (isSpace)
+import Data.List (findIndex, isPrefixOf, tails)
 import Control.Exception (SomeException, catch)
 import Control.Monad (forM_)
 import Data.IORef (readIORef, writeIORef)
@@ -44,7 +46,14 @@ leaveModal st = do
 plainModal :: String -> String -> [String] -> [(String, IO ())] -> Modal
 plainModal view title body actions = Modal
     { mdId = view, mdTitle = title, mdBody = body, mdActions = actions
-    , mdSelected = Nothing, mdClose = pure () }
+    , mdSelected = Nothing, mdClose = pure (), mdJoined = [], mdRows = [] }
+
+-- | Say that the body rows showing @rows@ are one value, to be copied with
+-- @sep@ between them.
+joinValue :: String -> [String] -> Modal -> Modal
+joinValue sep rows m = case findIndex (rows `isPrefixOf`) (tails (map (dropWhile isSpace) (mdBody m))) of
+    Just at -> m { mdJoined = mdJoined m ++ [ (at + i, sep) | i <- [1 .. length rows - 1] ] }
+    Nothing -> m
 
 -- | Text another party wrote, safe in a body line: printable ASCII, at most
 -- @n@ characters, and no square brackets, which would draw a button.

@@ -34,6 +34,8 @@ module UmbraVox.TUI.Dialog
     , lockedPromptLines
     ) where
 
+import UmbraVox.Edit.Highlight
+import UmbraVox.Edit.Picker
 import UmbraVox.App.SessionTrust (sessionShownName)
 import Control.Monad (forM_, when)
 import Data.IORef (readIORef)
@@ -74,7 +76,7 @@ import UmbraVox.Network.LocalNet (LanState(..), NetInfo(..), showIPv4)
 import UmbraVox.App.Connectivity (internetState, localState, netStateText, routeText)
 import UmbraVox.TUI.Draft (syncComposer)
 import UmbraVox.App.Nearby (nearbyRemaining, timeLeft)
-import UmbraVox.TUI.Terminal (goto, setFg, resetSGR, bold, padR, csi)
+import UmbraVox.TUI.Terminal (goto, setFg, resetSGR, bold, padR)
 import UmbraVox.TUI.Layout (dropdownCol)
 import UmbraVox.TUI.Constants (maxOverlayW)
 import UmbraVox.TUI.Text (displayWidth, trimToWidth, splitAtWidth)
@@ -503,7 +505,7 @@ helpOverlayLines =
     , "   F1               Help menu  (start, controls, troubleshooting, about)"
     , "   F2               Preferences  (settings, privacy, toggle rich text)"
     , "   F3               " ++ identityMenuHelp
-    , "   F4               Contacts menu  (add, requests, verify, remove)"
+    , "   F4               Contacts menu  (add, requests, remove, reconnect)"
     , "   F5               Privacy and Connectivity panel"
     , "   Left / Right     Move between open menus"
     , "   Click Quit       Quit UmbraVOX"
@@ -531,6 +533,7 @@ helpOverlayLines =
     , "   Shift+Up/Down    With an empty box: select messages"
     , "   Mouse            Drag, double or triple click; right click: menu"
     , "   Link in message  Click it, or select the message and press Enter"
+    , "   Emoji list       Arrows, Enter, Tab category, / search by name"
     , ""
     , " Safety"
     , "   Identity change: another identity that answers for a contact is"
@@ -845,6 +848,7 @@ settingsOverlayLines st = do
     dbEnabled <- readIORef (cfgDBEnabled (asConfig st))
     mDb       <- readIORef (cfgAnthonyDB (asConfig st))
     richText  <- readIORef (asRichText st)
+    highlight <- choiceName . lkChoice <$> readIORef (asLook st)
     pluginReg <- readIORef (cfgPluginRegistry (asConfig st))
     let tf True = "ON"; tf False = "OFF"
         ephemeral = case mDb of { Nothing -> True; Just _ -> False }
@@ -855,7 +859,7 @@ settingsOverlayLines st = do
     let modeLabel = privacySettingLabel reachMode
         tabLine = tabRowLine settingsTabLabels tabIx
         ctx = SettingsCtx port name mdns debugLog debugPath modeLabel storageLines
-                packagedPluginRuntimeCatalog transportProviderRuntimeCatalog richText
+                packagedPluginRuntimeCatalog transportProviderRuntimeCatalog richText highlight
                 pluginReg (asConfig st)
         tab = settingsTabAt tabIx
     tabBody <-
@@ -868,7 +872,7 @@ settingsOverlayLines st = do
         ] ++ tabBody ++
         [ ""
         , " Press Left/Right to switch tabs"
-        , " Press 0-9/a/b/c to change, Esc to close"
+        , " Press 0-9/a/b/c/h to change, Esc to close"
         , ""
         , "[ Close ]" ]
 
@@ -883,6 +887,7 @@ data SettingsCtx = SettingsCtx
     , sctxPackagedPlugins :: [PackagedPluginRuntime]
     , sctxTransportProviders :: [CachedTransportProvider]
     , sctxRichText :: Bool
+    , sctxHighlight :: String
     , sctxPluginRegistry :: PluginRegistry
     , sctxAppConfig :: AppConfig
     }
@@ -918,6 +923,7 @@ settingsChasteTab ctx tab =
             , "   1. Listen port:    " ++ show (sctxPort ctx)
             , "   2. Display name:   " ++ sctxName ctx
             , "   5. Rich text:     [" ++ tf (sctxRichText ctx) ++ "]"
+            , "   h. Highlight:     [" ++ sctxHighlight ctx ++ "]"
             , ""
             , " Discovery, storage, export/import, and logs"
             , " are compile-time disabled in this build."
@@ -952,6 +958,7 @@ settingsFullTab ctx tab =
                 , "   3. Find Nearby:   [" ++ tf (sctxMdns ctx) ++ "]"
                 , "   5. Rich text:     [" ++ tf (sctxRichText ctx) ++ "]"
                 , "   c. Privacy:       [" ++ sctxModeLabel ctx ++ "]"
+                , "   h. Highlight:     [" ++ sctxHighlight ctx ++ "]"
                 ]
         TabDiscovery -> settingsDiscoveryTab ctx
         TabStorage ->
@@ -1385,9 +1392,11 @@ promptHelp =
     , ("Add Contact", ["Paste a contact card link."])
     , ("Import list", ["Paste a bootstrap link."])
     , ("Rename contact", ["A name only you see."])
+    , ("Remove by fingerprint", ["Paste or type it, or a part of it", "(at least 8 characters)."])
     , ("Import Identity Key", ["Hex payload."])
     , ("Export path", ["Or type 'import'."])
     , ("Password", ["Empty = BIP39."])
+    , ("Underline text", ["Shown underlined."])
     , ("Color", ["color|text (example: red|warning)"])
     , ("Selection color", ["Example: red"])
     ]
@@ -1449,15 +1458,16 @@ regenKeyOverlayLines checked =
         | otherwise = "  (check the box to enable)   [ Cancel ]"
 
 -- | Lines for the Insert Link modal.
--- focusIx: 0=Text field, 1=URL field, 2=Insert btn, 3=Cancel btn.
-insertLinkOverlayLines :: String -> String -> Int -> [String]
-insertLinkOverlayLines linkText linkUrl focusIx =
+-- focusIx: 0=Text field, 1=URL field, 2=Insert btn, 3=Cancel btn,
+-- 4=Remove link, there when an existing link is edited.
+insertLinkOverlayLines :: Bool -> String -> String -> Int -> [String]
+insertLinkOverlayLines existing linkText linkUrl focusIx =
     [ ""
     , "  Text: " ++ markField 0 linkText
     , "  URL:  " ++ markField 1 linkUrl
     , ""
     , "  " ++ markBtn 2 "[ Insert ]" ++ "  " ++ markBtn 3 "[ Cancel ]"
-    , ""
+        ++ (if existing then "  " ++ markBtn 4 "[ Remove link ]" else "")
     ]
   where
     markField fi val
@@ -1480,8 +1490,8 @@ insertLinkOverlayLines linkText linkUrl focusIx =
 --   page indicator + navigation hint
 --   blank line
 --   [ Close ]
-emojiPickerOverlayLines :: String -> Int -> Int -> [String]
-emojiPickerOverlayLines searchQuery catIx pageIx =
+emojiPickerOverlayLines :: Picker -> String -> Int -> Int -> [String]
+emojiPickerOverlayLines picker searchQuery catIx pageIx =
     let entries =
             if null searchQuery
                 then emojiByCategory catIx
@@ -1490,7 +1500,9 @@ emojiPickerOverlayLines searchQuery catIx pageIx =
         page = max 0 (min (totalPages - 1) pageIx)
         pageEntries = emojiPage page entries
         -- Search bar
-        searchLine = "  Search: [" ++ padRight 16 searchQuery ++ "]"
+        searchLine
+            | pkSearching picker = "  Search: [" ++ padRight 16 searchQuery ++ "]  Esc: back"
+            | otherwise = "  Search: [" ++ padRight 16 searchQuery ++ "]  / to search"
         -- Category tabs (only shown when no search query active)
         catLine = "  " ++ unwords (zipWith renderCatTab [0..] emojiCategories)
         renderCatTab i name
@@ -1517,18 +1529,19 @@ emojiPickerOverlayLines searchQuery catIx pageIx =
         in s' ++ replicate (n - length s') '_'
 
     buildGrid entries =
-        let rows = chunkOf 6 (zip selectorKeys (entries ++ repeat ("", "")))
-        in map renderRow rows
+        map (concat) (chunkOf gridColumns (zipWith3 renderCell [0 ..] selectorKeys (map fst entries)))
+      where
+        -- Every cell is as wide as the widest emoji of the page.
+        wide = min 6 (maximum (2 : map (displayWidth . fst) entries))
+
+        renderCell i key emoji =
+            mark i '*' : "[" ++ [toUpper key] ++ " " ++ emoji
+                ++ replicate (wide - displayWidth emoji) ' ' ++ "]" ++ [mark i '*']
+
+    mark i c = if i == pkCell picker then c else ' '
 
     chunkOf _ [] = []
     chunkOf n xs = take n xs : chunkOf n (drop n xs)
-
-    renderRow cells =
-        concatMap renderCell cells
-
-    renderCell (key, (emoji, _))
-        | null emoji = ""
-        | otherwise = " [" ++ [toUpper key] ++ " " ++ emoji ++ "]"
 
 -- Bridge dialogs -----------------------------------------------------------
 
@@ -1577,8 +1590,8 @@ discoverySourceLabel DiscConfigFile = "Config"
 discoverySourceLabel DiscDHT        = "DHT"
 
 -- | Render a dropdown menu below its tab position
-renderDropdown :: Layout -> MenuTab -> Int -> Int -> IO ()
-renderDropdown lay tab selIdx waiting = do
+renderDropdown :: Layout -> Style -> MenuTab -> Int -> Int -> IO ()
+renderDropdown lay style tab selIdx waiting = do
     let items = menuRowLabels waiting tab
         boxW = menuBoxWidth tab
         col = dropdownCol (lCols lay) tab
@@ -1591,9 +1604,7 @@ renderDropdown lay tab selIdx waiting = do
             goto (startRow + 1 + i) col
             setFg 35; bold; putStr "\x2551"; resetSGR
             if i == selIdx then do
-                csi "7m"  -- inverse video
-                putStr (padR (boxW - 2) ("> " ++ label))
-                resetSGR
+                putStr (chosen style (padR (boxW - 2) ("> " ++ label)))
             else
                 putStr (padR (boxW - 2) (" " ++ label))
             setFg 35; bold; putStr "\x2551"; resetSGR

@@ -124,9 +124,17 @@ Keys on the main screen:
 | Ctrl+Q or Ctrl+D | Quit. It asks first if something would be lost. |
 | Ctrl+B, Ctrl+T, Ctrl+U, Ctrl+K | Bold, italic, underline, link. |
 | Ctrl+R, Ctrl+E | Colour, emoji. |
+| Copying messages | Inside one message only its marked text is copied. Across several, each comes with its time and name. |
+| Ctrl+K on a link | Edit its text and address, or **Remove link** (the text stays). |
+| In the emoji list | Arrows choose, Enter inserts, Tab and Shift+Tab change the category, Page Up/Down turn pages. `/` (or a click on the search box) searches by name; Esc leaves the search. |
 | Ctrl+C, Ctrl+X, Ctrl+V, Ctrl+A | Copy, cut, paste what was copied here, select all. |
 | Shift+arrows, Ctrl+Left/Right | Select, move by word. With an empty message box Shift+Up/Down selects messages. |
 | Mouse | Drag to select; double click takes a word, triple click a line; right click opens a menu. A click on a link shows its full address before anything is opened. |
+
+What is chosen now (a menu entry, contact, button or emoji) is shown in
+inverse, and the part of the screen that has the keyboard has a heavy border.
+On a terminal that answers for colour, colour is used instead. F2,
+**Preferences**, **h** sets this: automatic, always inverse or always colour.
 
 In the identity panel, Enter opens **My Identity** (your name and full
 fingerprint). Where the panel is too small for the whole fingerprint it says so
@@ -308,7 +316,8 @@ your contacts can connect.
 3. A preview appears. Nothing is stored or sent yet. The name is **claimed**:
    anyone can write any name.
 4. Addresses marked "local network" are off. Press **Tick** only if you are
-   on that network with them.
+   on the same network as they are. Internet addresses are used anyway, so
+   ticking nothing is fine when there are others.
 5. Choose **Send Request** (saves them and asks) or **Save only** (saves them
    and sends nothing). Saved people are **pending** until they accept.
    Your display name goes with the request; the preview shows it.
@@ -416,8 +425,15 @@ reads it again.
 
 ## 10. Block, remove, new card
 
-- **Remove** (F4, Manage Contacts, View): deletes their keys, name and
-  verified mark here and closes the chat. Nothing is deleted on their side.
+- **Remove** (F4, **Remove Contact**, or Manage Contacts, View): deletes
+  their keys, name and verified mark here and closes the chat. Nothing is
+  deleted on their side. Choose the contact from the list, or **By
+  fingerprint** and type or paste at least 8 of its characters (spaces, colons
+  and capitals do not matter). If several contacts match, you choose one. The
+  question shows the name and the full fingerprint.
+- **Reconnect**: after you unlock, a list of your contacts appears (also F4,
+  **Reconnect Contacts**). Choose one, or **Reconnect all**. Nothing connects
+  by itself.
 - **Block** (same place, or on a request): removes them and refuses this
   identity until you unblock it. **Unblock**: F4, **Blocked Contacts**. It
   does not bring back the contact.
@@ -608,10 +624,10 @@ firewall or provider may keep records of their own.
 | "Wrong passphrase: nothing was changed." | Try again. Check keyboard layout and Caps Lock. |
 | "Refused: ..." at the passphrase prompt | Your passphrase is too weak. Read the reason, or press Enter on an empty line. |
 | "No conversation: press Ctrl+N" | Choose a conversation first. |
-| "Session offline: reconnect first" | Open the chat again (F4, Manage Contacts, Open Chat). |
+| "Session offline: reconnect first" | Open the chat again (F4, Reconnect Contacts). |
 | "Request pending: not accepted yet" | They have not accepted you. Wait or send again. |
 | "Not confirmed yet by their app. They may be offline." and a half dot | Nothing came back for 30 seconds after your message. Wait, or ask them another way. You can keep writing. |
-| "... cannot be reached" (in the empty chat pane, or as a box with **Try again**) | Their app may be closed or locked, or their address or identity changed. Try again later. A new card from the same identity offers **Update addresses**; if it does not, check with them by voice or in person. |
+| "... cannot be reached" (in the empty chat pane, or as a box with **Try again**) | Try again when they are online. Their app may be closed or locked, or their address or identity changed. A new card from the same identity offers **Update addresses**; if it does not, check with them by voice or in person. |
 | "Refused a connection: no chat (blocked or not allowed)." | Somebody you blocked, or whom your request setting does not allow, tried to connect. There is nothing to do. |
 | "You are offline" / "Offline: go online first" | F5, then **o**. |
 | "Queued until ...'s first message" | The message waits for the other side's first message. |
@@ -622,7 +638,7 @@ firewall or provider may keep records of their own.
 | "... is blocked: nothing was stored or sent" | Unblock first (F4, Blocked Contacts) if you want that. |
 | "The contact card has no address to connect to, and Internet discovery is off" | Turn on discovery, or ask them to set a relay or an address. |
 | "No current address was found ..." or "Failed: no address answered" | They are not running, not reachable, or published nothing. |
-| "No relay connected for a request to ..." | Check your relay entry. In relay-only you both need a shared relay. |
+| "No forwarding server connected for a request to ..." | A forwarding server is what the settings call a relay. Check your relay entry. In relay-only you both need a shared one. |
 | "Relay-only needs a relay first" | Add one (section 5.3). |
 | "Joining: no other node reached yet" | You have no working starting node. |
 | "not published: need 3 other networks" | Too few nodes are known. Contacts need an address or a relay. |

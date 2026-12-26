@@ -574,7 +574,7 @@ relayRefusedStatus :: String -> String
 relayRefusedStatus why
     | untrustedRefusal `isInfixOf` why =
         "Refused a connection: no chat (blocked or not allowed)."
-    | otherwise = "Relayed connection refused: " ++ why
+    | otherwise = "Forwarded connection refused: " ++ why
 
 -- | Reach a contact through the relays its presence names: for each relay
 -- the slot's id of the current, next and previous epoch, then the pinned

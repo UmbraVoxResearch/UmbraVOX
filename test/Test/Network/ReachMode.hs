@@ -436,7 +436,7 @@ testPrivateReachesByRelay = do
                 connectToContact aliceSt bobFp
                 s0 <- status aliceSt
                 a <- assertEq "no relay known: refused, nothing dialled" True
-                    ("no relay known" `isInfixOf` s0)
+                    ("no forwarding server known" `isInfixOf` s0)
                 writeIORef (cfgContactRelays (asConfig aliceSt)) (Map.singleton bobFpBytes [entry])
                 parked <- waitFor 10000 ((== paddedSlotCount 1) . fst <$> relayCounts rs)
                 connectToContact aliceSt bobFp
@@ -646,7 +646,7 @@ testDirectOnlyJoinsNoRelay = do
             s <- status st
             assertEq "direct only: no relay joined for a relay-only contact"
                 (True, True, False, True)
-                (added, setR, "through a relay" `isInfixOf` s, "no stored address" `isInfixOf` s)
+                (added, setR, "through a forwarding server" `isInfixOf` s, "no stored address" `isInfixOf` s)
         _ -> putStrLn "  FAIL: direct-only test setup" >> pure False
 
 -- | Security review 2026-12-17, H1 (owner decision: in-flight work

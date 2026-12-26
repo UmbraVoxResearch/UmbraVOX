@@ -1,9 +1,13 @@
 {-# LANGUAGE CPP #-}
 module Main (main) where
 
+import UmbraVox.Edit.Highlight (Look(..), plainLook)
+import UmbraVox.App.Highlight (loadHighlight)
+import UmbraVox.TUI.Terminal (probeColour)
+import UmbraVox.Edit.Picker (newPicker)
 import Control.Exception (IOException, SomeException, finally, try)
-import Control.Monad (void, when)
-import Data.IORef (IORef, newIORef, readIORef, writeIORef)
+import Control.Monad (unless, void, when)
+import Data.IORef (modifyIORef', IORef, newIORef, readIORef, writeIORef)
 import Data.List (intercalate, isPrefixOf)
 import qualified Data.ByteString.Char8 as C8
 import UmbraVox.TUI.Ascii (asciiEncoding)
@@ -349,6 +353,8 @@ runUi flags = do
                              <*> newIORef ""       -- asLinkText
                              <*> newIORef ""       -- asLinkUrl
                              <*> newIORef 0        -- asLinkFocus
+                             <*> newIORef plainLook
+                             <*> newIORef newPicker
                              <*> newIORef 0        -- asEmojiPage
                              <*> newIORef ""       -- asEmojiSearch
                              <*> newIORef 0        -- asEmojiCategory
@@ -359,6 +365,8 @@ runUi flags = do
                              <*> newIORef Nothing  -- asDrag
                              <*> newIORef emptyEdit
     -- identity already initialized by initCoreRuntime above
+    highlight <- loadHighlight cfg
+    writeIORef (asLook st) (plainLook { lkChoice = highlight, lkAscii = ascii })
     when debugLogging $ logEvent cfg "app.start" []
     -- The stored settings, switches and relays, then the run-only options,
     -- before any network start, so nothing is announced or published first
@@ -440,7 +448,14 @@ runUi flags = do
             putStr "\ESC[?25h"
             putStr mouseOff
             hFlush stdout
-    withRawMode (clearScreen >> render st >> eventLoop st) `finally` restoreTerminal
+    withRawMode (askColour st ascii >> clearScreen >> render st >> eventLoop st)
+        `finally` restoreTerminal
+
+-- | Ask the terminal once whether it has colour, for the highlight.
+askColour :: AppState -> Bool -> IO ()
+askColour st ascii = unless ascii $ do
+    answered <- probeColour
+    modifyIORef' (asLook st) (\look -> look { lkColourAnswered = answered })
 
 -- | Start opt-in discovery services: DHT participation and presence sync.
 startUiDiscovery :: AppConfig -> AppState -> IO ()

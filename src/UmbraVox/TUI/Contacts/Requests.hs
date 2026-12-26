@@ -119,7 +119,8 @@ incomingView st sid = do
                     , ""
                     , "NOT verified: compare the fingerprint over"
                     , "another channel before you trust it." ]
-            showModal st (plainModal ("request-" ++ show sid) "Contact Request" body
+            showModal st (maybe id (joinValue " " . fingerprintRows) fp
+                $ plainModal ("request-" ++ show sid) "Contact Request" body
                 [ ("Accept", answer (\cfg -> acceptRequestShown cfg (prClaimedName r)))
                 , ("Decline", answer ignoreRequest)
                 , ("Block", answer blockRequest), ("Back", listView st 0) ])
@@ -167,7 +168,8 @@ outgoingView st fp = whilePending st fp $ \c -> do
                 then "Not accepted yet. You can send the request again." : nameRows
                 else ["No contact card or address is stored, so no", "request can be sent: add their contact card."]
         resend = whilePending st fp (\_ -> leaveModal st >> connectToContact st fp)
-    showModal st (plainModal ("outgoing-" ++ shortFingerprint fp) "Outgoing Request" body
+    showModal st (joinValue " " (fingerprintRows fp)
+        $ plainModal ("outgoing-" ++ shortFingerprint fp) "Outgoing Request" body
         ([ ("Send again", resend) | sendable ]
          ++ [ ("Cancel request", confirmCancel st fp), ("Back", listView st 0) ]))
 

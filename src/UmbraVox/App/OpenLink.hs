@@ -21,7 +21,9 @@ openAddress program url
     | not (openable url) = pure (Left NotAWebAddress)
     | otherwise = do
         started <- try (createProcess (proc program [url])
-            { std_in = NoStream, std_out = NoStream, std_err = NoStream, close_fds = True })
+            { std_in = NoStream, std_out = NoStream, std_err = NoStream, close_fds = True
+            -- A text browser must not take over the terminal of the app.
+            , new_session = True })
         case started of
             Left (_ :: IOException) -> pure (Left NoOpener)
             Right (_, _, _, handle) -> do

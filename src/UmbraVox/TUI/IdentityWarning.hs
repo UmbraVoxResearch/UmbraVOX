@@ -155,7 +155,7 @@ view st w v = do
     pure Modal
         { mdId = "identity-" ++ show v ++ concatMap shortFingerprint (iwContacts w)
         , mdTitle = "Contact Identity Changed"
-        , mdBody = body, mdActions = actions, mdSelected = Nothing, mdClose = dismiss st w }
+        , mdBody = body, mdActions = actions, mdSelected = Nothing, mdClose = dismiss st w, mdJoined = [], mdRows = [] }
 
 dismiss :: AppState -> IdentityWarning -> IO ()
 dismiss st w = atomicModifyIORef' (cfgIdentityWarnings (asConfig st)) $ \ws ->

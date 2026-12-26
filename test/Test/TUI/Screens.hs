@@ -140,7 +140,7 @@ dialogs =
     , ("prompt", DlgPrompt "Port" (\_ -> pure ()))
     , ("passphrase", DlgPassphrase "Unlock: enter the passphrase" (\_ -> pure False))
     , ("modal", DlgModal Modal
-        { mdId = "t", mdTitle = "A modal", mdSelected = Nothing, mdClose = pure ()
+        { mdId = "t", mdTitle = "A modal", mdSelected = Nothing, mdClose = pure (), mdJoined = [], mdRows = []
         , mdBody = [ "Fingerprint:", concat (replicate 15 "abcd:") ++ "abcd", "[not] " ++ hostileName ]
             ++ replicate 30 "another line of the body, long enough to need the whole width of the box here"
         , mdActions = [ ("First action", pure ()), ("Second action", pure ()) ] })

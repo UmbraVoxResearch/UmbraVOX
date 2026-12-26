@@ -26,9 +26,10 @@ module UmbraVox.TUI.RichText
     , parseEmojiInput
     ) where
 
+import qualified UmbraVox.Edit.Markup as Markup
 import Data.Char (isAlphaNum, ord, toLower)
 import Data.Containers.ListUtils (nubOrd)
-import Data.List (isPrefixOf, stripPrefix, tails)
+import Data.List (stripPrefix)
 import UmbraVox.TUI.Terminal (csi, resetSGR, setFg, bold)
 import UmbraVox.TUI.Text (displayWidth, splitAtWidth, printable)
 
@@ -73,8 +74,6 @@ inputPrefix = " \x25B8 "
 continuationPrefix :: String
 continuationPrefix = replicate (displayWidth inputPrefix) ' '
 
-fontCloseTag :: String
-fontCloseTag = "</font>"
 
 computeRichInputLayout :: Int -> Int -> String -> RichInputLayout
 computeRichInputLayout bodyW entryRows buf =
@@ -376,78 +375,19 @@ projectLine = projectSpan defaultStyle
 
 -- | A line, or the inside of a marked part of one, in the style around it.
 projectSpan :: RichStyle -> Int -> String -> [RichChar]
-projectSpan outer start txt = go outer start txt
+projectSpan outer start = concatMap (styledNode outer) . Markup.parse start
+
+styledNode :: RichStyle -> Markup.Node -> [RichChar]
+styledNode style (Markup.Glyph i c) = [RichChar c style i (i + 1)]
+styledNode style (Markup.Span mark _ kids _) = concatMap (styledNode (marked mark)) kids
   where
-    -- Where the last "](" with a ")" after it begins.  A '[' at or after it
-    -- cannot open a link, so it is not searched: else every unmatched '['
-    -- reads the rest of the line.
-    lastLink = maximum (start - 1 :
-        [ i | (i, s) <- zip [start ..] (tails (take linkable txt)), "](" `isPrefixOf` s ])
-    linkable = length (dropWhile (/= ')') (reverse txt)) - 1
-    go _ _ [] = []
-    go style rawPos s@(c0 : cs)
-        | Just (colorName, afterOpen) <- parseFontOpen s
-        , Just (inner, afterClose) <- breakOn fontCloseTag afterOpen =
-            let innerStart = rawPos + (length s - length afterOpen)
-                closingPos = innerStart + length inner
-                styled = style { rsColor = colorCode colorName <|> rsColor style }
-            in projectSpan styled innerStart inner
-               ++ go style (closingPos + length fontCloseTag) afterClose
-        | Just rest <- stripPrefix "**" s
-        , Just (inner, afterClose) <- breakOn "**" rest =
-            let innerStart = rawPos + 2
-                closingPos = innerStart + length inner
-                styled = style { rsBold = True }
-            in projectSpan styled innerStart inner
-               ++ go style (closingPos + 2) afterClose
-        | Just rest <- stripPrefix "*" s
-        , Just (inner, afterClose) <- breakOn "*" rest =
-            let innerStart = rawPos + 1
-                closingPos = innerStart + length inner
-                styled = style { rsItalic = True }
-            in projectSpan styled innerStart inner
-               ++ go style (closingPos + 1) afterClose
-        | rawPos < lastLink
-        , Just rest <- stripPrefix "[" s
-        , Just (label, afterLabel) <- breakOn "](" rest
-        , Just (url, afterUrl) <- breakOn ")" afterLabel =
-            let labelStart = rawPos + 1
-                urlStart = labelStart + length label + 2
-                styled = style
-                    { rsUnderline = True
-                    , rsColor = rsColor style <|> Just 36
-                    }
-            in projectSpan styled labelStart label
-               ++ go style (urlStart + length url + 1) afterUrl
-        | otherwise = RichChar c0 style rawPos (rawPos + 1) : go style (rawPos + 1) cs
-
-breakOn :: String -> String -> Maybe (String, String)
-breakOn needle haystack = go [] haystack
-  where
-    go _ [] = Nothing
-    go acc s@(c : cs)
-        | Just rest <- stripPrefix needle s = Just (reverse acc, rest)
-        | otherwise = go (c : acc) cs
-
-parseFontOpen :: String -> Maybe (String, String)
-parseFontOpen s = do
-    rest0 <- stripPrefix "<font" s
-    rest1 <- stripLeadingSpace rest0
-    rest2 <- stripPrefix "color" rest1
-    rest3 <- stripLeadingSpace rest2
-    rest4 <- stripPrefix "=" rest3
-    quoteRest <- stripLeadingSpace rest4
-    case quoteRest of
-        ('"':xs) -> do
-            let (colorName, suffix) = span (/= '"') xs
-            rest5 <- stripPrefix "\"" suffix
-            rest6 <- stripLeadingSpace rest5
-            rest7 <- stripPrefix ">" rest6
-            Just (map toLower colorName, rest7)
-        _ -> Nothing
-
-stripLeadingSpace :: String -> Maybe String
-stripLeadingSpace = Just . dropWhile (== ' ')
+    marked m = case m of
+        Markup.Bold -> style { rsBold = True }
+        Markup.Italic -> style { rsItalic = True }
+        Markup.BoldItalic -> style { rsBold = True, rsItalic = True }
+        Markup.Underline -> style { rsUnderline = True }
+        Markup.Colour name -> style { rsColor = colorCode name <|> rsColor style }
+        Markup.Link -> style { rsUnderline = True, rsColor = rsColor style <|> Just 36 }
 
 colorCode :: String -> Maybe Int
 colorCode name =

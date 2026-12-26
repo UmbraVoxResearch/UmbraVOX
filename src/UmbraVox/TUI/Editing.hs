@@ -5,8 +5,8 @@
 -- and the terminal's clipboard is never read.
 module UmbraVox.TUI.Editing
     ( editingKey, composerKey, fieldKey
-    , pressComposer, pressDialog, pressChat, dragText
-    , composerLine, composerMask, putComposer, composerVertical
+    , pressComposer, pressDialog, pressChat, dragText, composerDragRow
+    , composerLine, composerMask, putComposer, composerVertical, composerReplace
     , pasteField
     , selectMessages
     , releasePointer, openSelectedLink
@@ -16,8 +16,8 @@ module UmbraVox.TUI.Editing
 import Control.Monad (forM_, when)
 import Data.IORef (IORef, modifyIORef', readIORef, writeIORef)
 import Data.Char (isControl)
-import Data.List (findIndex, isInfixOf)
-import Data.Maybe (isNothing)
+import Data.List (intercalate, findIndex, isInfixOf)
+import Data.Maybe (fromMaybe, isNothing)
 import GHC.Clock (getMonotonicTimeNSec)
 import System.IO (hFlush, stdout)
 
@@ -25,6 +25,7 @@ import UmbraVox.Edit.Clicks
 import UmbraVox.App.OpenLink
 import UmbraVox.Edit.Line
 import UmbraVox.Edit.Links (shownAddress, siteOf)
+import UmbraVox.Edit.Markup (eraseSpan, copySpan)
 import UmbraVox.Edit.Pick
 import UmbraVox.Edit.Words
 import UmbraVox.TUI.ChatWrap (entrySpan, linkAt, paneEntries, shownCells)
@@ -128,18 +129,45 @@ stepped st l d = do
         move = if d < 0 then richMoveCursorLeft else richMoveCursorRight
     pure (if rich then move r (richClampCursor r (lnCursor l)) else lnCursor l + d)
 
+-- | Put @new@ instead of the selection, or at the cursor.  In rich mode no
+-- mark is left without its other half.
+composerReplace :: AppState -> String -> Line -> IO ()
+composerReplace st new l = do
+    rich <- readIORef (asRichText st)
+    let cut' = do
+            (a, b) <- lineSpan l
+            (text, at) <- if rich then eraseSpan a b new (lnText l) else Nothing
+            Just (Line text at Nothing)
+    putComposer st (maybe (replace new l) id cut')
+
+-- | Delete (@forward@) or Backspace.  In rich mode the character that is
+-- shown before or after the cursor goes, never a mark alone.
+composerErase :: AppState -> Bool -> Line -> IO ()
+composerErase st forward l = do
+    rich <- readIORef (asRichText st)
+    mask <- composerMask st (lnText l)
+    case lineSpan l of
+        Just _ -> composerReplace st "" l
+        Nothing
+            | rich -> do
+                let at = lnCursor l
+                    shown = [ i | (i, c) <- zip [0 ..] mask, c /= '\0' ]
+                    found | forward = take 1 (filter (>= at) shown)
+                          | otherwise = take 1 (reverse (filter (< at) shown))
+                mapM_ (\i -> composerReplace st "" l { lnAnchor = Just i, lnCursor = i + 1 }) found
+            | otherwise -> putComposer st (if forward then eraseForward l else eraseBack l)
+
 -- | The editing keys of the message box; 'False' for any other key.
 composerKey :: AppState -> InputEvent -> IO Bool
 composerKey st key = do
     l <- composerLine st
     mask <- composerMask st (lnText l)
-    let change f = whenComposer st (putComposer st (f l)) >> pure True
-        to extend i = putComposer st (moveTo extend i l) >> pure True
+    let to extend i = putComposer st (moveTo extend i l) >> pure True
         end = length (lnText l)
     case key of
-        KeyChar c -> change (replace [c])
-        KeyBackspace -> change eraseBack
-        KeyDelete -> change eraseForward
+        KeyChar c -> whenComposer st (composerReplace st [c] l) >> pure True
+        KeyBackspace -> whenComposer st (composerErase st False l) >> pure True
+        KeyDelete -> whenComposer st (composerErase st True l) >> pure True
         KeyLeft -> stepped st l (-1) >>= to False
         KeyRight -> stepped st l 1 >>= to False
         KeyShiftLeft -> stepped st l (-1) >>= to True
@@ -377,7 +405,7 @@ pressChat st row col = chatPos st row col >>= mapM_ (\p -> do
 
 -- | The held button has moved.
 dragText :: AppState -> Int -> Int -> IO ()
-dragText st row col = readIORef (asEdit st) >>= \ui -> case euDrag ui of
+dragText st row col = edit st (\u -> u { euHeld = (row, col) }) >> readIORef (asEdit st) >>= \ui -> case euDrag ui of
     Just (DragComposer n first) -> composerIndexAt st True row col >>= mapM_ (\i -> do
         l <- composerLine st
         mask <- composerMask st (lnText l)
@@ -397,6 +425,26 @@ dragText st row col = readIORef (asEdit st) >>= \ui -> case euDrag ui of
             let pick = maybe (PickChat sid from p) (const (PickDialog from p)) dlg
             when (p /= from || euPick ui /= Nothing) $ edit st (\u -> u { euPick = Just pick })
     Nothing -> pure ()
+
+-- | A drag in the message box goes one wrapped row further, to column
+-- @col@; the box scrolls to keep it in view.
+composerDragRow :: AppState -> Int -> Int -> IO ()
+composerDragRow st delta col = readIORef (asEdit st) >>= \ui -> case euDrag ui of
+    Just (DragComposer n first) -> do
+        l <- composerLine st
+        mask <- composerMask st (lnText l)
+        rich <- readIORef (asRichText st)
+        lay <- readIORef (asLayout st)
+        let (_, col0, _, _) = Layout.inputEntryBounds lay
+            x = max 0 (col - col0)
+            buf = lnText l
+            i | rich = let r = richLayout lay buf
+                       in richCursorIndexForLineColumn r (richCursorLineIndex r (lnCursor l) + delta) x
+              | otherwise = let p = plainLayout lay buf
+                            in cursorIndexForLineColumn p (cursorLineIndex p (lnCursor l) + delta) x
+            (a, c) = shownEnds mask (dragged n first mask i)
+        putComposer st (selectSpan a c l)
+    _ -> pure ()
 
 -- | Shift+Up and Down with an empty message box: whole messages.
 selectMessages :: AppState -> Int -> IO ()
@@ -419,15 +467,20 @@ pickedText st pick = do
     cache <- readIORef (asPane st)
     sid <- shownSession st
     (lns, _, _) <- dialogCells st
+    mode <- readIORef (asDialogMode st)
     let entries = paneEntries cache
+        joined = case mode of
+            Just (DlgModal m) -> mdJoined m
+            _ -> []
         text = case pick of
-            PickDialog a b -> copyText lns (a, b)
-            PickChat s a b | s == sid -> copyText (map snd entries) (a, b)
+            PickDialog a b -> copyText joined lns (a, b)
+            PickChat s a b | s == sid ->
+                copyMessages [ (length (entryPrefix e), t) | (e, t) <- entries ] (a, b)
             PickMessages s a b | s == sid ->
-                unlines' [ heText e | (i, (e, _)) <- zip [0 ..] entries, i >= min a b, i <= max a b ]
+                -- One message: its text; several: each with time and name.
+                intercalate "\n" [ (if a == b then "" else entryPrefix e) ++ heText e
+                                 | (i, (e, _)) <- zip [0 ..] entries, i >= min a b, i <= max a b ]
             _ -> ""
-        unlines' = foldr1Or (\x y -> x ++ "\n" ++ y)
-        foldr1Or f xs = if null xs then "" else foldr1 f xs
     pure (if null text then Nothing else Just text)
 
 -- Copy, cut and paste ------------------------------------------------------
@@ -458,7 +511,13 @@ copy st andCut = do
         (_, Nothing, Just _) -> none
         (_, Nothing, Nothing) -> do
             l <- composerLine st
-            take' l (\rest -> whenComposer st (putComposer st rest))
+            rich <- readIORef (asRichText st)
+            -- With its marks closed, never one mark alone.
+            let marked s = fromMaybe s
+                    (if rich then lineSpan l >>= \(a, b) -> copySpan a b (lnText l) else Nothing)
+            either (const none) (\s -> copyOut st (marked s) >> when andCut
+                    (whenComposer st (composerReplace st "" l)))
+                (selectedText l)
 
 -- | The right-click menu.  Its buttons send the same keys, once the dialog
 -- under it is back.
@@ -475,7 +534,7 @@ openMenu st send = do
         Just (DlgFull _) -> pure ()
         Just (DlgModal m) | mdId m == "edit-menu" -> pure ()
         _ -> writeIORef (asDialogMode st) (Just (DlgModal
-            (Modal "edit-menu" "Edit" [] items Nothing back)))
+            (Modal "edit-menu" "Edit" [] items Nothing back [] [])))
 
 -- | Copy, cut, paste, the menu and Esc on a selection.  'True' when the key
 -- is used up.
@@ -566,10 +625,11 @@ markChatRows st height rows = do
     ui <- readIORef (asEdit st)
     cache <- readIORef (asPane st)
     sid <- shownSession st
-    let lengths = map (length . snd) (paneEntries cache)
+    let lengths = [ (length (entryPrefix e), length t) | (e, t) <- paneEntries cache ]
         marked i o = case euPick ui of
             Just (PickChat s a b) | s == sid ->
-                maybe False (\(x, y) -> o >= x && o < y) (spanIn (a, b) i (lengths !! i))
+                maybe False (\(x, y) -> o >= x && o < y)
+                    (uncurry (messageSpan (a, b) i) (lengths !! i))
             Just (PickMessages s a b) | s == sid -> i >= min a b && i <= max a b
             _ -> False
         mark (i, m) row = zipWith (one i) (m ++ repeat Nothing) row
@@ -608,7 +668,7 @@ openSelectedLink st = do
 openLinkView :: AppState -> String -> IO ()
 openLinkView st url = do
     writeIORef (asDialogScroll st) 0
-    writeIORef (asDialogMode st) (Just (DlgModal (Modal "link" "Link" body actions Nothing (pure ()))))
+    writeIORef (asDialogMode st) (Just (DlgModal (Modal "link" "Link" body actions Nothing (pure ()) [] [])))
   where
     body =
         [ shownAddress url, ""

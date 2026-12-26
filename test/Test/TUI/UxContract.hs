@@ -3,6 +3,7 @@
 -- quitting asks, and the keys every dialog answers.
 module Test.TUI.UxContract (runTests) where
 
+import UmbraVox.Edit.Picker (newPicker)
 import Control.Monad (forM, when)
 import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Char (toLower)
@@ -156,7 +157,7 @@ dialogs =
                          , DlgPrivacy, DlgAnnouncedRelays, DlgInsertLink, DlgEmojiPicker ] ]
     ++ [ ("prompt", DlgPrompt "p" (\_ -> pure ()))
        , ("passphrase", DlgPassphrase "p" (\_ -> pure True))
-       , ("modal", DlgModal (Modal "m" "M" [] [] Nothing (pure ())))
+       , ("modal", DlgModal (Modal "m" "M" [] [] Nothing (pure ()) [] []))
        , ("full", DlgFull (FullView "f" (\_ _ -> []) [])) ]
 
 inDialog :: DialogMode -> InputEvent -> IO AppState
@@ -242,7 +243,7 @@ testEmojiMouse = do
     _ <- session st "Ann" Local
     typeDraft st "x"
     handleEvent st KeyCtrlE
-    let picker cat page = emojiPickerOverlayLines "" cat page
+    let picker cat page = emojiPickerOverlayLines newPicker "" cat page
     clickText st (picker 0 0) "[Animals]"
     a <- assertEq "a click chooses a category" 2 =<< readIORef (asEmojiCategory st)
     clickText st (picker 2 0) "[Right >]"
@@ -362,7 +363,7 @@ testSelectionWithoutColour = do
     let marked = any (('\x25B8' `elem`) . (\r -> textAt sc r 1 80)) [1 .. 24]
         button = modalLines (Modal
             { mdId = "m", mdTitle = "M", mdBody = [], mdActions = [("Go", pure ())]
-            , mdSelected = Just 1, mdClose = pure () })
+            , mdSelected = Just 1, mdClose = pure (), mdJoined = [], mdRows = [] })
     assertEq "the selected row and button are marked by shape" (True, True)
         (marked, any ("*[ Go ]*" `isInfixOf`) button)
 

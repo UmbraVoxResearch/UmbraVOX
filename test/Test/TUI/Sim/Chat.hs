@@ -372,12 +372,12 @@ testEmojiPickerPageNavigation = do
     writeIORef (asDialogMode st) (Just DlgEmojiPicker)
     writeIORef (asEmojiCategory st) 0
     writeIORef (asEmojiPage st) 0
-    handleDialog st KeyRight
+    handleDialog st KeyPageDown
     p1 <- readIORef (asEmojiPage st)
-    handleDialog st KeyLeft
+    handleDialog st KeyPageUp
     p2 <- readIORef (asEmojiPage st)
-    a <- assertEq "emoji right advances page" 1 p1
-    b <- assertEq "emoji left goes back" 0 p2
+    a <- assertEq "PageDown turns the page" 1 p1
+    b <- assertEq "PageUp goes back" 0 p2
     pure (a && b)
 
 testEmojiPickerEscapeCancels :: IO Bool

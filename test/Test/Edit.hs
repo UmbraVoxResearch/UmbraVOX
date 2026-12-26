@@ -60,7 +60,7 @@ testAlign = do
         [[Just 0, Just 1, Just 2], [Nothing, Nothing, Just 4, Just 5, Just 6]]
         (align doc ["one", "  two"])
     b <- assertEq "copied without wrapping or indent" "two\nthree"
-        (copyText ["one two", "  three"] (Pos 0 4, Pos 1 6))
+        (copyText [] ["one two", "  three"] (Pos 0 4, Pos 1 6))
     pure (a && b)
 
 box :: String -> IO AppState

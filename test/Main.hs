@@ -17,6 +17,10 @@ import Text.Read (readMaybe)
 import Test.Shards (Shard(..), shardsFile, parseShards, shardProblems, scopeName)
 import qualified Test.App.Startup as AppStartup
 import qualified Test.Edit as Edit
+import qualified Test.UIRound as UIRound
+import qualified Test.UIPicker as UIPicker
+import qualified Test.UIHighlight as UIHighlight
+import qualified Test.UIContacts as UIContacts
 import qualified Test.TUI.Editing as TUIEditing
 import qualified Test.App.Switches as AppSwitches
 import qualified Test.App.Options as AppOptions
@@ -655,6 +659,10 @@ coreSuites =
     , Suite "tui-redraw" TUIRedraw.runTests
     , Suite "tui-editing" TUIEditing.runTests
     , Suite "edit" Edit.runTests
+    , Suite "ui-followups" UIRound.runTests
+    , Suite "ui-picker" UIPicker.runTests
+    , Suite "ui-highlight" UIHighlight.runTests
+    , Suite "ui-contacts" UIContacts.runTests
     , Suite "tui-scroll" TUIScroll.runTests
     , Suite "composer" TUIComposer.runTests
     , Suite "tui-screens" TUIScreens.runTests

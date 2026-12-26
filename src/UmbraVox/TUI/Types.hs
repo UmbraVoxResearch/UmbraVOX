@@ -47,6 +47,8 @@ module UmbraVox.TUI.Types
     , quitDialogId, isQuitDialog
     ) where
 
+import UmbraVox.Edit.Highlight (Look)
+import UmbraVox.Edit.Picker (Picker)
 import UmbraVox.Edit.Clicks (Click)
 import UmbraVox.Edit.Pick (Pos)
 import UmbraVox.Edit.Words (Span)
@@ -142,6 +144,7 @@ allMenuEntries MenuIdentity =
 allMenuEntries MenuContacts =
     [ ("Add Contact", CmdAddContact), ("Find Nearby", CmdFindNearby), ("Contact Requests", CmdOpenRequests)
     , ("Manage Contacts", CmdManageContacts), ("Blocked Contacts", CmdBlockedContacts)
+    , ("Remove Contact", CmdRemoveContact), ("Reconnect Contacts", CmdReconnect)
     ]
 allMenuEntries MenuQuit =
     [ ("Quit", CmdQuit) ]
@@ -163,6 +166,7 @@ data RuntimeCommand
     | CmdToggleRichText
     | CmdInsertBold
     | CmdInsertItalic
+    | CmdInsertUnderline
     | CmdInsertColor
     | CmdInsertLink
     | CmdInsertEmoji
@@ -226,6 +230,8 @@ data RuntimeCommand
       -- ^ Bootstrap Peers and Relays (F2).
     | CmdManageContacts
     | CmdBlockedContacts
+    | CmdRemoveContact
+    | CmdReconnect
     | CmdCreateGroup
     | CmdInviteGroupMember
     | CmdRemoveGroupMember
@@ -310,6 +316,8 @@ data AppState = AppState
     , asLinkFocus :: !(IORef Int)
       -- ^ Which field/button is focused in DlgInsertLink:
       --   0 = Text, 1 = URL, 2 = Insert btn, 3 = Cancel btn.
+    , asLook :: !(IORef Look)
+    , asPicker :: !(IORef Picker)
     , asEmojiPage :: !(IORef Int)
       -- ^ Current page index in the emoji picker dialog (0-based).
     , asEmojiSearch :: !(IORef String)
@@ -423,6 +431,11 @@ data Modal = Modal
     , mdActions  :: [(String, IO ())]
     , mdSelected :: Maybe Int       -- ^ keyboard selection (0 is Close)
     , mdClose    :: IO ()           -- ^ run when the dialog is closed
+    , mdRows     :: [(Int, IO ())]
+      -- ^ body lines that can be chosen, and what choosing one does
+    , mdJoined   :: [(Int, String)]
+      -- ^ body lines that go on with the value of the line before, and
+      --   what stands between them when the value is copied
     }
 
 instance Eq DialogMode where
@@ -516,6 +529,7 @@ data InputEvent = KeyPaste String | KeyPasteLost | KeyPasteEnd
       -- ^ Italic, Color, Emoji, Clear (the toolbar; Ctrl+I is Tab).
     | KeyDelete | KeyCtrlA | KeyCtrlC | KeyCtrlV
     | KeyWordLeft | KeyWordRight | KeyShiftWordLeft | KeyShiftWordRight
+    | KeyShiftTab
     | KeyShiftUp | KeyShiftDown
     | KeyCtrlL
       -- ^ Ctrl+L: lock (WF-09; no other binding reads \x0C).
@@ -538,6 +552,7 @@ data EditUi = EditUi
     , euDrag  :: Maybe EditDrag  -- ^ what the held button extends
     , euField :: FieldCursor
     , euPick  :: Maybe Pick      -- ^ selected messages or dialog text
+    , euHeld  :: (Int, Int)      -- ^ where the dragging pointer is
     }
 
 -- | A drag in the message box or a field grows by characters (1), words
@@ -555,4 +570,4 @@ data Pick = PickChat Int Pos Pos | PickMessages Int Int Int | PickDialog Pos Pos
     deriving stock (Eq, Show)
 
 emptyEdit :: EditUi
-emptyEdit = EditUi "" Nothing Nothing (FieldCursor "" 0 0 Nothing) Nothing
+emptyEdit = EditUi "" Nothing Nothing (FieldCursor "" 0 0 Nothing) Nothing (0, 0)

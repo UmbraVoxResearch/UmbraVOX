@@ -61,6 +61,7 @@ import UmbraVox.TUI.StartupPrivacy (applyStartupPrivacy, startupEnvFromProcess)
 import UmbraVox.TUI.Types
 import UmbraVox.TUI.ChatWrap (emptyPaneCache)
 import UmbraVox.TUI.Draft (dropDrafts)
+import UmbraVox.TUI.Reconnect (offerReconnect)
 
 -- | Shown when there is no identity store to unlock against.
 lockNoStore :: String
@@ -156,6 +157,8 @@ tryUnlock st pass = do
                                     logEvent cfg "identity.unlock" [("result", "ok")]
                                     applyRuntimeEvents st [EventSetStatus (maybe "" (++ "; ") notice ++ "Unlocked"
                                         ++ either ("; DHT start failed: " ++) (const "") dht)]
+                                    -- The lock closed the chats: offer them again.
+                                    offerReconnect st
                             pure False
 
 -- | Why an unlock was refused, in the store's words (never the

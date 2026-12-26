@@ -15,7 +15,7 @@ module UmbraVox.TUI.Modal
 import Data.IORef (modifyIORef', readIORef, writeIORef)
 import Data.List (findIndex, isInfixOf)
 
-import UmbraVox.TUI.Dialog (DialogView(..), overlay, overlayView, viewButtonAt)
+import UmbraVox.TUI.Dialog (DialogView(..), overlay, overlayView, viewButtonAt, viewRowAt)
 import UmbraVox.TUI.Types
 
 -- | The button labels, in the order the keyboard walks them.
@@ -24,20 +24,28 @@ modalLabels m = "Close" : map fst (mdActions m)
 
 -- | The body and the button rows.
 modalLines :: Modal -> [String]
-modalLines m = mdBody m ++ [""] ++ rows (zipWith button [0 :: Int ..] (modalLabels m))
+modalLines m = zipWith row [0 ..] (mdBody m) ++ [""] ++ rows (zipWith button [rowCount m ..] (modalLabels m))
   where
+    -- A chosen row is marked as a chosen button is.
+    row j line = case findIndex ((== j) . fst) (mdRows m) of
+        Just k | mdSelected m == Just k -> "*[ " ++ line ++ " ]*"
+        _ -> line
     button i label
         | mdSelected m == Just i = "*[ " ++ label ++ " ]*"
         | otherwise = "[ " ++ label ++ " ]"
     rows (a : b : rest) = (a ++ "  " ++ b) : rows rest
     rows rest = rest
 
--- | Run button @i@: Close is the caller's, the others are the dialog's.
+rowCount :: Modal -> Int
+rowCount = length . mdRows
+
+-- | Choose @i@: the rows come first, then Close (the caller's) and the
+-- dialog's buttons.
 activate :: IO () -> Modal -> Int -> IO ()
 activate close m i
-    | i == 0 = close
-    | otherwise = mapM_ snd (take 1 (drop (i - 1) (mdActions m)))
-
+    | i < rowCount m = mapM_ snd (take 1 (drop i (mdRows m)))
+    | i == rowCount m = close
+    | otherwise = mapM_ snd (take 1 (drop (i - rowCount m - 1) (mdActions m)))
 modalKey :: AppState -> IO () -> Modal -> InputEvent -> IO ()
 modalKey st close m key = case key of
     KeyTab -> select 1
@@ -49,7 +57,7 @@ modalKey st close m key = case key of
     KeyEscape -> close
     _ -> pure ()
   where
-    n = length (modalLabels m)
+    n = rowCount m + length (modalLabels m)
     select d = do
         let chosen = maybe (if d > 0 then 0 else n - 1) (\i -> (i + d) `mod` n) (mdSelected m)
             next = m { mdSelected = Just chosen }
@@ -61,12 +69,14 @@ modalKey st close m key = case key of
             follow off i = max (i + 1 - (h - 2)) (min i off)
         mapM_ (modifyIORef' (asDialogScroll st) . flip follow) (findIndex ("*[ " `isInfixOf`) rows)
 
--- | A click: the button under it, if any.
+-- | A click: the row or button under it, if any.
 modalClick :: AppState -> IO () -> Modal -> DialogView -> Int -> Int -> IO ()
-modalClick _ close m view row col =
-    case viewButtonAt view row col of
+modalClick _ close m view row col
+    | Just (ix, _) <- viewRowAt view row col
+    , Just action <- lookup (fst (dvRows view !! ix)) (mdRows m) = action
+    | otherwise = case viewButtonAt view row col of
         -- Only the button rows act: body text may hold somebody else's words.
         Just (line, label)
             | fst (dvRows view !! line) > length (mdBody m)
-            , Just i <- lookup label (zip (modalLabels m) [0 ..]) -> activate close m i
+            , Just i <- lookup label (zip (modalLabels m) [rowCount m ..]) -> activate close m i
         _ -> pure ()

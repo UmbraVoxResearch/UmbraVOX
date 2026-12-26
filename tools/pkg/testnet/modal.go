@@ -117,6 +117,7 @@ func (t *Term) ContactsMenu(label string) error {
 // (Types.hs allMenuEntries MenuContacts; the same in every profile).
 var contactsMenu = map[string]int{
 	"Add Contact": 0, "Find Nearby": 1, "Contact Requests": 2, "Manage Contacts": 3,
+	"Remove Contact": 5, "Reconnect Contacts": 6,
 	"Blocked Contacts": 4,
 }
 

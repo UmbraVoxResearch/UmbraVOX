@@ -5,6 +5,8 @@ module UmbraVox.TUI.Overlay
     ( overlayOf
     ) where
 
+import Data.Maybe (isJust)
+import UmbraVox.Edit.Markup (selectedLink)
 import Data.IORef (readIORef)
 
 import UmbraVox.TUI.Dialog
@@ -32,12 +34,15 @@ overlayOf st dlg = case dlg of
         txt <- readIORef (asLinkText st)
         url <- readIORef (asLinkUrl st)
         focus <- readIORef (asLinkFocus st)
-        plain "Insert Link" (insertLinkOverlayLines txt url focus)
+        existing <- isJust <$> (selectedLink <$> readIORef (asInputBuf st)
+            <*> readIORef (asSelectionStart st) <*> readIORef (asInputCursor st))
+        plain "Insert Link" (insertLinkOverlayLines existing txt url focus)
     DlgEmojiPicker -> do
         q <- readIORef (asEmojiSearch st)
         cat <- readIORef (asEmojiCategory st)
         page <- readIORef (asEmojiPage st)
-        plain "Emoji Picker" (emojiPickerOverlayLines q cat page)
+        picker <- readIORef (asPicker st)
+        plain "Emoji Picker" (emojiPickerOverlayLines picker q cat page)
     DlgBridgeSelect -> plain "Bridge Provider" bridgeSelectOverlayLines
     DlgBridgeAuth -> plain "Bridge Authentication" bridgeAuthOverlayLines
     DlgBridgeContacts -> plain "Bridge Contacts" bridgeContactsOverlayLines

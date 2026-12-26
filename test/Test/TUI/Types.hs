@@ -137,7 +137,8 @@ testMenuTabLabel = do
     e <- assertEq "MenuQuit label promises no key" "Quit" (unwords (words (menuTabLabel MenuQuit)))
     f <- assertEq "MenuContacts label contains F4" True ("F4" `isIn` menuTabLabel MenuContacts)
     g <- assertEq "Contacts rows carry the number of waiting requests"
-        ["Add Contact", "Find Nearby", "Contact Requests (3)", "Manage Contacts", "Blocked Contacts"]
+        ["Add Contact", "Find Nearby", "Contact Requests (3)", "Manage Contacts", "Blocked Contacts"
+        , "Remove Contact", "Reconnect Contacts"]
         (menuRowLabels 3 MenuContacts)
     h <- assertEq "the dropdown width does not depend on the count" True
         (all (\n -> maximum (map length (menuRowLabels n MenuContacts)) + 4 <= menuBoxWidth MenuContacts) [0, 16])

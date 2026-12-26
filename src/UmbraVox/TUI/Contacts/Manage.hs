@@ -7,6 +7,7 @@
 -- never from a claimed name or a stored address.
 module UmbraVox.TUI.Contacts.Manage
     ( openManageContacts
+    , openRemoveContact
     , renameFromChat
     ) where
 
@@ -14,6 +15,7 @@ import Control.Monad (forM_, unless, void)
 import Data.IORef (readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
 
+import UmbraVox.App.ContactMatch
 import UmbraVox.TUI.Composer (unconfirmedContacts, waitingForApp)
 import UmbraVox.Network.LookupCache (forgetOwner)
 import UmbraVox.App.RuntimeLog (logEvent)
@@ -52,6 +54,39 @@ listView st page = do
             [ ("View " ++ show n, detailView st (contactFingerprint c)) | (n, c) <- shown ]
             ++ pageButtons pageSize page' (length contacts) (listView st)
     showModal st (plainModal ("manage-" ++ show page') "Manage Contacts" body actions)
+        { mdRows = [ (i, detailView st (contactFingerprint c)) | (i, (_, c)) <- zip [2 ..] shown ] }
+
+openRemoveContact :: AppState -> IO ()
+openRemoveContact st = do
+    contacts <- contactListToList <$> readIORef (cfgContacts (asConfig st))
+    removeList st "Your contacts:" contacts 0
+
+-- | Choose whom to remove, from @contacts@.
+removeList :: AppState -> String -> [Contact] -> Int -> IO ()
+removeList st heading contacts page = do
+    let again = removeList st heading contacts page
+    waiting <- unconfirmedContacts (asConfig st)
+    let (page', shown) = paged pageSize page contacts
+        body
+            | null contacts = [ "No contacts yet." ]
+            | otherwise = heading : "" : map (contactLine waiting) shown
+        actions = [ ("By fingerprint", askFingerprint st again) | not (null contacts) ]
+            ++ pageButtons pageSize page' (length contacts) (removeList st heading contacts)
+    showModal st (plainModal ("remove-list-" ++ show page') "Remove Contact" body actions)
+        { mdRows = [ (i, confirmRemoveFrom st again (contactFingerprint c)) | (i, (_, c)) <- zip [2 ..] shown ] }
+
+askFingerprint :: AppState -> IO () -> IO ()
+askFingerprint st back = do
+    writeIORef (asDialogBuf st) ""
+    writeIORef (asDialogScroll st) 0
+    writeIORef (asDialogMode st) . Just $ DlgPrompt "Remove by fingerprint" $ \typed -> do
+        contacts <- contactListToList <$> readIORef (cfgContacts (asConfig st))
+        case matchFingerprint typed (map contactFingerprint contacts) of
+            Left why -> showModal st (plainModal "remove-refused" "Remove Contact"
+                (matchRefusalText why) [ ("Back", openRemoveContact st) ])
+            Right [fp] -> confirmRemoveFrom st back fp
+            Right several -> removeList st "Several match. Choose one:"
+                [ c | c <- contacts, contactFingerprint c `elem` several ] 0
 
 contactLine :: [Fingerprint] -> (Int, Contact) -> String
 contactLine waiting (n, c) = show n ++ ". " ++ claimedName 14 (contactDisplayName c) ++ " "
@@ -102,7 +137,8 @@ detailView st fp = withContact st fp $ \c -> do
             ++ [ ("Verify", verifyView st fp) | accepted ]
             ++ [ ("Remove", confirmRemove st fp), ("Block", confirmBlock st fp)
                , ("Back", listView st 0) ]
-    showModal st (plainModal ("contact-" ++ shortFingerprint fp) "Manage Contact" body actions)
+    showModal st (joinValue " " (fingerprintRows fp)
+        $ plainModal ("contact-" ++ shortFingerprint fp) "Manage Contact" body actions)
 
 -- Rename --------------------------------------------------------------------
 
@@ -161,7 +197,9 @@ verifyView st fp = withAccepted st fp $ \c -> do
                     , "Their fingerprint:" ] ++ map ("  " ++) (fingerprintRows fp) ++
                     [ "Safety number (you both see the same):" ] ++ renderSafetyNumber number ++
                     [ if contactVerified c then "Marked verified." else "Not verified." ]
-            showModal st (plainModal ("verify-" ++ shortFingerprint fp) "Verify Contact" body
+            showModal st (joinValue " " (fingerprintRows fp)
+                $ joinValue " " (renderSafetyNumber number)
+                $ plainModal ("verify-" ++ shortFingerprint fp) "Verify Contact" body
                 [ ("Mark Verified", markVerified st fp number), ("They differ", mismatch st fp)
                 , ("Back", detailView st fp) ])
 
@@ -195,13 +233,18 @@ mismatch st fp = withAccepted st fp $ \_ -> do
 -- Remove and Block ------------------------------------------------------------
 
 confirmRemove :: AppState -> Fingerprint -> IO ()
-confirmRemove st fp = withContact st fp $ \_ ->
-    showModal st (plainModal ("remove-" ++ shortFingerprint fp) "Remove Contact"
-        [ "Remove " ++ shortFingerprint fp ++ "?"
-        , "Your saved keys, name and verified mark for"
+confirmRemove st fp = confirmRemoveFrom st (detailView st fp) fp
+
+-- | The question; @back@ returns to where it was asked from.
+confirmRemoveFrom :: AppState -> IO () -> Fingerprint -> IO ()
+confirmRemoveFrom st back fp = withContact st fp $ \c ->
+    showModal st (joinValue " " (fingerprintRows fp) $ plainModal ("remove-" ++ shortFingerprint fp) "Remove Contact"
+        ([ "Remove this contact?", "  " ++ claimedName 32 (contactDisplayName c), "Fingerprint:" ]
+            ++ map ("  " ++) (fingerprintRows fp) ++
+        [ "Your saved keys, name and verified mark for"
         , "them are deleted and the chat is closed."
-        , "Nothing is deleted on their side." ]
-        [ ("Remove now", remove st fp), ("Back", detailView st fp) ])
+        , "Nothing is deleted on their side." ])
+        [ ("Remove now", remove st fp), ("Back", back) ])
 
 remove :: AppState -> Fingerprint -> IO ()
 remove st fp = withContact st fp $ \_ -> do

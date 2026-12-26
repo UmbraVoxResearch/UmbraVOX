@@ -303,8 +303,13 @@ library
       UmbraVox.TUI.Composer
       UmbraVox.Edit.Clicks
       UmbraVox.Edit.Format
+      UmbraVox.Edit.Highlight
+      UmbraVox.Edit.Picker
       UmbraVox.Edit.Line
       UmbraVox.Edit.Links
+      UmbraVox.Edit.Markup
+      UmbraVox.App.ContactMatch
+      UmbraVox.App.Highlight
       UmbraVox.App.OpenLink
       UmbraVox.Edit.Pick
       UmbraVox.Edit.Words
@@ -343,6 +348,7 @@ library
       UmbraVox.TUI.Contacts.AddContact
       UmbraVox.TUI.Contacts.Requests
       UmbraVox.TUI.Contacts.NewConversation
+      UmbraVox.TUI.Reconnect
       UmbraVox.TUI.Contacts.Manage
       UmbraVox.TUI.Contacts.Blocked
       UmbraVox.TUI.Contacts.Share
@@ -844,6 +850,13 @@ test-suite umbravox-test
     Test.TUI.Scroll
     Test.TUI.Editing
     Test.Edit
+    Test.UIRound
+    Test.UIPicker
+    Test.UIContacts
+    Test.UIHighlight
+    Test.UIRound
+    Test.UIPicker
+    Test.UIHighlight
     Test.TUI.ChatWrap
     Test.TUI.Delivery
     Test.TUI.Input

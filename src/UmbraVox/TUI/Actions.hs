@@ -139,7 +139,7 @@ quitModal st losses = Modal
     , mdBody = losses ++ ["", "Live messages are not saved: they are", "gone after you quit."]
     , mdActions = [ ("Quit anyway", quitApp st) ]
     , mdSelected = Nothing
-    , mdClose = writeIORef (asDialogMode st) Nothing }
+    , mdClose = writeIORef (asDialogMode st) Nothing, mdJoined = [], mdRows = [] }
 
 -- | What quitting now would lose, one line each.
 quitLosses :: AppState -> IO [String]

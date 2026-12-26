@@ -3,7 +3,7 @@
 -- position is a document (a message, a line) and a character in it, so
 -- what is copied holds none of the screen's wrapping.
 module UmbraVox.Edit.Pick
-    ( Pos(..), align, spanIn, copyText, offsetAt
+    ( Pos(..), align, spanIn, copyText, copyMessages, messageSpan, offsetAt
     ) where
 
 import Data.Char (isSpace)
@@ -41,11 +41,36 @@ spanIn (x, y) d n
     to = min n (if d == poDoc hi then poOff hi + 1 else n)
 
 -- | The selected text as written; later documents lose their indent.
-copyText :: [String] -> (Pos, Pos) -> String
-copyText docs sel = intercalate "\n"
-    [ strip d (take (to - from) (drop from doc))
-    | (d, doc) <- zip [0 ..] docs, Just (from, to) <- [spanIn sel d (length doc)] ]
-  where strip d = if d == poDoc (uncurry min sel) then id else dropWhile isSpace
+-- @joined@ names the documents that go on with the value of the one before,
+-- and what stands between the two.
+copyText :: [(Int, String)] -> [String] -> (Pos, Pos) -> String
+copyText joined docs sel = concat
+    [ sep n d ++ strip d (take (to - from) (drop from doc))
+    | (n, (d, doc, from, to)) <- zip [0 :: Int ..] picked ]
+  where
+    picked = [ (d, doc, from, to)
+             | (d, doc) <- zip [0 ..] docs, Just (from, to) <- [spanIn sel d (length doc)] ]
+    sep n d = if n == 0 then "" else maybe "\n" id (lookup d joined)
+    strip d = if d == poDoc (uncurry min sel) then id else dropWhile isSpace
+
+-- | What is marked of the message @d@, whose time and name take the first
+-- @p@ of its @n@ characters: in a selection inside one message they are
+-- never part of it.
+messageSpan :: (Pos, Pos) -> Int -> Int -> Int -> Maybe (Int, Int)
+messageSpan sel@(x, y) d p n = case spanIn sel d n of
+    Just (from, to)
+        | poDoc x /= poDoc y -> Just (from, to)
+        | max p from < to -> Just (max p from, to)
+    _ -> Nothing
+
+-- | Copy from messages, each given with the length of its time and name:
+-- inside one message the marked text only, across several each with its
+-- time and name.
+copyMessages :: [(Int, String)] -> (Pos, Pos) -> String
+copyMessages messages sel@(x, y) = intercalate "\n"
+    [ (if poDoc x /= poDoc y then take p doc else "") ++ take (to - max p from) (drop (max p from) doc)
+    | (d, (p, doc)) <- zip [0 ..] messages
+    , Just (from, to) <- [messageSpan sel d p (length doc)] ]
 
 -- | The document index at column character @i@ of an aligned row: the
 -- character there, else the nearest one before it, else after it.

@@ -788,14 +788,14 @@ testTUIContactStoredEndpoints = do
                 -- Negative first: the pin refuses Alice at Carol's endpoint.
                 connectPrompt bob (formatFingerprint carolFp)
                 refused <- waitForStatusLine bob
-                    ("Endpoints of " ++ shortFingerprint carolFp ++ " did not connect") 10000
+                    ("Addresses of " ++ shortFingerprint carolFp ++ " did not connect") 10000
                 noSession <- (== 0) . Map.size <$> readIORef (cfgSessions (asConfig bob))
                 connectPrompt bob (formatFingerprint aliceFp)
                 connected <- waitForSessionCount bob 1 10000
                 status <- waitForStatusLine bob "Connected #" 5000
                 a <- assertEq "contacts added and verified" True (okA && okC)
                 b <- assertEq "wrong identity at the endpoint refused by the pin" True
-                    (("Endpoints of " ++ shortFingerprint carolFp ++ " did not connect") `isInfixOf` refused)
+                    (("Addresses of " ++ shortFingerprint carolFp ++ " did not connect") `isInfixOf` refused)
                 c <- assertEq "no session for the refused contact" True noSession
                 d <- assertEq "verified contact reached through its stored endpoint" True connected
                 e <- assertEq "connected status names the contact" True
