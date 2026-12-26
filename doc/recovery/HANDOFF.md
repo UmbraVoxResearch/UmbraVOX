@@ -4,7 +4,7 @@ For whoever continues the work. Every commit that changes the state (a result, a
 started or finished) updates sections 2 and 3. This page is a map, not evidence. The full history up to
 2026-12-25 is in [the attic](../../attic/doc/recovery/HANDOFF-2026-12-25.md).
 
-Last updated: 2026-12-25 22:22.
+Last updated: 2026-12-26.
 
 ## 0. Read first
 
@@ -46,6 +46,9 @@ Last updated: 2026-12-25 22:22.
 - **Finish line (D22-46):** a release candidate with all features built, all checks and installed-program tests passed,
   the agent usability run done, the reviewer packages prepared and everything pushed. Signing and publishing are
   the owner's.
+- **One checkout (D25-37, 2026-12-26):** all work is done in the project directory on `main`, without worktrees. Five of
+  the seven are gone; their records are in `build/worktree-records/` (local) and the lab image in `build/vm/testnet-image/`.
+  `fix` and `lead` go as soon as the unfinished part of the interface round is on `main`.
 - **All work goes to `main`.** `main` can be ahead of its last full gate run. **Last fully gated commit: 36d8bcdc**
   (2026-12-25 14:57: test, strict, check, sbom).
 - **Results on 7f4af713** (package `57cfd5fc...e1a6`, the same digest from three checkouts): `uat` 338, `journeys` 128,
@@ -60,7 +63,7 @@ Last updated: 2026-12-25 22:22.
   border said "direct" on a relayed chat (not redrawn; cured by c0fbb599); no warning about an impostor (partly a
   limit of the lab; the request part is L22-22); the notice for a small window offers no Help. Major: no names, no
   advice after Lock or for an unreachable contact, nothing said when a message is not confirmed. Decisions L22-23 to
-  L22-25. Records: `build/worktrees/lead/build/test-tmp/keep/study-run1/` (local, not in the repository). Good: the wrong
+  L22-25. Records: `build/test-tmp/keep/study-run1/` (local, not in the repository). Good: the wrong
   safety number was noticed, and every warning before a risky step was understood.
 - **Names fix committed:** contacts are shown by name in the list, titles, messages and status texts; Rename is stored;
   equal names and names like a fingerprint also show the short fingerprint. Affected suites and the strict gate passed;
@@ -87,7 +90,7 @@ Last updated: 2026-12-25 22:22.
   contact who is offline), no critical finding, SUS 60 (session 1: 42.5), every safety question answered right. The
   participant is an AI agent and had project notes in its context. Major: the advice for an unreachable contact hidden
   behind Private Notes; contacts seem gone after unlocking; the focus is hard to see; a filled dot after a contact left.
-  Records: `build/worktrees/lead/build/test-tmp/keep/study-run2/` (local). The fixes
+  Records: `build/test-tmp/keep/study-run2/` (local). The fixes
   (L22-27) are committed: 89 affected suites and complexity passed; `hardening-recovery` failed once (SQLite error 5): the
   test closed the database while the receiver finished its write. The test now waits for the receiver; the app closes that
   database only when message saving, which is not in the MVP, is switched off. The filled dot after Jo left was the lab's
@@ -97,7 +100,7 @@ Last updated: 2026-12-25 22:22.
   before were done without help, every question answered right, SUS 55. It showed a real safety fault, there since the mark
   exists: a chat with an unverified contact lost `[?]` and `[UNVERIFIED]` when the connection ended. Fixed after it (suite
   `ux-contract`, testOfflineMark). Also noted: a lock ends chats and notes without a question. That is intended (a lock
-  must be quick); the help now says it. Records: `build/worktrees/lead/build/test-tmp/keep/study-run3/` (local).
+  must be quick); the help now says it. Records: `build/test-tmp/keep/study-run3/` (local).
 - **Release candidate: 36d8bcdc** (package `7fb803d8...dbd3`). Every check passed on it: full gates, `./uv verify`,
   `oracle-assurance` (with the accepted deviations), the second clean build, Debian and all 11 scenarios; the table is in
   UAT-REGISTER.md. `./uv release secure-mvp` is BLOCKED by its six standing items. An earlier build of the same program,
@@ -108,13 +111,13 @@ Last updated: 2026-12-25 22:22.
 
 ## 3. Next, in order
 
-0. **In progress since 2026-12-25: the interface round (D25-01 to D25-36, L22-28)**, after the owner's own test on the
+0. **In progress since 2026-12-25: the interface round (D25-01 to D25-37, L22-28)**, after the owner's own test on the
    old build 544894a6. One coding lane (`fix`), in this order: drawing, drag, scrolling, dialog titles (**done, on
    `main`**); selection by letter, word and line, copy, cut and paste, links (**done, on `main`**: `./uv test`, strict
    profile, build and the fast checks pass; lab scenarios and a real terminal follow at the end of the round); emoji
    picker, highlighting, Remove Contact, wording (next); then weak passphrases accepted after a y/N question and "Change passphrase", the first start and the unlock as dialogs (D25-25 to D25-31); then the covered screen with
    erase and emergency delete; then cards for one person. The last two were reviewed (local:
-   `build/worktrees/lead/build/test-tmp/agents/review-design.md`, `review-security.md`; threat rows from A112;
+   `build/test-tmp/interface-round/review-design.md`, `review-security.md`; threat rows from A112;
    settled in L22-29, work order parts P9 and P10 in `ui-round.md` in the same place). The
    architecture is decided (D25-21, D25-22; reviews `review-arch-structure.md`, `review-arch-security.md` in the same
    place); the core stays in Haskell, with a trial on Windows and Android right

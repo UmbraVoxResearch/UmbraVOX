@@ -37,8 +37,7 @@ legacy paths. Continue all original goals after MVP; retain active/deferred hist
 Direct host build/test and explicit host image builds are disabled. Hosted
 bootstrap-only Go tests are permitted; native macOS/Windows lanes are
 informational research lanes, not application release evidence. No skipped
-required gate is a pass. Do not run simultaneous VM jobs in one checkout (a second job runs in a
-second worktree: "Two VM jobs at once" below).
+required gate is a pass. One VM job at a time ("One checkout, no worktrees" below).
 
 ## MANDATORY: Use the Build System
 
@@ -293,36 +292,21 @@ Three VM tiers, each built by the builder VM. All images derive from a
 The builder VM is the only image that may be built on the host (bootstrap).
 All other images are built inside VMs.
 
-### Two VM jobs at once: a second worktree (owner decision 2026-12-15)
+### One checkout, no worktrees (owner decision D25-37, 2026-12-26)
 
-One checkout runs one VM job at a time (its `./uv` flock). A second job runs
-in a second git worktree **inside the project**, never outside it:
+All work happens in this project directory, on `main`. Do not create git
+worktrees, second checkouts or other branches. Everything the project needs
+is in the repository or is built by `./uv`: a fresh clone must be enough to
+start.
 
-```bash
-git worktree add --detach build/worktrees/wt2 HEAD        # build/ is gitignored
-mkdir -p build/worktrees/wt2/build/vm build/worktrees/wt2/build/tools/bin
-ln -s "$PWD/build/vm/image" build/worktrees/wt2/build/vm/image   # shared dev image
-cp -a build/tools/bin/genext2fs build/worktrees/wt2/build/tools/bin/
-cd build/worktrees/wt2 && UMBRAVOX_VM_MEM_MB=8192 UMBRAVOX_VM_CORES=2 ./uv build
-```
-
-- Sharing the dev image is safe because every VM boots from a temporary qcow2
-  overlay backed by it and never writes it. Never run `./uv vm build-image`
-  (or anything that replaces `build/vm/image`) while the other worktree has a
-  VM job.
-- Each worktree has its own lock, build cache (`build/vm/build-cache.qcow2`,
-  cold on first use), `build/vm-output/` and `build/test-tmp/`; read the
-  logs of the worktree that ran the job.
-- Size both guests explicitly (`UMBRAVOX_VM_MEM_MB`, `UMBRAVOX_VM_CORES`).
-  On the current host (5 vCPUs, 23 GB) two guests fit at 2 cores and
-  8–10 GB each; a third does not. Heavy F* modules can need more memory: a
-  guest that is killed is a failed run, never a pass.
-- A script that waits for "the VM to finish" must match its own checkout's
+- One VM job runs at a time (the `./uv` flock). Set the size of the guest
+  with `UMBRAVOX_VM_MEM_MB` and `UMBRAVOX_VM_CORES`. A guest that is killed
+  is a failed run, never a pass.
+- While a job runs, do not change the files it is testing: `./uv` copies the
+  tree when it starts, and the result belongs to that tree.
+- A script that waits for "the VM to finish" must match this checkout's
   overlay path (`pgrep -f "<checkout>/build/vm/tmp/vm-overlay"`), not any
   `qemu-system` process.
-- Work in the worktree is committed on its detached HEAD or a branch and
-  brought to `main` with the usual identity and staging check; the worktree
-  is removed with `git worktree remove` when done.
 
 ### Debugging with Serial Console
 

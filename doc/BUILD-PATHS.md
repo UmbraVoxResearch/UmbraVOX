@@ -259,7 +259,6 @@ test-network image (`./uv vm build-testnet-image`).
 ./uv check --group 2              every other gate of the full run; needs no build, but
                                   ./uv sbom first (the sbom gate fails on a missing,
                                   unreadable, old or differing build/sbom.cdx.json)
-                                  (scripts/agent-pipeline/gates-split.sh runs both on a commit)
   ├── lint                         Tabs, line length, trailing newlines
   ├── format                       Code formatting
   ├── license                      License headers

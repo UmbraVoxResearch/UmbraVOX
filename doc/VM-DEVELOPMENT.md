@@ -74,18 +74,10 @@ enforces this.
 The source is in `/work/umbravox`. Leave with `poweroff`. `./uv exec` does not
 keep nested quotes; put longer commands into a script and run that.
 
-## Two jobs at once
+## One job at a time
 
-One checkout runs one machine at a time. For a second job, add a git worktree
-inside `build/`, which git ignores, and share the development image:
-
-```bash
-git worktree add --detach build/worktrees/second HEAD
-mkdir -p build/worktrees/second/build/vm
-ln -s "$PWD/build/vm/image" build/worktrees/second/build/vm/image
-```
-
-Do not rebuild or remove the image while the other worktree has a job.
+`./uv` runs one machine at a time and refuses a second command that needs one
+until the first has ended.
 
 ## Problems
 

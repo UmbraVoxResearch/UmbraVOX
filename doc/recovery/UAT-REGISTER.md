@@ -58,7 +58,7 @@ Commit `36d8bcdc61fcbcf3351a16f201e8991aec0bcbfc`. Package `umbravox-v0.7.0-linu
 | Installed package, `lan` | all 49 steps passed |
 | `./uv release secure-mvp` | BLOCKED, as intended: outside reviews, an independent build, the owner's approval. It ran before the last checks and does not read their results |
 
-The logs are local, not in the repository: `build/worktrees/lead/build/test-tmp/keep/rc-36d8/`. Not done, because
+The logs are local, not in the repository: `build/test-tmp/keep/rc-36d8/`. Not done, because
 they need people: the 7 HUMAN claims below, among them the phone scan, the outside review and the owner's signature. The
 usability run was done by AI agents on earlier commits (0a754c51 last), which does not replace a study with people.
 

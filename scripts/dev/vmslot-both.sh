@@ -12,7 +12,7 @@ HOLD=300
 PAUSE=60
 PATIENCE=3600
 common=$(git rev-parse --path-format=absolute --git-common-dir) || exit 2
-d=$(dirname "$common")/build/worktrees/.vm-slots
+d=$(dirname "$common")/build/.vm-slots
 mkdir -p "$d" || exit 2
 while :; do
   exec 8>>"$d/turn" 9>>"$d/slot1" 7>>"$d/slot2" || exit 2

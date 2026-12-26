@@ -166,6 +166,7 @@ The owner tried the app (an old build, 544894a6) and answered prompted questions
 | D25-34 | A triple click in the message box selects the line up to the user's own line break. |
 | D25-35 | Copying from a conversation: inside one message only the selected text of it, never its time and name; across several messages each keeps its time and name. |
 | D25-36 | "Link" on a text that is a link already opens the dialog with its address, to change it, with "Remove link". |
+| D25-37 | All work is done in the one project directory on `main`: no separate worktrees or checkouts. A fresh clone must be enough to start the project. Replaces the second worktree of 2026-12-15. |
 
 ## Owner amendment — simplified production MVP and every-build distributables (APPROVED 2026-12-18)
 

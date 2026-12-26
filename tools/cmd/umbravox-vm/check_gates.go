@@ -10,10 +10,9 @@ import (
 	"github.com/UmbraVoxResearch/UmbraVOX/tools/pkg/log"
 )
 
-// The two groups of `./uv check --group N`. They exist so that the full gates
-// can run on two VMs at once (scripts/agent-pipeline/gates-split.sh): group 1
-// runs in the checkout that built, after ./uv build and the tests; group 2
-// reads nothing a build left and runs in a second checkout of the same commit.
+// The two groups of `./uv check --group N`. Group 1 needs what
+// ./uv build left in this checkout; group 2 reads nothing a build left, so it
+// can also run alone on a clean tree.
 const (
 	checkGroupBuilt = "1"
 	checkGroupOther = "2"

@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Full gates on the exact tree, no LLM. Writes gates-result.txt (PASS/FAIL) and gates-fail.txt (excerpts).
 #   gates.sh             every gate, in this checkout
-#   gates.sh --group 1   build, test, strict, ./uv check --group 1   (gates-split.sh runs both groups,
-#   gates.sh --group 2   ./uv sbom, ./uv check --group 2              each in its own frozen checkout)
+#   gates.sh --group 1   build, test, strict, ./uv check --group 1   (each group only on a
+#   gates.sh --group 2   ./uv sbom, ./uv check --group 2              clean tree)
 # ./uv sbom runs before every check that includes the sbom gate (no argument and group 2).
 # A group runs only on a clean tree, and its result names the group, the run (GATES_RUN), the commit and
 # the steps that passed.
