@@ -46,9 +46,8 @@ Last updated: 2026-12-26.
 - **Finish line (D22-46):** a release candidate with all features built, all checks and installed-program tests passed,
   the agent usability run done, the reviewer packages prepared and everything pushed. Signing and publishing are
   the owner's.
-- **One checkout (D25-37, 2026-12-26):** all work is done in the project directory on `main`, without worktrees. Five of
-  the seven are gone; their records are in `build/worktree-records/` (local) and the lab image in `build/vm/testnet-image/`.
-  `fix` and `lead` go as soon as the unfinished part of the interface round is on `main`.
+- **One checkout (D25-37, 2026-12-26):** all work is done in the project directory on `main`, without worktrees. The
+  former ones are gone; their records are in `build/worktree-records/` (local) and the lab image in `build/vm/testnet-image/`.
 - **All work goes to `main`.** `main` can be ahead of its last full gate run. **Last fully gated commit: 36d8bcdc**
   (2026-12-25 14:57: test, strict, check, sbom).
 - **Results on 7f4af713** (package `57cfd5fc...e1a6`, the same digest from three checkouts): `uat` 338, `journeys` 128,
