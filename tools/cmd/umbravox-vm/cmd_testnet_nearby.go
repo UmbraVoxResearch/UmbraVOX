@@ -376,7 +376,7 @@ func (n *nbRun) moveToB() bool {
 
 func (n *nbRun) lockAndUnlock() bool {
 	t := n.terms["a1"]
-	return n.step("d: a1 locks", t.Type(testnet.KeyCtrlL)) &&
+	return n.step("d: a1 locks", fullLock(t)) &&
 		n.step("d: a1 shows it is locked", t.WaitText("unlock with the passphrase", time.Minute)) &&
 		n.step("d: a1 asks for the passphrase", askUnlock(t)) &&
 		n.step("d: a1 gets the passphrase", t.Send(tnPass+"\r")) &&

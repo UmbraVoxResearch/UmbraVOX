@@ -358,7 +358,7 @@ func (r *tnRun) uatBeforeLock() bool {
 
 func (r *tnRun) uatPressLock() bool {
 	t1 := r.terms["a1"]
-	if !r.step("a1 presses Ctrl+L", t1.Type(testnet.KeyCtrlL)) ||
+	if !r.step("a1 covers the screen and presses C, C", fullLock(t1)) ||
 		!r.step("a1 shows it is locked", t1.WaitText("unlock with the passphrase", 60*time.Second)) {
 		return false
 	}
@@ -385,6 +385,32 @@ func (r *tnRun) uatRefused() error {
 }
 
 const uatUnlockPrompt = "Unlock: enter the passphrase"
+
+// fullLock covers the screen (Ctrl+L), then does the full lock (C, C on the
+// cover, then a pause).  The locked screen takes no input for a second.
+func fullLock(t *testnet.Term) error {
+	if err := t.Type(testnet.KeyCtrlL); err != nil {
+		return err
+	}
+	// Any other key shows the hint: the cover is there.
+	time.Sleep(time.Second)
+	if err := t.Type("x"); err != nil {
+		return err
+	}
+	if err := t.WaitText("C C: erase", 20*time.Second); err != nil {
+		return err
+	}
+	for range 2 {
+		if err := t.Type("c"); err != nil {
+			return err
+		}
+	}
+	if err := t.WaitText("unlock with the passphrase", 60*time.Second); err != nil {
+		return err
+	}
+	time.Sleep(2 * time.Second)
+	return nil
+}
 
 // askUnlock opens the unlock prompt when it is not on screen.
 func askUnlock(t *testnet.Term) error {

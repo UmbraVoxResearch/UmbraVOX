@@ -114,7 +114,7 @@ Last updated: 2026-12-26.
 
 ## 3. Next, in order
 
-0. **In progress since 2026-12-25: the interface round (D25-01 to D25-43, L22-28, L22-29)**, after the owner's own test on the
+0. **In progress since 2026-12-25: the interface round (D25-01 to D25-47, L22-28, L22-29)**, after the owner's own test on the
    old build 544894a6. One coding agent at a time, in this order: drawing, drag, scrolling, dialog titles (**done, on
    `main`**); selection by letter, word and line, copy, cut and paste, links (**done, on `main`**: `./uv test`, strict
    profile, build and the fast checks pass; lab scenarios and a real terminal follow at the end of the round); emoji
@@ -127,7 +127,10 @@ Last updated: 2026-12-26.
    build of the run was refused because the commit was made while it packaged; repeated on the clean tree it passed:
    **never commit while `./uv build` runs**; a pseudo-terminal check in the VM showed the terminal restored on every way
    out; the lab harness is adapted but no scenario has run on it); **now**: the covered screen with erase and emergency
-   delete, in three parts (9a cover and full lock is being written since 2026-12-26); then cards for one person. The last two were reviewed (local:
+   delete, in three parts: 9a cover and full lock (**done, on `main`**: `./uv test`, strict profile, build, fast checks and
+   Go tests passed; `./uv test` and strict ran before a last change that puts the usual crash handler back when the
+   screen closes; build and complexity ran after it), 9b looks and time with the cover's buttons (D25-45) and the shared
+   wait at Reset identity (**next**), 9c delete everything; then cards for one person. Both were reviewed (local:
    `build/test-tmp/interface-round/review-design.md`, `review-security.md`; threat rows from A112;
    settled in L22-29, work order parts P9 and P10 in `ui-round.md` in the same place). The
    architecture is decided (D25-21, D25-22; reviews `review-arch-structure.md`, `review-arch-security.md` in the same

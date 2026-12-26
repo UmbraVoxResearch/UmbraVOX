@@ -17,7 +17,7 @@ import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BC
 import qualified Data.Map.Strict as Map
 
-import Test.TUI.Sim.Util (addTestContact, addTestContactAt, addTestSession, mkTestState, typedSecret)
+import Test.TUI.Sim.Util (addTestContact, addTestContactAt, addTestSession, mkTestState, coverTyped)
 import Test.Util (assertEq)
 import UmbraVox.App.Options (Options(..), currentOptions, setOptions)
 import UmbraVox.App.Startup (addPendingContact, removePersistentContact)
@@ -636,11 +636,11 @@ testPasteFields = do
         ("kept", "Not pasted: the text is longer than the field takes.")
         =<< ((,) <$> readIORef (asDialogBuf st) <*> readIORef (asStatusMsg st))
     writeIORef (cfgLocked (asConfig st)) True
-    writeIORef (asDialogMode st) (Just (DlgPassphrase "unlock" (\_ -> modifyIORef' called (+ 1) >> pure True)))
+    handleEvent st KeyEnter
     writeIORef (asDialogBuf st) ""
     handleEvent st (KeyPaste "correct horse\n")
-    d <- assertEq "the passphrase prompt takes it whole and waits" ("correct horse", 0)
-        =<< ((,) <$> typedSecret st <*> readIORef called)
+    d <- assertEq "the locked screen's field takes it whole and waits" ("correct horse", 0)
+        =<< ((,) <$> coverTyped st <*> readIORef called)
     pure (and [a, b, c, d])
   where
     wrapped s = case splitAt 40 s of

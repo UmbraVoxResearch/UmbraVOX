@@ -24,6 +24,7 @@ import UmbraVox.App.Cli (UiFlags(..), parseUiArgs, uiUsage, versionLine)
 import UmbraVox.App.Defaults (defaultDHTPort)
 import System.Environment (getArgs)
 import System.Exit (ExitCode(..), exitWith)
+import GHC.Conc (getUncaughtExceptionHandler, setUncaughtExceptionHandler)
 import System.IO (hIsTerminalDevice, hSetBuffering, hSetEncoding, hFlush, hSetEcho, hPutStr, hPutStrLn, stdout, stdin, stderr, utf8, BufferMode(..))
 import System.Posix.Signals (installHandler, Handler(Catch))
 import Foreign.C.Types (CInt(..))
@@ -37,10 +38,10 @@ import UmbraVox.BuildProfile
 import UmbraVox.Protocol.Encoding (defaultPorts)
 import UmbraVox.TUI.Types
 import UmbraVox.TUI.ChatWrap (emptyPaneCache)
-import UmbraVox.TUI.Render (getTermSize, clampSize, calcLayout, clearScreen,
+import UmbraVox.TUI.Render (getTermSize, clampSize, calcLayout,
                             withRawMode, render)
 import UmbraVox.TUI.Input (eventLoop)
-import UmbraVox.TUI.Terminal (mouseOff)
+import UmbraVox.TUI.Terminal (alternateScreen, mouseOff)
 import UmbraVox.TUI.RuntimeNetwork
     (dhtBootstrapEntry, inboundPathOpen, startDHTParticipation, startListenerIfNeeded, startPresenceSync)
 import UmbraVox.TUI.RuntimeRelay (ensureRelayRuntime)
@@ -428,6 +429,7 @@ runUi flags = do
                              <*> newIORef Nothing  -- asDrawn
                              <*> newIORef Nothing  -- asDrag
                              <*> newIORef emptyEdit
+                             <*> newIORef noCover
     -- identity already initialized by initCoreRuntime above
     highlight <- loadHighlight cfg
     writeIORef (asLook st) (plainLook { lkChoice = highlight, lkAscii = ascii })
@@ -508,8 +510,14 @@ runUi flags = do
             putStr "\ESC[?25h"
             putStr mouseOff
             hFlush stdout
-    withRawMode (askColour st ascii >> clearScreen >> render st >> eventLoop st)
-        `finally` restoreTerminal
+    -- A thread's uncaught exception goes to the log, never onto the screen.
+    -- Afterwards the usual handler is back: a crash of the program is shown.
+    usual <- getUncaughtExceptionHandler
+    setUncaughtExceptionHandler $ \e ->
+        logEvent cfg "app.thread_error" [("reason", show e)]
+    withRawMode (askColour st ascii >> alternateScreen (render st >> eventLoop st))
+        `finally` (restoreTerminal >> setUncaughtExceptionHandler usual)
+    putStrLn "Goodbye."
 
 -- | Ask the terminal once whether it has colour, for the highlight.
 askColour :: AppState -> Bool -> IO ()

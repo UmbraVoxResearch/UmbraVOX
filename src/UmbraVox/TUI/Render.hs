@@ -8,7 +8,7 @@ module UmbraVox.TUI.Render
     , placedLines, smallScreenLines, smallScreenNow
     , privacyTag, sessionPathLabel
     , fullFingerprintLines
-    , messagesSavedFlag, lockScreenLines, menuBarFill
+    , messagesSavedFlag, lockScreenLines, lockPromptLines, menuBarFill
     , paneNow
     ) where
 
@@ -30,7 +30,7 @@ import UmbraVox.TUI.ChatWrap
 import UmbraVox.TUI.Composer
     ( composerBlock, notConfirmed, notConfirmedNotice, rowWaits, unconfirmedContacts, waitingForApp
     , waitingForWhom )
-import UmbraVox.TUI.SecretEntry (secretView)
+import UmbraVox.TUI.SecretEntry (coverSlot, secretViewIn)
 import UmbraVox.TUI.Types
 import UmbraVox.TUI.EmptyPane (emptyPaneLines)
 import UmbraVox.TUI.Draft (syncComposer)
@@ -57,6 +57,8 @@ import UmbraVox.TUI.Dialog
     ( paintOverlay, paintBare, privacySettingLabel, renderDropdown
     , lockOverlayBounds, lockBoxLines, lockedPromptLines )
 import UmbraVox.TUI.Overlay (overlayOf)
+import UmbraVox.TUI.Cover (coverNow, drawCover, unlockTitle, waitLeft)
+import UmbraVox.App.Cover (Cover(..), Phase(..))
 import UmbraVox.TUI.Scrollbar (Bar(..), barGlyph)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Identity.Pin (formatFingerprint, identityFingerprint)
@@ -129,7 +131,7 @@ smallScreenLines cols rows help draft dlg
     | help = cut
         [ "Make the window 80x24 or larger."
         , "Chats stay open while it is small."
-        , "Ctrl+L locks."
+        , "Ctrl+L covers the screen."
         , "Esc close, Ctrl+Q quit" ]
     | otherwise = concatMap more (sizeWarningLines cols rows (maybe False isShareScreen dlg))
   where
@@ -884,13 +886,14 @@ renderStatusBar lay st status richEnabled nSessions = do
     putStr (statusBarText totalW leftInfo tags)
     resetSGR
 
--- | The locked screen (WF-09) replaces everything; otherwise the usual
--- screen.  After an unlock the screen is cleared first (the locked screen's
--- box must not stay under the redraw).
+-- | The cover or the locked screen (WF-09) replaces everything; otherwise
+-- the usual screen.  After either the screen is cleared first (its drawing
+-- must not stay under the redraw).
 render :: AppState -> IO ()
-render st = do
-    locked <- readIORef (cfgLocked (asConfig st))
-    if locked then renderLockedScreen st else settleRequestStatus st >> renderUnlocked st
+render st = coverNow st >>= \shown -> case shown of
+    Just c | cvPhase c == Covered -> drawCover st c
+    Just c -> renderLockedScreen st (cvPrompt c)
+    Nothing -> settleRequestStatus st >> renderUnlocked st
 
 -- | Replace a status that no longer holds (L22-21: their notice is what
 -- confirms).  Any other status is left alone.
@@ -954,7 +957,7 @@ renderUnlocked st = do
     -- open: 'renderFull' draws only on change, so a clear here left the
     -- screen blank.
     case lastToken of
-        Just t | "lock|" `isPrefixOf` t || ("full|" `isPrefixOf` t && not (isFull dlgNow)) ->
+        Just t | "lock|" `isPrefixOf` t || "cover|" `isPrefixOf` t || ("full|" `isPrefixOf` t && not (isFull dlgNow)) ->
             writeIORef (asLastRenderToken st) Nothing >> frame (wipe >> renderScreen st Nothing)
         _ -> renderScreen st lastToken
 
@@ -1152,6 +1155,7 @@ lockScreenLines :: Bool -> [String]
 lockScreenLines saved =
     "The identity store is locked." : reviewNoticeLines ++
     [ ""
+    , "Open chats, unsent text and Private Notes are gone."
     , "Every session, request and dial is closed; the listener,"
     , "the DHT, LAN, presence and the relays are stopped.  The"
     , "identity's keys and the session keys are cleared from"
@@ -1161,7 +1165,7 @@ lockScreenLines saved =
     , "  identity stored on this device"
     , "  " ++ (if saved then "messages saved to the database" else "messages not saved")
     , ""
-    , "Enter or u: unlock with the passphrase     q: quit"
+    , "Enter: unlock with the passphrase     Ctrl+Q: quit"
     , ""
     , "[ Unlock ]  [ Quit ]"
     ]
@@ -1170,8 +1174,8 @@ lockScreenLines saved =
 -- it, the passphrase prompt in the same place when open, and a status bar
 -- that says LOCKED.  Its render token is prefixed @lock|@, so the unlocked
 -- screen redraws fully after an unlock.
-renderLockedScreen :: AppState -> IO ()
-renderLockedScreen st = do
+renderLockedScreen :: AppState -> Bool -> IO ()
+renderLockedScreen st prompting = do
     (rawRows, rawCols) <- readIORef (asTermSize st)
     lastToken <- readIORef (asLastRenderToken st)
     if not (sizeValid rawRows rawCols) then do
@@ -1186,15 +1190,12 @@ renderLockedScreen st = do
         writeIORef (asLayout st) lay
         status <- readIORef (asStatusMsg st)
         saved <- messagesSavedFlag st
-        dlg <- readIORef (asDialogMode st)
-        field <- secretView st
+        prompt <- lockPromptLines st
         drawn <- readIORef (asDrawn st)
         let lns = lockScreenLines saved
-            prompt title = lockedPromptLines status title field
-            box = case dlg of
-                Just (DlgPassphrase title _) ->
-                    paintBare (lockOverlayBounds lay (length (prompt title))) title (prompt title)
-                _ -> paintBare (lockOverlayBounds lay (length (lockBoxLines lay lns))) "LOCKED" lns
+            box
+                | prompting = paintBare (lockOverlayBounds lay (length prompt)) unlockTitle prompt
+                | otherwise = paintBare (lockOverlayBounds lay (length (lockBoxLines lay lns))) "LOCKED" lns
             paint = box { paintRows = paintRows box ++ [lockedStatusRow lay status saved] }
             !token = "lock|" ++ show (rows, cols, quickHash (show paint))
             -- Same screen and box as last written: no clear.
@@ -1206,6 +1207,16 @@ renderLockedScreen st = do
             frame $ do
                 when (old == Nothing) wipe
                 writePaint old paint
+
+-- | The lines of the locked screen's passphrase field, with the wait after
+-- wrong passphrases; the mouse finds its buttons in the same list.
+lockPromptLines :: AppState -> IO [String]
+lockPromptLines st = do
+    status <- readIORef (asStatusMsg st)
+    field <- secretViewIn (coverSlot st)
+    wait <- waitLeft st
+    pure ([ "Wait " ++ show wait ++ " s before the next try." | wait > 0 ]
+        ++ lockedPromptLines status unlockTitle field)
 
 -- | The locked screen's status bar: LOCKED and the status (the result of
 -- the lock or of the last passphrase) on the left, the two storage words

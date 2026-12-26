@@ -139,7 +139,7 @@ Keys on the main screen:
 | Page Up, Page Down | Scroll a page. |
 | Enter | In the list: go to the message box. In the box: send. |
 | Ctrl+N | New Conversation. |
-| Ctrl+L | Lock. |
+| Ctrl+L | Lock screen: cover it. |
 | Ctrl+Q or Ctrl+D | Quit. It asks first if something would be lost. |
 | Ctrl+B, Ctrl+T, Ctrl+U, Ctrl+K | Bold, italic, underline, link. |
 | Ctrl+R, Ctrl+E | Colour, emoji. |
@@ -161,7 +161,7 @@ instead of cutting it.
 
 **F1** Help holds Getting Started, Keyboard and Mouse Controls, Troubleshooting
 and About. **F3** holds My Identity, Edit Display Name, Share My Card, Toggle
-Key Info, Lock and Reset Identity.
+Key Info, Lock screen and Reset Identity.
 
 In a menu, use the arrows and Enter, or the mouse. In a dialog, use Tab or the
 arrows to select a button and Enter to press it. Letters do nothing there.
@@ -410,15 +410,16 @@ above the message box, also after the connection has ended.
 - Messages go **live** only. There is no delivery later.
 - The message box takes text only in a conversation that is connected and
   accepted. Otherwise the line above it says why.
-- **Messages are not saved.** When you quit or lock, they are gone.
+- **Messages are not saved.** When you quit or do a full lock (section 11),
+  they are gone. Covering the screen keeps them.
 - Each of your messages shows its state: **waiting** (not sent yet), **sent**
   (their app has not answered), **delivered** (their app added it to the
   conversation; not that it was read), **not sent**, or **delivery unknown**
   (the connection ended first). Nothing is sent again by itself.
 - Quitting asks first if there is unsent text, a connected chat, unconfirmed
-  messages or written Private Notes. Locking never asks.
-- Text you typed and did not send is kept per conversation until you lock or
-  quit.
+  messages or written Private Notes. A full lock never asks.
+- Text you typed and did not send is kept per conversation until you do a
+  full lock or quit.
 - A paste into the message box goes in whole or not at all (at most 4096
   characters). Line breaks in it become spaces; nothing is sent until you
   press Enter. On a terminal without bracketed paste a paste arrives as typed
@@ -426,7 +427,7 @@ above the message box, also after the connection has ended.
 - Long messages are shown in full, on several rows. Lines that start with
   `***` are written by UmbraVOX itself, never by the other side.
 - **Private Notes** (Ctrl+N, **Private Notes**) are notes to yourself. They go
-  nowhere and are gone when you quit or lock.
+  nowhere and are gone when you quit or do a full lock.
 - F2, **Toggle Rich Text** switches text formatting. The buttons below the box
   insert bold, italic, colour, links and emoji.
 
@@ -435,7 +436,7 @@ above the message box, also after the connection has ended.
 **Privacy and Connectivity** (F5) shows and changes the settings: **1**
 requests NONE or CARD, **2** relay-only, **n** nearby requests, **d** Internet
 discovery, **l** Find Nearby, **p** path, **r** waiting requests, **k** your
-card, **o** offline, **g** Network Diagnostics, **x** Lock.
+card, **o** offline, **g** Network Diagnostics, **x** Lock screen.
 
 These stay after a restart, except offline and nearby requests.
 
@@ -453,7 +454,7 @@ reads it again.
   fingerprint** and type or paste at least 8 of its characters (spaces, colons
   and capitals do not matter). If several contacts match, you choose one. The
   question shows the name and the full fingerprint.
-- **Reconnect**: if the lock closed a chat, a list of your contacts appears
+- **Reconnect**: if a full lock closed a chat, a list of your contacts appears
   after you unlock (also F4, **Reconnect Contacts**). Choose one, or
   **Reconnect all**, which is also in the F4 menu. A contact's own page (F4,
   **Manage Contacts**) has **Reconnect** too. Nothing connects by itself.
@@ -463,12 +464,33 @@ reads it again.
 - **New card** (F3, Share My Card): if your card reached the wrong people,
   this ends all old copies. It does not remove existing contacts.
 
-## 11. Lock, offline and quit
+## 11. Lock screen, offline and quit
 
-- **Lock** (Ctrl+L, F3 **Lock**, or F5 **x**): closes every session, stops all
-  network activity and clears the keys as far as the program can. Press Enter
-  or **u** and give your passphrase to unlock. Pending requests and messages
-  are lost. Your contacts are kept: Ctrl+N opens a chat again.
+**Lock screen** (Ctrl+L, F3 **Lock screen**, or F5 **x**) covers the screen.
+Your chats, unsent text and connections stay, and messages still arrive. The
+cover is empty: no name, message, status or count. Pressing a key shows
+`Enter: unlock   C C: erase` for a few seconds. Press Enter, type your
+passphrase (Ctrl+R shows it, Esc goes back) and press Enter. After three wrong
+entries you wait 1, 2, 4 and so on up to 30 seconds; wrong entries never erase
+anything. If you start with a passphrase file, it is the passphrase in that
+file. On the cover Q and Ctrl+D do nothing; Ctrl+Q quits at once, without
+asking.
+
+The cover is not a lock. Your keys and chats stay in the computer's memory and
+the program stays connected.
+
+**Full lock:** on the cover press C, then C again within two seconds, and then
+nothing for a moment. Any other key or a paste cancels. This closes every
+session, stops all network activity, discards chats, unsent text and Private
+Notes, and clears the keys as far as the program can. Anyone at your keyboard
+can do this. After one second without input, press Enter and give your
+passphrase to unlock, or press Ctrl+Q to quit. Pending requests are lost. Your
+contacts are kept: Ctrl+N opens a chat again.
+
+**Without a saved identity** there is no passphrase. Before covering, a
+question says so; on such a cover the only way on is **C C**, which erases
+everything and quits.
+
 - **Offline** (F5, **o**): stops the network only. Your identity stays
   unlocked.
 - **Quit** (Ctrl+Q or Ctrl+D, or click **Quit**): ends the program. If it asks,
@@ -476,7 +498,7 @@ reads it again.
   press Q to quit or Esc to stay, and F1 for a short help. Ctrl+Q, Ctrl+D and
   Ctrl+L work in every dialog.
 
-Lock cannot promise that no copy of a secret is left in memory, swap or your
+A full lock cannot promise that no copy of a secret is left in memory, swap or your
 terminal's scrollback. When you leave the computer, quit, and clear the
 scrollback.
 
@@ -651,7 +673,7 @@ firewall or provider may keep records of their own.
 | "Session offline: reconnect first" | Open the chat again (F4, Reconnect Contacts). |
 | "Request pending: not accepted yet" | They have not accepted you. Wait or send again. |
 | "Not confirmed yet by their app. They may be offline." and a half dot | Nothing came back for 30 seconds after your message. Wait, or ask them another way. You can keep writing. |
-| "... cannot be reached" (in the empty chat pane, or as a box with **Try again**) | Try again when they are online. Their app may be closed or locked, or their address or identity changed. A new card from the same identity offers **Update addresses**; if it does not, check with them by voice or in person. |
+| "... cannot be reached" (in the empty chat pane, or as a box with **Try again**) | Try again when they are online. Their app may be closed or fully locked, or their address or identity changed. A new card from the same identity offers **Update addresses**; if it does not, check with them by voice or in person. |
 | "Refused a connection: no chat (blocked or not allowed)." | Somebody you blocked, or whom your request setting does not allow, tried to connect. There is nothing to do. |
 | "You are offline" / "Offline: go online first" | F5, then **o**. |
 | "Queued until ...'s first message" | The message waits for the other side's first message. |

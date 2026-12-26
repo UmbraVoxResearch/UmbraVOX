@@ -173,6 +173,10 @@ The owner tried the app (an old build, 544894a6) and answered prompted questions
 | D25-41 | Reconnect is on each contact's own page and in the Contacts menu, with "Reconnect all". |
 | D25-42 | "Change passphrase" offers both, as at the first start: "Make one for me" (eight words, typed back to confirm) and "Type my own". |
 | D25-43 | Every passphrase field has Show (Ctrl+R), the lock screen and "Change passphrase" too; it hides again when the field is left. |
+| D25-44 | After a full lock only Ctrl+Q and the Quit button quit; Q alone does nothing, as on the cover. |
+| D25-45 | The passphrase field on the cover has the buttons Show, Unlock and Back; they are there only while the field is open. |
+| D25-46 | Without a saved identity Ctrl+L asks with "Cover" and "Close"; Enter alone chooses nothing. |
+| D25-47 | For one second after a full lock all input is ignored, Ctrl+Q too. |
 
 ## Owner amendment — simplified production MVP and every-build distributables (APPROVED 2026-12-18)
 

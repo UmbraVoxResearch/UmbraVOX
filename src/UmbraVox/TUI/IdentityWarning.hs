@@ -110,11 +110,11 @@ refusedWhileWarned st fps = do
 openPendingWarning :: AppState -> IO ()
 openPendingWarning st = do
     let cfg = asConfig st
-    locked <- readIORef (cfgLocked cfg)
+    hidden <- behindCover st
     menu <- readIORef (asMenuOpen st)
     ws <- readIORef (cfgIdentityWarnings cfg)
     case ws of
-        (w : _) | not locked, isNothing menu -> do
+        (w : _) | not hidden, isNothing menu -> do
             modal <- view st w Summary
             opened <- atomicModifyIORef' (asDialogMode st) $ \d ->
                 if isNothing d then (Just (DlgModal modal), True) else (d, False)

@@ -164,9 +164,9 @@ validityLines card = ["Card valid until " ++ cardDay (cdExpires (ccDates card)) 
 -- | The explicit request: the card's identity is stored pending and dialled.
 sendRequest :: AppState -> [InvEndpoint] -> String -> IO ()
 sendRequest st ticked raw = do
-    locked <- readIORef (cfgLocked (asConfig st))
+    hidden <- behindCover st
     offline <- readIORef (cfgOffline (asConfig st))
-    if locked then status st lockedRefused
+    if hidden then status st lockedRefused
     else if offline then status st "Offline: go online first (o in the Privacy panel, F5)"
     else connectWithCard st ticked raw
 

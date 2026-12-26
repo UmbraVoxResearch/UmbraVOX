@@ -19,7 +19,7 @@ import UmbraVox.TUI.Actions
     ( startExport, startImport, renameContact
     , sendCurrentMessage, confirmQuit, setStatus
     )
-import Control.Monad (unless, void)
+import Control.Monad (unless, void, when)
 import Data.IORef (atomicModifyIORef', readIORef, writeIORef, modifyIORef')
 import Data.Either (isRight)
 import Data.List (nub)
@@ -62,7 +62,8 @@ import UmbraVox.TUI.RuntimeRelay (applyRelaySetting, applyContactRelayPort)
 import UmbraVox.TUI.RuntimeFindable (toggleFindable)
 import UmbraVox.TUI.RuntimeReach
     (toggleNearbyRequests, toggleOffline, togglePathMode, toggleRelayOnly, toggleRequestPolicy)
-import UmbraVox.TUI.RuntimeLock (askResetPassphrase, lockApp, lockedStatus)
+import UmbraVox.TUI.RuntimeLock (askResetPassphrase, lockedStatus)
+import UmbraVox.TUI.Cover (coverScreen)
 import UmbraVox.App.Switches (dhtKey, findableKey, storeSettings, storeSwitch, withSaveNote)
 import UmbraVox.App.Startup
     ( refreshPackagedPluginCatalog
@@ -102,11 +103,13 @@ commandForMenuItem tab idx = case menuTabEntries tab !!? idx of
 runRuntimeCommand :: AppState -> RuntimeCommand -> IO ()
 runRuntimeCommand st cmd = do
     locked <- readIORef (cfgLocked (asConfig st))
+    hidden <- behindCover st
+    -- Behind the cover nothing else runs either.
     -- While locked (WF-09) nothing runs but Quit (the same teardown as the
     -- lock) and Lock itself (idempotent); the refusal is the locked
     -- screen's status line.
-    if locked && cmd /= CmdQuit && cmd /= CmdLock
-        then lockedStatus st lockedRefused
+    if hidden && cmd /= CmdQuit && cmd /= CmdLock
+        then when locked (lockedStatus st lockedRefused)
         else case maybe (Right ()) requireCapability (commandCapability cmd) of
             Left reason -> setStatus st reason
             Right () -> dispatchCommand st cmd
@@ -165,7 +168,7 @@ dispatchCommand st cmd = case cmd of
         on <- readIORef (cfgFindable (asConfig st))
         if on then toggleFindable st else unlessOffline st (toggleFindable st)
     CmdToggleOffline       -> toggleOffline st
-    CmdLock                -> lockApp st
+    CmdLock                -> coverScreen st
     CmdSetRelays raw       -> getOrCreateIdentity (asConfig st) >>= \ik -> applyRelaySetting st ik raw
     -- N1: the dialog, and a listing unless one succeeded (it says what
     -- is off instead of listing; such a refusal or a failure may no

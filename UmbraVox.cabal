@@ -311,6 +311,7 @@ library
       UmbraVox.Edit.Links
       UmbraVox.Edit.Markup
       UmbraVox.App.Backoff
+      UmbraVox.App.Cover
       UmbraVox.App.ChangePassphrase
       UmbraVox.App.ContactMatch
       UmbraVox.App.Highlight
@@ -357,6 +358,7 @@ library
       UmbraVox.TUI.StartDialog
       UmbraVox.TUI.FlowView
       UmbraVox.TUI.SecretEntry
+      UmbraVox.TUI.Cover
       UmbraVox.TUI.Contacts.Manage
       UmbraVox.TUI.Contacts.Blocked
       UmbraVox.TUI.Contacts.Share
@@ -711,6 +713,7 @@ test-suite umbravox-test
     Test.App.IdentityStartup
     Test.App.LockWorkflow
     Test.App.ChangePassphrase
+    Test.TUI.Cover
     Test.App.StartFlow
     Test.App.RuntimeLog
     Test.Harness

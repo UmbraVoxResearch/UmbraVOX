@@ -479,9 +479,9 @@ testLock = do
         runRuntimeCommand (pSt me) cmd
         handleDialog (pSt me) KeyCtrlL
         setOptions saved
-        locked <- readIORef (cfgLocked (asConfig (pSt me)))
+        covered <- screenCovered (pSt me)
         dlg <- readIORef (asDialogMode (pSt me))
-        assertEq (show cmd ++ ": Ctrl+L locks and closes the screen") (True, Nothing) (locked, dlg)
+        assertEq (show cmd ++ ": Ctrl+L covers and closes the screen") (True, Nothing) (covered, dlg)
     pure (and results)
 
 testMouse :: IO Bool

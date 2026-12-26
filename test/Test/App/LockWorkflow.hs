@@ -30,7 +30,7 @@ import System.FilePath ((</>))
 import System.Posix.Files (setFileMode)
 
 import Test.TUI.Sim.Util
-    (addTestContact, addTestContactAt, addTestSession, addTestSessionWithHistory, mkTestState, typedSecret)
+    (addTestContact, addTestContactAt, addTestSession, addTestSessionWithHistory, coverTyped, mkTestState)
 import Test.Util (assertEq, getProjectTmpDir, strToBS)
 import UmbraVox.App.Options (Options(..), currentOptions, setOptions)
 import UmbraVox.App.Shutdown
@@ -64,7 +64,9 @@ import UmbraVox.Protocol.Handshake (genIdentity)
 import UmbraVox.Protocol.Knock (KnockState(..))
 import UmbraVox.TUI.Actions (quitApp)
 import UmbraVox.TUI.Actions.Session (directDialAllowed)
-import UmbraVox.TUI.Input (handleLockedInput, handleNormal, handlePrivacyDlg)
+import UmbraVox.App.Cover (Cover(..))
+import UmbraVox.TUI.Cover (coverNow)
+import UmbraVox.TUI.Input (handleEvent, handleLockedInput, handleNormal, handlePrivacyDlg)
 import UmbraVox.TUI.Render (lockScreenLines, privacyTag, statusBarConnTag)
 import UmbraVox.TUI.RuntimeCommand (commandForMenuItem, runRuntimeCommand)
 import UmbraVox.TUI.RuntimeLock (lockApp, lockNoStore, resetIdentityKey, tryUnlock)
@@ -482,10 +484,6 @@ lateSession = do
         Just s -> pure s
         Nothing -> error "lateSession: initChatSession returned Nothing"
 
-isPassphrasePrompt :: Maybe DialogMode -> Bool
-isPassphrasePrompt (Just (DlgPassphrase _ _)) = True
-
-isPassphrasePrompt _ = False
 
 hexOf :: BS.ByteString -> String
 hexOf = concatMap hex2 . BS.unpack
@@ -741,62 +739,72 @@ testCommandsRefusedWhileLocked = withLockStore "commands" $ \alice _ _ -> do
     assertEq "locked: no dialog, no dial, Go offline refused, Lock again refused, status locked"
         (Nothing, False, 0, Nothing, lockedRefused) (dlg1, offline, n, dlg2, s)
 
--- | The lock is reachable: F3 > Lock (the fifth Identity entry), Ctrl+L,
--- the Privacy panel's x; the locked screen's keys: a key does nothing,
--- Enter opens the passphrase prompt, a wrong passphrase keeps it open,
--- Esc closes it and clears the buffer, q quits.  The status bar's words.
+-- | Lock screen is reachable: F3 > Lock screen, Ctrl+L, the Privacy
+-- panel's x, each covering without a lock.  The locked screen's keys (after
+-- the full lock): a key does nothing, Enter opens the passphrase field, a
+-- wrong passphrase keeps it open, Esc closes it and clears it, q does
+-- nothing, Ctrl+Q quits.  The status bar's words.
 testLockReachable :: IO Bool
 testLockReachable = withLockStore "reachable" $ \alice _ pass -> do
     let cfg = asConfig alice
-        -- The Lock entry's position in the Identity menu as this profile
-        -- offers it (the strict profile lists no export or import).
+        -- The entry's position in the Identity menu as this profile offers
+        -- it (the strict profile lists no export or import).
         lockItem = case [i | (i, (_, cmd)) <- zip [0 ..] (menuTabEntries MenuIdentity), cmd == CmdLock] of
             (i : _) -> i
-            [] -> 0   -- no Lock entry offered: the assertion below fails
+            [] -> 0   -- no entry offered: the assertion below fails
         menu = commandForMenuItem MenuIdentity lockItem
         screenLines = lockScreenLines False
         tag = statusBarConnTag True False True (privacyTag Dusk False False False False) 0 0
+        -- Cover, look, and lift the cover again.
+        covered = do
+            shown <- screenCovered alice
+            locked <- readIORef (cfgLocked cfg)
+            handleEvent alice KeyEnter
+            mapM_ (handleEvent alice . KeyChar) pass
+            handleEvent alice KeyEnter
+            open <- not <$> screenCovered alice
+            pure (shown && not locked && open)
     writeIORef (asDialogMode alice) (Just DlgPrivacy)
     handlePrivacyDlg alice (KeyChar 'x')
-    locked1 <- readIORef (cfgLocked cfg)
-    dlg1 <- readIORef (asDialogMode alice)
-    _ <- tryUnlock alice pass
+    byPanel <- covered
     handleNormal alice KeyCtrlL
-    locked2 <- readIORef (cfgLocked cfg)
-    _ <- tryUnlock alice pass
+    byKey <- covered
     lockApp alice
     handleLockedInput alice (KeyChar 'a')
-    dlg2 <- readIORef (asDialogMode alice)
+    closed <- fieldOpen alice
     handleLockedInput alice KeyEnter
-    dlg3 <- readIORef (asDialogMode alice)
+    opened <- fieldOpen alice
     handleLockedInput alice (KeyChar 'p')
-    buf1 <- typedSecret alice
+    buf1 <- coverTyped alice
     handleLockedInput alice KeyEnter
-    dlg4 <- readIORef (asDialogMode alice)
-    buf2 <- typedSecret alice
+    kept <- fieldOpen alice
+    buf2 <- coverTyped alice
     locked3 <- readIORef (cfgLocked cfg)
     s1 <- status alice
     box <- unwords . Screens.screenLines (24, 80) <$> Screens.shot alice (24, 80)
     said <- assertEq "the refusal is said inside the box too" True
         ("Wrong passphrase: still locked." `isInfixOf` box)
     handleLockedInput alice KeyEscape
-    dlg5 <- readIORef (asDialogMode alice)
-    buf3 <- typedSecret alice
+    shut <- fieldOpen alice
+    buf3 <- coverTyped alice
     handleLockedInput alice (KeyChar 'q')
+    afterQ <- readIORef (asRunning alice)
+    handleLockedInput alice KeyCtrlQ
     runningFlag <- readIORef (asRunning alice)
     putStrLn "      (menu entry, Privacy x, Ctrl+L; locked screen keys: nothing, prompt, dots, wrong keeps"
-    putStrLn "       it, Esc clears; q quits; the status wording)"
-    ok1 <- assertEq "Lock reachable: menu entry, Privacy x, Ctrl+L; locked keys, prompt, dots, wrong keeps it"
-        (Just CmdLock, True, Nothing, True, False, True, "p", True, "")
-        (menu, locked1, dlg1, locked2, isPassphrasePrompt dlg2, isPassphrasePrompt dlg3, buf1
-        , isPassphrasePrompt dlg4, buf2)
-    ok2 <- assertEq "Lock reachable: still locked, Esc clears, q quits; screen lines; status bar words"
-        (True, True, Nothing, "", False, True, False, True, False)
-        (locked3, "still locked" `isInfixOf` s1, dlg5, buf3, runningFlag
+    putStrLn "       it, Esc clears; q nothing, Ctrl+Q quits; the status wording)"
+    ok1 <- assertEq "Lock screen reachable: menu entry, Privacy x, Ctrl+L cover; locked keys, field, wrong keeps it"
+        (Just CmdLock, True, True, False, True, "p", True, "")
+        (menu, byPanel, byKey, closed, opened, buf1, kept, buf2)
+    ok2 <- assertEq "still locked, Esc clears, q does nothing, Ctrl+Q quits; screen lines; status bar words"
+        (True, True, False, "", True, False, True, False, True, False)
+        (locked3, "still locked" `isInfixOf` s1, shut, buf3, afterQ, runningFlag
         , "[ Unlock ]  [ Quit ]" `elem` screenLines, "[X]" `elem` screenLines
         , "IDENTITY STORED ON THIS DEVICE" `isInfixOf` tag, "EPHEMERAL" `isInfixOf` tag)
     pure (said && ok1 && ok2)
         `finally` closeAll alice
+  where
+    fieldOpen st = maybe False cvPrompt <$> coverNow st
 
 -- | Without a usable store the identity is never lost: a development
 -- build without a store path refuses to lock (nothing changes); in the

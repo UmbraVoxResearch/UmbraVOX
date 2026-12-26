@@ -7,6 +7,7 @@ module UmbraVox.TUI.RuntimeEvent
 
 import Control.Monad (forM_, unless)
 import Data.IORef (readIORef, writeIORef)
+import UmbraVox.TUI.SecretEntry (wipeDialogSecrets)
 import UmbraVox.TUI.Types
 
 data RuntimeEvent
@@ -21,12 +22,17 @@ applyRuntimeEvent st evt =
     case evt of
         EventSetStatus msg -> do
             -- A status from before the lock (a thread that ended late)
-            -- never reaches the locked screen (WF-09).
-            locked <- readIORef (cfgLocked (asConfig st))
-            unless locked (writeIORef (asStatusMsg st) msg)
+            -- never reaches the locked screen or the cover (WF-09).
+            hidden <- behindCover st
+            unless hidden (writeIORef (asStatusMsg st) msg)
         EventSetDialog mode -> do
-            writeIORef (asDialogMode st) mode
-            writeIORef (asDialogScroll st) 0
+            -- Nothing opens behind the cover; a passphrase field that is
+            -- replaced keeps nothing.
+            hidden <- behindCover st
+            unless hidden $ do
+                readIORef (asDialogMode st) >>= wipeDialogSecrets st
+                writeIORef (asDialogMode st) mode
+                writeIORef (asDialogScroll st) 0
         EventSetInput buf ->
             writeIORef (asInputBuf st) buf
             >> writeIORef (asInputCursor st) (length buf)

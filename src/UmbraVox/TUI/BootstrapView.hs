@@ -25,12 +25,12 @@ import UmbraVox.Identity.Store (IdentityStore, identityStoreBootstrap)
 import UmbraVox.TUI.Contacts.View (safeText, setStatus)
 import UmbraVox.TUI.Types
 
--- | Run @act@ unless the client is locked: a late action or prompt answer
--- must never draw over the lock screen.
+-- | Run @act@ unless the client is locked or covered: a late action or
+-- prompt answer must never draw over either.
 whenOpen :: AppState -> IO () -> IO ()
 whenOpen st act = do
-    locked <- readIORef (cfgLocked (asConfig st))
-    if locked then pure () else act
+    hidden <- behindCover st
+    if hidden then pure () else act
 
 withStore :: AppState -> (IdentityStore -> BootstrapState -> IO ()) -> IO ()
 withStore st act = whenOpen st $

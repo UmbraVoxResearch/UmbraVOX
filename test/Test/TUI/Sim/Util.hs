@@ -2,7 +2,7 @@
 -- | Shared test utilities for TUI simulation tests.
 -- Provides mock state construction and dialog mode helpers.
 module Test.TUI.Sim.Util
-    ( mkTestState, mkChatState, typedSecret
+    ( mkTestState, mkChatState, typedSecret, coverTyped
     , mkTestConfig
     , addTestContact
     , addTestContactAt
@@ -86,6 +86,7 @@ mkTestState = do
         <*> newIORef Nothing     -- asDrawn
         <*> newIORef Nothing     -- asDrag
         <*> newIORef emptyEdit
+        <*> newIORef noCover
 
 -- | 'mkTestState' with a live row selected: the composer takes text only
 -- then (R21).
@@ -250,6 +251,10 @@ isDlgInsertLink (Just DlgInsertLink) = True; isDlgInsertLink _ = False
 
 isDlgEmojiPicker :: Maybe DialogMode -> Bool
 isDlgEmojiPicker (Just DlgEmojiPicker) = True; isDlgEmojiPicker _ = False
+
+-- | What the passphrase field of the cover or locked screen holds.
+coverTyped :: AppState -> IO String
+coverTyped st = maybe (pure "") secretText . seField . cuSecret =<< readIORef (asCover st)
 
 -- | What the open passphrase field holds.
 typedSecret :: AppState -> IO String

@@ -398,7 +398,7 @@ sendToSession sId si msg = either (const SendUnavailable) id <$> sendToSessionWi
 sendToSessionWith :: Maybe Int -> BS.ByteString -> SessionInfo -> BS.ByteString
                   -> IO (Either RatchetError SendResult)
 sendToSessionWith number sId si msg = case siCrypto si of
-    BridgeCrypto _bs -> putStrLn "warning: BridgeCrypto send not yet implemented" >> pure (Right SendUnavailable)
+    BridgeCrypto _bs -> pure (Right SendUnavailable)
     RatchetCrypto ref ->
       -- The write lock keeps frames in ratchet order; the session lock,
       -- which the receiver also takes, is not held while the socket blocks.

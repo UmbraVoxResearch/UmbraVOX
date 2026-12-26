@@ -4,19 +4,21 @@ module UmbraVox.TUI.Input
     , eventLoop, handleEvent, inputStep, readPasteWith
     , handleNormal, handleContact, handleChat, handleDialog, handleMouseDrag
     , handleSettingsDlg, handleNewConnDlg, handlePrivacyDlg
-    , handleLockedInput, handleLockedClick, openUnlockPrompt
+    , handleLockedInput
     , closeDialog, scrollDialog, menuTabAtColumn
     , strip'
     ) where
 
 import UmbraVox.TUI.PassphraseChange (changeEvent, openChangePassphrase)
 import UmbraVox.TUI.FlowView (startEvent)
-import UmbraVox.TUI.SecretEntry (clearSecret, secretKey, secretView, takeSecret, toggleShow)
-import UmbraVox.App.StartFlow (Flow, Outcome(..), flStep, isQuestion, wipeFlow)
+import UmbraVox.TUI.SecretEntry (secretKey, takeSecret, toggleShow, wipeDialogSecrets)
+import UmbraVox.TUI.Cover
+import UmbraVox.App.Cover (Cover(..), Phase(..))
+import UmbraVox.App.StartFlow (Flow, Outcome(..), flStep, isQuestion)
 import UmbraVox.Crypto.SecureBytes (SecureBytes, zeroAndFree)
 import Control.Concurrent (threadWaitRead)
 import System.Timeout (timeout)
-import Data.Maybe (isJust, isNothing)
+import Data.Maybe (isJust, isNothing, listToMaybe)
 import Control.Monad (void, when, unless, mfilter, forM_)
 import Data.Bits ((.&.))
 import Data.Char (toLower, toUpper, isControl)
@@ -35,14 +37,14 @@ import UmbraVox.TUI.Privacy (privacyCommand, privacyRowKey)
 import UmbraVox.TUI.Draft (moveSelection, promptStillHere, selectRow, syncComposer, touched)
 import UmbraVox.TUI.Composer (whenComposer)
 import UmbraVox.TUI.Render
-    (render, lockScreenLines, messagesSavedFlag, placedLines, smallScreenNow)
+    (render, lockScreenLines, lockPromptLines, messagesSavedFlag, placedLines, smallScreenNow)
 import UmbraVox.TUI.Menu (toggleMenu, handleMenu, openMenu, closeMenu, executeMenuItem)
 import UmbraVox.TUI.RuntimeCommand (runRuntimeCommand, wrapSelectionMarkersLink, writeComposer)
 import UmbraVox.TUI.Dialog
     ( Overlay(..), overlayBounds, overlayCloseBounds
     , DialogView(..), dialogView, viewRowAt, viewButtonAt, viewFooterAt
     , overlayView, lockBoxLines, lockButtonAtLine
-    , SettingsTab(..), settingsTabAt, settingsTabLabels, lockedPromptLines, announcedRelaysOverlayLines
+    , SettingsTab(..), settingsTabAt, settingsTabLabels, announcedRelaysOverlayLines
     )
 import UmbraVox.TUI.Overlay (overlayOf)
 import UmbraVox.TUI.Scrolling (dragScrollbar, dragTick, pressScrollbar, wheelPane)
@@ -55,7 +57,7 @@ import UmbraVox.TUI.Constants
     , fieldTooLongNote, noFieldNote, pasteLostNote, pasteIdleUs )
 import UmbraVox.TUI.Actions (addSecureNotes, sendCurrentMessage,
     setStatus, adjustContactScroll)
-import UmbraVox.TUI.RuntimeLock (resetIdentityKey, tryUnlockSecret)
+import UmbraVox.TUI.RuntimeLock (lockApp, resetIdentityKey, tryUnlockSecret)
 import UmbraVox.TUI.Layout (dropdownCol, sizeValid)
 import qualified UmbraVox.TUI.Layout as Layout
 import UmbraVox.TUI.InputBuffer
@@ -332,8 +334,19 @@ runEvents st lost = do
         lost' <- if ready
             then readKey >>= takeWaiting st (0 :: Int) lost
             else timeout uiTickMicros (threadWaitRead 0)
-                >>= \input -> when (isNothing input) (dragTick st) >> pure lost
+                >>= \input -> when (isNothing input) (idleTick st) >> pure lost
         readIORef (asRunning st) >>= \r -> when r (render st >> runEvents st lost')
+
+-- | A tick without input.  The full lock from the cover fires only when
+-- really nothing waits: any input cancels it.
+idleTick :: AppState -> IO ()
+idleTick st = do
+    dragTick st
+    waits <- hReady stdin
+    unless waits (coverTick (coverHooks st) st)
+
+coverHooks :: AppState -> Hooks
+coverHooks st = Hooks (lockApp st) (tryUnlockSecret st) (runRuntimeCommand st CmdQuit)
 
 -- | Handle @key@ and what else already waits, to redraw once.  The screen is
 -- drawn first where input is aimed at it: after a dialog, menu or lock
@@ -353,7 +366,7 @@ takeWaiting st n lost key = do
         else pure lost'
   where
     shownNow = (,,) <$> readIORef (asDialogMode st) <*> readIORef (asMenuOpen st)
-        <*> readIORef (cfgLocked (asConfig st))
+        <*> (fmap (\c -> (cvPhase c, cvPrompt c)) <$> coverNow st)
 
 -- | A flood of input still leaves room to draw.
 maxWaiting :: Int
@@ -362,27 +375,43 @@ maxWaiting = 1000
 -- | One event, given whether a paste was lost.  What still arrives of a
 -- lost paste is dropped: it must not act as keys.  Locking stays possible.
 inputStep :: AppState -> Bool -> InputEvent -> IO Bool
-inputStep st False KeyPasteLost = writeIORef (asStatusMsg st) pasteLostNote >> pure True
+inputStep st False KeyPasteLost = do
+    coverKey (coverHooks st) st KeyPasteLost
+    writeIORef (asStatusMsg st) pasteLostNote
+    pure True
 inputStep st False key = handleEvent st key >> pure False
 inputStep st True KeyEscape = writeIORef (asStatusMsg st) "" >> pure False
 inputStep _ True KeyPasteEnd = pure False
 inputStep st True KeyCtrlL = handleEvent st KeyCtrlL >> pure True
 inputStep _ True _ = pure True
 
--- | One event of the terminal.
+-- | One event of the terminal.  The cover and the locked screen (WF-09)
+-- are asked first and take everything.
 handleEvent :: AppState -> InputEvent -> IO ()
-handleEvent st (KeyPaste text) = handlePaste st text
-handleEvent _ KeyPasteLost = pure ()
-handleEvent _ KeyPasteEnd = pure ()
 handleEvent st key = do
-    -- The locked screen (WF-09) takes every key and click: only
-    -- Unlock and Quit.
-    locked <- readIORef (cfgLocked (asConfig st))
-    case key of
-        KeyIgnored -> pure ()
-        _ | locked -> handleLockedInput st key
+    shown <- coverNow st
+    case (shown, key) of
+        (Just c, _) -> coverInput st c key
+        (_, KeyPaste text) -> handlePaste st text
+        (_, KeyPasteLost) -> pure ()
+        (_, KeyPasteEnd) -> pure ()
+        (_, KeyIgnored) -> pure ()
         _ -> unlockedEvent st key
     forgetDialog st
+
+-- | Input on the cover or the locked screen.  A paste goes into an open
+-- field or nowhere; on the locked screen a click may press a button.
+coverInput :: AppState -> Cover -> InputEvent -> IO ()
+coverInput st c key = case key of
+    KeyPaste text
+        | cvPhase c == Locked, not (cvPrompt c) -> note noFieldNote >> send
+        | length text >= maxPasteKept -> note fieldTooLongNote
+        | otherwise -> send
+    KeyMouseLeft row col | cvPhase c == Locked -> handleLockedClick st (cvPrompt c) row col
+    _ -> send
+  where
+    send = coverKey (coverHooks st) st key
+    note = writeIORef (asStatusMsg st)
 
 -- | What was selected in a dialog, and its field's cursor, go with it.
 forgetDialog :: AppState -> IO ()
@@ -520,13 +549,6 @@ flowKey st ref key = do
         if outcome == Quit then closeDialog st else do
             after <- flStep <$> readIORef ref
             when (outcome == Going && after /= flStep flow && isQuestion after) dropTyped
-
--- | A passphrase dialog that is left keeps nothing.
-wipeDialog :: AppState -> Maybe DialogMode -> IO ()
-wipeDialog st dlg = case dlg of
-    Just (DlgPassphrase _ _) -> clearSecret st
-    Just (DlgFlow _ ref) -> readIORef ref >>= wipeFlow
-    _ -> pure ()
 
 -- | A paste is text, never keys: it goes whole into the message box or a
 -- text field, or nowhere.  It never presses Enter, Tab or a shortcut.
@@ -1156,7 +1178,7 @@ closeDialog :: AppState -> IO ()
 closeDialog st = do
     -- The typed passphrase never outlives its prompt (WF-09).
     dlg <- readIORef (asDialogMode st)
-    wipeDialog st dlg
+    wipeDialogSecrets st dlg
     writeIORef (asDialogMode st) Nothing
     writeIORef (asDialogScroll st) 0
     case dlg of
@@ -1203,7 +1225,7 @@ globalCommand key = lookup key [(KeyCtrlQ, CmdQuit), (KeyCtrlD, CmdQuit), (KeyCt
 dropDialog :: AppState -> IO ()
 dropDialog st = do
     dlg <- readIORef (asDialogMode st)
-    wipeDialog st dlg
+    wipeDialogSecrets st dlg
     writeIORef (asDialogBuf st) ""
     writeIORef (asDialogMode st) Nothing
     writeIORef (asDialogScroll st) 0
@@ -1276,49 +1298,22 @@ handlePrivacyDlg st key = case key of
     KeyEnter -> closeDialog st
     _ -> pure ()
 
--- | The locked screen (WF-09): q, Ctrl+Q or Ctrl+D quit (the same teardown
--- as the lock); Enter or u asks for the passphrase; every other key does
--- nothing.  With the passphrase prompt open its keys apply; Esc returns to
--- the locked screen.
+-- | A key on the locked screen.
 handleLockedInput :: AppState -> InputEvent -> IO ()
-handleLockedInput st key = do
-    dlg <- readIORef (asDialogMode st)
-    case dlg of
-        Just (DlgPassphrase _ cb) -> handlePassphraseDlg st key cb
-        Just _ -> do
-            -- Nothing else opens while locked; a dialog of the unlocked
-            -- screen left here is closed without running anything.
-            writeIORef (asDialogBuf st) ""
-            closeDialog st
-        Nothing -> case key of
-            KeyCtrlQ -> runRuntimeCommand st CmdQuit
-            KeyCtrlD -> runRuntimeCommand st CmdQuit
-            KeyChar c | c == 'q' || c == 'Q' -> runRuntimeCommand st CmdQuit
-            KeyEnter -> openUnlockPrompt st
-            KeyChar c | c == 'u' || c == 'U' -> openUnlockPrompt st
-            KeyMouseLeft row col -> handleLockedClick st row col
-            _ -> pure ()
+handleLockedInput = handleEvent
 
--- | Open the unlock prompt on the locked screen: the typed text is not
--- echoed and goes only to the unlock.
-openUnlockPrompt :: AppState -> IO ()
-openUnlockPrompt st = do
-    clearSecret st
-    writeIORef (asDialogScroll st) 0
-    writeIORef (asDialogMode st) (Just (DlgPassphrase "Unlock: enter the passphrase"
-        (tryUnlockSecret st)))
-
--- | A click on the locked screen: Unlock asks for the passphrase, Quit
--- quits; the passphrase prompt's own buttons are handled like a dialog's.
-handleLockedClick :: AppState -> Int -> Int -> IO ()
-handleLockedClick st row col = do
+-- | A click on the locked screen or on its field: the buttons do what their
+-- keys do.
+handleLockedClick :: AppState -> Bool -> Int -> Int -> IO ()
+handleLockedClick st prompting row col = do
     lay <- readIORef (asLayout st)
-    saved <- messagesSavedFlag st
-    let lns = lockScreenLines saved
-        lineIx = length (lockBoxLines lay lns) - 1
-    if lockButtonHit lay lns lineIx row col "unlock"
-        then openUnlockPrompt st
-        else when (lockButtonHit lay lns lineIx row col "quit") (runRuntimeCommand st CmdQuit)
+    lns <- if prompting then lockPromptLines st else lockScreenLines <$> messagesSavedFlag st
+    let lineIx = length (lockBoxLines lay lns) - 1
+        hit = lockButtonHit lay lns lineIx row col
+        keys = [ ("unlock", KeyEnter), ("quit", KeyCtrlQ), ("cancel", KeyEscape)
+               , ("show", KeyCtrlR), ("hide", KeyCtrlR) ]
+        pressed = [ k | (label, k) <- keys, hit label ]
+    coverKey (coverHooks st) st (maybe (KeyMouseLeft row col) id (listToMaybe pressed))
 
 lockButtonHit :: Layout -> [String] -> Int -> Int -> Int -> String -> Bool
 lockButtonHit lay lns lineIx row col target =
@@ -1342,28 +1337,7 @@ handlePassphraseDlg st key cb = case key of
             Just (DlgPassphrase _ _) | not keep -> closeDialog st
             _ -> pure ()
     KeyEscape -> closeDialog st
-    KeyMouseLeft row col -> handleLockedPassphraseClick st row col
     _ -> secretKey st key
-
--- | A click on the passphrase prompt of the locked screen (the prompt's
--- own geometry, 'lockOverlayBounds').
-handleLockedPassphraseClick :: AppState -> Int -> Int -> IO ()
-handleLockedPassphraseClick st row col = do
-    lay <- readIORef (asLayout st)
-    dlg <- readIORef (asDialogMode st)
-    case dlg of
-        Just (DlgPassphrase title cb) -> do
-            field <- secretView st
-            status <- readIORef (asStatusMsg st)
-            let lns = lockedPromptLines status title field
-                lineIx = length (lockBoxLines lay lns) - 1
-                hit = lockButtonHit lay lns lineIx row col
-            if hit "unlock"
-                then handlePassphraseDlg st KeyEnter cb
-                else if hit "show" || hit "hide"
-                    then toggleShow st
-                    else when (hit "cancel") (closeDialog st)
-        _ -> pure ()
 
 -- | Handle key input for a read-only scrollable dialog.
 -- Scroll keys (Up/Down/PageUp/PageDown) scroll the overlay;

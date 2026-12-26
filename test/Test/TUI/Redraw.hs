@@ -196,7 +196,7 @@ testLockedRedraw = do
     st <- chatState
     writeIORef (cfgLocked (asConfig st)) True
     writeIORef (asTermSize st) (24, 80)
-    writeIORef (asDialogMode st) (Just (DlgPassphrase "Unlock: enter the passphrase" (\_ -> pure True)))
+    handleEvent st KeyEnter
     _ <- written (render st)
     handleEvent st (KeyChar 'p')
     out <- written (render st)

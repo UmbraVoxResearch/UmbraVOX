@@ -21,9 +21,9 @@ import UmbraVox.TUI.Types
 openChangePassphrase :: AppState -> IO ()
 openChangePassphrase st = do
     saved <- readIORef (cfgIdentityStore (asConfig st))
-    locked <- readIORef (cfgLocked (asConfig st))
+    hidden <- behindCover st
     case saved of
-        Just _ | not locked -> askCurrent st
+        Just _ | not hidden -> askCurrent st
         _ -> setStatus st "Only a saved identity has a passphrase to change"
 
 askCurrent :: AppState -> IO ()

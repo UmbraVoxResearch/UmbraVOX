@@ -125,9 +125,9 @@ addContactFromCard :: AppState -> [InvEndpoint] -> String -> IO ()
 addContactFromCard st ticked raw = do
     -- Without an open store the row would only be in memory, also after a
     -- lock from a preview made before it.
-    locked <- readIORef (cfgLocked (asConfig st))
+    hidden <- behindCover st
     stored <- isJust <$> readIORef (cfgIdentityStore (asConfig st))
-    if locked then status st lockedRefused
+    if hidden then status st lockedRefused
     else if not stored then status st "No identity store is open: nothing was saved"
     else addCard
   where
@@ -150,13 +150,13 @@ addContactFromCard st ticked raw = do
 updateContactAddresses :: AppState -> [InvEndpoint] -> String -> IO ()
 updateContactAddresses st ticked raw = do
     let cfg = asConfig st
-    locked <- readIORef (cfgLocked cfg)
+    hidden <- behindCover st
     mStore <- readIORef (cfgIdentityStore cfg)
     mCard <- parseContactCardURI raw
     mfp <- maybe (pure Nothing) cardFingerprint mCard
     blocked <- maybe (pure False) (isBlockedFingerprint cfg) mfp
     case (mStore, mCard, mfp) of
-        _ | locked -> status st lockedRefused
+        _ | hidden -> status st lockedRefused
         (Just store, Just card, Just fp)
             | blocked -> status st (shortFingerprint fp ++ " is blocked: nothing was stored or sent")
             | otherwise -> cardDateRefusal card >>= maybe (replace store fp (ccEndpoints (usableCard ticked card)))

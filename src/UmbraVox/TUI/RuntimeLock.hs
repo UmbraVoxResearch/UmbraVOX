@@ -1,5 +1,7 @@
 -- SPDX-License-Identifier: Apache-2.0
--- | Lock and unlock (WF-09, UAT-23; the owner plan's "Lock or quit").
+-- | The full lock and unlock (WF-09, UAT-23; the owner plan's "Lock or
+-- quit").  The user reaches it through the cover ("UmbraVox.TUI.Cover":
+-- Ctrl+L, then C C).
 --
 -- The lock is its own state ('cfgLocked'), separate from Go offline
 -- ("UmbraVox.TUI.RuntimeReach"), which is the weaker action: offline stops
@@ -59,7 +61,8 @@ import UmbraVox.TUI.RuntimeReach (resumeNetworking)
 import UmbraVox.TUI.RuntimeRelay (restartRelayRuntime)
 import UmbraVox.TUI.RuntimeSettings (restartMDNS)
 import UmbraVox.TUI.StartupPrivacy (applyStartupPrivacy, startupEnvFromProcess)
-import UmbraVox.TUI.SecretEntry (clearSecret)
+import UmbraVox.TUI.SecretEntry (clearSecret, wipeDialogSecrets)
+import UmbraVox.TUI.Cover (showLocked, uncover)
 import UmbraVox.TUI.Types
 import UmbraVox.TUI.ChatWrap (emptyPaneCache)
 import UmbraVox.TUI.Draft (dropDrafts)
@@ -92,6 +95,7 @@ lockApp st = do
                 -- where it registers.
                 writeIORef (cfgLocked cfg) True
                 modifyIORef' (cfgLockGeneration cfg) (+ 1)
+                showLocked st
                 r <- shutdownNetworking cfg "Session closed: locked"
                 released <- releaseSecrets cfg
                 writeIORef (cfgLockClosed cfg) (srSessionsClosed r > 0)
@@ -143,6 +147,7 @@ tryUnlockSecret st pw = do
                             logEvent cfg "identity.unlock" [("result", "refused")]
                             True <$ lockedStatus st ("Cannot unlock: " ++ e)
                         Right settingsNotice -> do
+                            uncover st
                             now <- floor <$> getPOSIXTime
                             expiry <- noticeExpiry cfg now
                             let notice = case catMaybes [expiry, settingsNotice] of
@@ -183,6 +188,9 @@ unlockRefused e =
 -- | What the screen showed of the conversations and the identity goes.
 clearTuiState :: AppState -> IO ()
 clearTuiState st = do
+    -- A passphrase field or flow that is open is wiped, not just dropped.
+    readIORef (asDialogMode st) >>= wipeDialogSecrets st
+    clearSecret st
     dropDrafts st
     writeIORef (asDialogBuf st) ""
     writeIORef (asStatusMsg st) ""

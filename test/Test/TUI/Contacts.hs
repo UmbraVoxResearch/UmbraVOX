@@ -662,10 +662,10 @@ testLockAtAddContact = do
     writeIORef (asDialogBuf (pSt me)) "umbravox://card#00"
     handleDialog (pSt me) KeyCtrlL
     setOptions saved
-    locked <- readIORef (cfgLocked (asConfig (pSt me)))
+    covered <- screenCovered (pSt me)
     dlg <- readIORef (asDialogMode (pSt me))
     buf <- readIORef (asDialogBuf (pSt me))
-    assertEq "Ctrl+L at Add Contact locks, closes it and drops the text" (True, Nothing, "") (locked, dlg, buf)
+    assertEq "Ctrl+L at Add Contact covers, closes it and drops the text" (True, Nothing, "") (covered, dlg, buf)
 
 -- | Whether @lns@ show whole in a dialog at 80x24.
 fits :: [String] -> Bool

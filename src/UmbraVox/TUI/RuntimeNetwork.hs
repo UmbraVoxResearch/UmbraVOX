@@ -70,7 +70,6 @@ import UmbraVox.TUI.RuntimeLookup
 import UmbraVox.App.Options (Options(..), currentOptions)
 import UmbraVox.App.Shutdown
     (StaleWork(..), epochCurrent, epochIdentity, isStaleWork, lockedRefused, networkEpoch, stopPresenceRuntime)
-import System.IO (hPutStrLn, stderr)
 import System.IO.Error (isUserError, ioeGetErrorString)
 import UmbraVox.App.Relays (offCallerIfLookup, ownRelays, usableRelays)
 import UmbraVox.App.RuntimeLog (logEvent)
@@ -1725,7 +1724,6 @@ connectGroupDirect st peers = do
         (successes, failures) <- groupPeers st asked ik peers' 0 []
         emitStatus st (formatGroupConnectStatus successes (length peers') failures)
         ) `catch` (\(e :: SomeException) -> do
-            hPutStrLn stderr $ "Connection thread error: " ++ show e
             logEvent (asConfig st) "transport.group_connect.thread_error"
                 [("reason", renderRuntimeError e)]
             emitStatus st ("Group connect failed: " ++ renderRuntimeError e))

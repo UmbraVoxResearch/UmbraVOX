@@ -184,11 +184,15 @@ testLockKeyEverywhere :: IO Bool
 testLockKeyEverywhere = do
     left <- forM dialogs $ \(name, d) -> do
         st <- inDialog d KeyCtrlL
-        locked <- readIORef (cfgLocked (asConfig st))
-        said <- readIORef (asStatusMsg st)
+        -- Without a saved identity, as here, the question comes first.
+        asks <- maybe False isCoverQuestion <$> readIORef (asDialogMode st)
         buf <- (++) <$> readIORef (asDialogBuf st) <*> typedSecret st
-        pure [ name | not (locked || "lock" `isInfixOf` said || "Lock" `isInfixOf` said) || buf /= "" ]
-    assertEq "Ctrl+L locks from every dialog and clears what was typed" [] (concat left)
+        pure [ name | not asks || buf /= "" ]
+    assertEq "Ctrl+L asks to cover from every dialog and clears what was typed" [] (concat left)
+
+isCoverQuestion :: DialogMode -> Bool
+isCoverQuestion (DlgModal m) = mdTitle m == "Lock screen"
+isCoverQuestion _ = False
 
 testSmallWarning :: IO Bool
 testSmallWarning = do
@@ -289,7 +293,7 @@ testHelpMenu = do
 testIdentityMenu :: IO Bool
 testIdentityMenu =
     assertEq "F3 in the contract's order"
-        ["My Identity", "Edit Display Name", "Share My Card", "Toggle Key Info", "Lock", "Reset Identity"]
+        ["My Identity", "Edit Display Name", "Share My Card", "Toggle Key Info", "Lock screen", "Reset Identity"]
         (take 6 (menuTabItems MenuIdentity))
 
 testMyIdentity :: IO Bool
@@ -652,7 +656,7 @@ testOfflineMark = do
 
 testLockHelp :: IO Bool
 testLockHelp = assertEq "the help says what a lock ends" True
-    ("Messages and Private Notes are lost; contacts are kept" `isInfixOf` unwords (words (unlines helpOverlayLines)))
+    ("chats and Private Notes are lost, contacts are kept" `isInfixOf` unwords (words (unlines helpOverlayLines)))
 
 -- | A key typed for a message while the chat list has the keyboard.
 testKeysOnList :: IO Bool

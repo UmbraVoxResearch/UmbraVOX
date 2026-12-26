@@ -222,13 +222,13 @@ testLock = do
     mode <- readIORef (asDialogMode st)
     handleDialog st KeyCtrlL
     setOptions saved
-    locked <- readIORef (cfgLocked (asConfig st))
+    covered <- screenCovered st
     before <- readIORef (asDialogMode st)
     case mode of
         Just (DlgModal m) -> mapM_ snd (mdActions m)
         _ -> pure ()
     after <- readIORef (asDialogMode st)
-    assertEq "a screen's action after the lock draws nothing" (True, True) (locked, before == after)
+    assertEq "a screen's action behind the cover draws nothing" (True, True) (covered, before == after)
 
 testOfflineImport :: IO Bool
 testOfflineImport = do

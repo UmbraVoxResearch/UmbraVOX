@@ -135,6 +135,7 @@ display-name
 identity-startup
 lock-workflow
 change-passphrase
+cover
 start-flow
 identity-pin
 identity-store

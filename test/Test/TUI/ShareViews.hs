@@ -418,8 +418,8 @@ testLock = withShare "sv-lock" "Ann" $ \st _ -> do
     setOptions current
         { optIdentityStore = Just (tmp </> "contacts-screens" </> "sv-lock.store"), optPassphraseFile = Nothing }
     handleDialog st KeyCtrlL
-    locked <- readIORef (cfgLocked (asConfig st))
+    covered <- screenCovered st
     dlg <- readIORef (asDialogMode st)
     screen <- screenAt st 60 100
     assertEq "Ctrl+L closes the code and clears the screen" (True, Nothing, True, False)
-        (locked, dlg, "\ESC[2J" `isInfixOf` screen, '\x2580' `elem` screen)
+        (covered, dlg, "\ESC[2J" `isInfixOf` screen, '\x2580' `elem` screen)

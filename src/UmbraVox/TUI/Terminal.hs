@@ -6,7 +6,7 @@ module UmbraVox.TUI.Terminal
     , setFg, resetSGR, bold, inverse
     , padR, isPfx
     , probeColour
-    , withRawMode, frame, mouseOff
+    , withRawMode, alternateScreen, frame, mouseOff
       -- * Terminal size
     , getTermSize
       -- * Clipboard
@@ -76,6 +76,12 @@ withRawMode act = do
               (\(_ :: SomeException) -> pure ""))
         hSetBuffering stdin LineBuffering
         hSetEcho stdin True
+
+-- | Run @act@ on the alternate screen, so that nothing of it stays in the
+-- terminal's scrollback; the normal screen is back afterwards.
+alternateScreen :: IO a -> IO a
+alternateScreen = bracket_ (putStr "\ESC[?1049h" >> clearScreen)
+    (clearScreen >> putStr "\ESC[?1049l" >> hFlush stdout)
 
 -- | Whether the terminal answers for colour 1.  Waits at most a fifth of a
 -- second for each character of the answer; no answer is "no".

@@ -54,7 +54,7 @@ import UmbraVox.TUI.ChatWrap (emptyPaneCache)
 import UmbraVox.App.State (newCoreState)
 import UmbraVox.TUI.Types
     ( AppConfig(..), AppState(..), ContactStatus(..), Pane(..), SessionInfo(..)
-    , emptyComposer, emptyEdit, historyLines )
+    , emptyComposer, emptyEdit, historyLines, noCover )
 
 runTests :: IO Bool
 runTests = do
@@ -298,6 +298,7 @@ testRestoredOfflineSessionsFailClosedOnSend = withDB "umbravox-startup-restored-
     drawnRef <- newIORef Nothing
     dragRef <- newIORef Nothing
     editRef <- newIORef emptyEdit
+    coverRef <- newIORef noCover
     richTextRef <- newIORef True
     let st = AppState cs selectedRef focusRef inputRef dialogBufRef richTextRef inputCursorRef
             chatScrollRef inputScrollRef
@@ -306,7 +307,7 @@ testRestoredOfflineSessionsFailClosedOnSend = withDB "umbravox-startup-restored-
             dialogTabRef renderTokenRef regenCheckboxRef dialogScrollRef selectionStartRef
             showIdentityRef
             linkTextRef linkUrlRef linkFocusRef lookRef pickerRef emojiPageRef emojiSearchRef emojiCategoryRef
-            composerRef arrivalsRef paneRef drawnRef dragRef editRef
+            composerRef arrivalsRef paneRef drawnRef dragRef editRef coverRef
     sendCurrentMessage st
     sessions <- readIORef (cfgSessions cfg)
     let aliceSi = case Map.toAscList sessions of

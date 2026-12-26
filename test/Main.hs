@@ -214,6 +214,7 @@ import qualified Test.TUI.HandshakeEdge as TUIHandshakeEdge
 import qualified Test.TUI.Input as TUIInput
 import qualified Test.TUI.Paths as TUIPaths
 import qualified Test.TUI.Redraw as TUIRedraw
+import qualified Test.TUI.Cover as TUICover
 import qualified Test.TUI.Render as TUIRender
 import qualified Test.TUI.Composer as TUIComposer
 import qualified Test.TUI.UxContract as TUIUxContract
@@ -641,6 +642,7 @@ coreSuites =
     , Suite "identity-startup" AppIdentityStartup.runTests
     , Suite "lock-workflow" AppLockWorkflow.runTests
     , Suite "change-passphrase" AppChangePassphrase.runTests
+    , Suite "cover" TUICover.runTests
     , Suite "start-flow" AppStartFlow.runTests
     , Suite "identity-pin" IdentityPin.runTests
     , Suite "identity-store" IdentityStore.runTests
@@ -834,6 +836,7 @@ secureMVPSuites =
     , Suite "identity-startup" AppIdentityStartup.runTests
     , Suite "lock-workflow" AppLockWorkflow.runTests
     , Suite "change-passphrase" AppChangePassphrase.runTests
+    , Suite "cover" TUICover.runTests
     , Suite "start-flow" AppStartFlow.runTests
     , Suite "identity-pin" IdentityPin.runTests
     , Suite "identity-store" IdentityStore.runTests

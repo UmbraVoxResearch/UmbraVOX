@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 module UmbraVox.TUI.Types
     ( EditUi(..), EditDrag(..), FieldCursor(..), Pick(..), emptyEdit, SecretEntry(..), noSecret,
+      CoverUi(..), noCover, screenCovered, behindCover,
       SessionId
     , ContactStatus(..)
     , statusTag
@@ -49,6 +50,7 @@ module UmbraVox.TUI.Types
 
 import UmbraVox.App.SecretField (Secret)
 import UmbraVox.App.StartFlow (Flow, Step)
+import UmbraVox.App.Cover (Cover(..), Phase(..))
 import UmbraVox.Crypto.SecureBytes (SecureBytes)
 import UmbraVox.Edit.Highlight (Look)
 import UmbraVox.Edit.Picker (Picker)
@@ -57,7 +59,7 @@ import UmbraVox.Edit.Pick (Pos)
 import UmbraVox.Edit.Words (Span)
 import qualified Data.ByteString as BS
 import UmbraVox.TUI.ChatWrap (PaneCache)
-import Data.IORef (IORef)
+import Data.IORef (IORef, readIORef)
 import qualified Data.Map.Strict as Map
 
 import UmbraVox.App.Capabilities (Capability(..), capabilityAllowed)
@@ -138,9 +140,9 @@ allMenuEntries MenuPrefs =
 allMenuEntries MenuIdentity =
     [ ("My Identity", CmdShowMyIdentity), ("Edit Display Name", CmdEditDisplayName)
     , ("Share My Card", CmdShowContactCard), ("Toggle Key Info", CmdToggleKeyInfo)
-    , ("Lock", CmdLock)
-      -- ^ WF-09: close everything and release the secrets until the
-      -- passphrase is entered again (Ctrl+L, F3 > Lock, Privacy panel x).
+    , ("Lock screen", CmdLock)
+      -- ^ Cover the screen (Ctrl+L, F3 > Lock screen, Privacy panel x);
+      -- C C on the cover is the full lock.
     , ("Reset Identity", CmdOpenRegenKey), ("Export Keys", CmdOpenExportWarn)
     , ("Import Keys", CmdOpenImportKey)
     ]
@@ -216,8 +218,8 @@ data RuntimeCommand
     | CmdTogglePath
     | CmdToggleOffline
     | CmdLock
-      -- ^ Lock the client (WF-09, UAT-23): the networking stops, the
-      -- secrets go and the locked screen asks for the passphrase.
+      -- ^ Lock screen (D25-07): cover it ("UmbraVox.TUI.Cover"); C C on
+      -- the cover is the full lock (WF-09).
     | CmdSetContactRelayPort String
     | CmdTogglePersistentStorage
     | CmdToggleAutoSave
@@ -344,6 +346,7 @@ data AppState = AppState
       -- ^ The scrollbar thumb held by the mouse, and where on it.
     , asEdit :: !(IORef EditUi)
       -- ^ Selecting and copying ("UmbraVox.TUI.Editing").  Memory only.
+    , asCover :: IORef CoverUi  -- ^ the covered and locked screens ("UmbraVox.TUI.Cover")
     }
 
 -- | A conversation: the peer's fingerprint when known, so that a draft
@@ -587,3 +590,17 @@ data Pick = PickChat Int Pos Pos | PickMessages Int Int Int | PickDialog Pos Pos
 
 emptyEdit :: EditUi
 emptyEdit = EditUi "" Nothing Nothing (FieldCursor "" 0 0 Nothing) Nothing (0, 0) noSecret
+
+-- | The cover's state and its own passphrase field.
+data CoverUi = CoverUi { cuCover :: Maybe Cover, cuSecret :: SecretEntry }
+
+noCover :: CoverUi
+noCover = CoverUi Nothing noSecret
+
+-- | Whether the screen is covered (not the full lock: 'cfgLocked').
+screenCovered :: AppState -> IO Bool
+screenCovered st = maybe False ((== Covered) . cvPhase) . cuCover <$> readIORef (asCover st)
+
+-- | Nothing of the client is on screen: covered or locked.
+behindCover :: AppState -> IO Bool
+behindCover st = (||) <$> readIORef (cfgLocked (asConfig st)) <*> screenCovered st

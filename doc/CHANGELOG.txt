@@ -1,4 +1,8 @@
 Interface round (2026-12-25; UNRELEASED)
+- Ctrl+L now covers the screen: chats, unsent text and connections stay, and
+  your passphrase uncovers it. Pressing C twice on the cover is the full lock,
+  which was on Ctrl+L before.
+- The program leaves nothing in the terminal's scrollback.
 - The emoji list works with the arrows, Enter and Tab; "/" searches by name.
   Everything drawn as a choice can be clicked.
 - What is chosen is shown one way everywhere, and the active part of the screen

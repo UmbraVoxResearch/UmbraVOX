@@ -29,7 +29,7 @@ import System.Process (readProcess)
 import UmbraVox.TUI.Types
 import UmbraVox.TUI.Draft (dropDrafts, syncComposer)
 import UmbraVox.TUI.Terminal (mouseOff)
-import UmbraVox.TUI.Render (clearScreen, goto, showCursor)
+import UmbraVox.TUI.Render (showCursor)
 import UmbraVox.TUI.Handshake (genIdentity)
 import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
 import UmbraVox.App.RuntimeLog (logEvent)
@@ -125,8 +125,9 @@ setStatus st msg = writeIORef (asStatusMsg st) msg
 -- A locked program never asks.  Enter alone never chooses "Quit anyway".
 confirmQuit :: AppState -> IO ()
 confirmQuit st = do
-    locked <- readIORef (cfgLocked (asConfig st))
-    losses <- if locked then pure [] else quitLosses st
+    -- Behind the cover nothing is asked: the question would not show.
+    hidden <- behindCover st
+    losses <- if hidden then pure [] else quitLosses st
     if null losses
         then quitApp st
         else do
@@ -189,10 +190,10 @@ quitApp st = do
     dropDrafts st
     logEvent cfg "app.quit" [("result", "quit")]
     -- Restore terminal to sane state before exiting
-    clearScreen; goto 1 1; showCursor
+    showCursor
     putStr mouseOff
     hSetBuffering stdin LineBuffering
     hSetEcho stdin True
     void (readProcess "stty" ["-F", "/dev/tty", "sane"] "" `catch`
           (\(_ :: SomeException) -> pure ""))
-    putStrLn "Goodbye."; hFlush stdout
+    hFlush stdout

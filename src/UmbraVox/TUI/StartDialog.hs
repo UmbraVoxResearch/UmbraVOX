@@ -11,12 +11,11 @@ module UmbraVox.TUI.StartDialog
     ) where
 
 import Control.Concurrent (threadWaitRead)
-import Control.Exception (bracket_)
 import Control.Monad (forM_, when)
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import GHC.Clock (getMonotonicTime)
 import System.Exit (exitFailure, exitSuccess)
-import System.IO (hFlush, hReady, stdin, stdout)
+import System.IO (hReady, stdin)
 import System.Timeout (timeout)
 
 import UmbraVox.App.Backoff (Misses(..))
@@ -32,10 +31,7 @@ import UmbraVox.TUI.Types
 -- | Run @flow@ until it ends; @size@ is kept up to date by the caller's
 -- resize handler.  The terminal is as before on return.
 run :: IORef (Int, Int) -> Flow -> IO (Flow, Outcome)
-run size flow0 = withRawMode $ bracket_ enter leave (loop size Nothing flow0)
-  where
-    enter = putStr "\ESC[?1049h" >> clearScreen
-    leave = clearScreen >> putStr "\ESC[?1049l" >> hFlush stdout
+run size flow0 = withRawMode $ alternateScreen (loop size Nothing flow0)
 
 loop :: IORef (Int, Int) -> Maybe ((Int, Int), [(Int, Int, String)]) -> Flow -> IO (Flow, Outcome)
 loop size drawn flow = do

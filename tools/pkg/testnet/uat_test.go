@@ -64,7 +64,7 @@ func TestUATTextsMatchSource(t *testing.T) {
 		"src/UmbraVox/App/Startup.hs":                  {"Wrong passphrase: nothing was changed.", "FATAL: wrong passphrase"},
 		"src/UmbraVox/TUI/RuntimeLock.hs":              {"still locked"},
 		"src/UmbraVox/TUI/Render.hs":                   {"unlock with the passphrase"},
-		"src/UmbraVox/TUI/Input.hs":                    {"Unlock: enter the passphrase"},
+		"src/UmbraVox/TUI/Cover.hs":                    {"Unlock: enter the passphrase", "C C: erase"},
 		"src/UmbraVox/TUI/Dialog.hs":                   {`panelSetting 2 "Relay-only:" "ON"`},
 		"src/UmbraVox/TUI/Requests.hs":                 {"Declined. They can ask again."},
 		"src/UmbraVox/TUI/Contacts/AddContact.hs":      {`("Save only", save)`},
