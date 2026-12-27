@@ -182,6 +182,7 @@ The owner tried the app (an old build, 544894a6) and answered prompted questions
 | D25-48 | The moving screensaver shows the name UmbraVOX by default; a moving sign that does not name the program is one more look in Preferences. |
 | D25-49 | The lock screen settings are on the Security tab of Preferences. |
 | D25-50 | A start that finds an unfinished "Delete everything" finishes it, says what was removed and what was left, and closes. The start after that is a new first start. |
+| D25-51 | When the interface round is complete, a full adversarial review of it, and its findings are fixed, before the new candidate is checked. |
 
 ## Owner amendment — simplified production MVP and every-build distributables (APPROVED 2026-12-18)
 
