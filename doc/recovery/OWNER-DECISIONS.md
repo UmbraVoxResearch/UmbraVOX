@@ -188,6 +188,7 @@ The owner tried the app (an old build, 544894a6) and answered prompted questions
 | D25-54 | After Reset identity a used personal card still says who used it and when; unused ones read "cancelled". |
 | D25-55 | Two personal cards may have the same label; the list also shows when each was made. |
 | D25-56 | A card label is helped while typing: it stops at 32, spaces at the ends are removed, and a character that is not allowed is named at once. |
+| D25-57 | Cancelling a card closes the requests waiting on it. The y/N question says how many; the senders are told nothing. |
 
 ## Owner amendment — simplified production MVP and every-build distributables (APPROVED 2026-12-18)
 
