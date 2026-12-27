@@ -799,7 +799,7 @@ testLockReachable = withLockStore "reachable" $ \alice _ pass -> do
     ok2 <- assertEq "still locked, Esc clears, q does nothing, Ctrl+Q quits; screen lines; status bar words"
         (True, True, False, "", True, False, True, False, True, False)
         (locked3, "still locked" `isInfixOf` s1, shut, buf3, afterQ, runningFlag
-        , "[ Unlock ]  [ Quit ]" `elem` screenLines, "[X]" `elem` screenLines
+        , "[ Unlock ]  [ Delete ]  [ Quit ]" `elem` screenLines, "[X]" `elem` screenLines
         , "IDENTITY STORED ON THIS DEVICE" `isInfixOf` tag, "EPHEMERAL" `isInfixOf` tag)
     pure (said && ok1 && ok2)
         `finally` closeAll alice

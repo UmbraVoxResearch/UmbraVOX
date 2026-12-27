@@ -22,12 +22,15 @@ import Control.Exception (finally)
 import Control.Monad (forM_, when)
 import Data.IORef (readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
-import System.Exit (ExitCode(..), exitFailure)
+import System.Exit (ExitCode(..), exitFailure, exitWith)
 import System.IO (hPutStrLn, stderr)
 import Text.Read (readMaybe)
 
 import UmbraVox.App.Config (AppConfig(..))
 import UmbraVox.App.CoreDump (applyCoreDumpPolicy)
+import UmbraVox.App.Erase
+    (Outcome(..), Pending(..), finishPending, markerPath, outcomeLines)
+import UmbraVox.App.Options (currentOptions, dataDirectory)
 import UmbraVox.App.MVPGate (validateMVPConfig)
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.ReviewMark (reviewNoticeLines)
@@ -140,6 +143,7 @@ initCoreRuntimeWith
     -> (AppConfig -> IO ())  -- ^ before a new store at the prompt
     -> IO (AppConfig, IdentityKey)
 initCoreRuntimeWith mPort mPrompt onNewStore = do
+    finishDelete  -- before anything else is read or made
     applyCoreDumpPolicy  -- AT-10: strict profile writes no core file
     initCSPRNG
     appCfg <- newDefaultAppConfig
@@ -166,6 +170,18 @@ initCoreRuntimeWith mPort mPrompt onNewStore = do
         logEvent appCfg "discovery.static"
             [("peers_found", show (length discovered))]
     pure (appCfg, identity)
+
+-- | A delete that was begun is finished at the next start, which then
+-- ends: the start after it is an ordinary first start.
+finishDelete :: IO ()
+finishDelete = finishPending >>= \pending -> case pending of
+    NothingPending -> pure ()
+    Refused why -> hPutStrLn stderr ("umbravox: " ++ why) >> exitFailure
+    Finished outcome -> do
+        dir <- dataDirectory =<< currentOptions
+        mapM_ (hPutStrLn stderr)
+            ("Finishing a delete that was begun." : outcomeLines (markerPath dir) outcome)
+        exitWith (if null (ocLeft outcome) then ExitSuccess else ExitFailure 1)
 
 -- | Run a headless UmbraVOX node to completion.
 runHeadlessNode :: HeadlessConfig -> IO ExitCode

@@ -497,6 +497,11 @@ identity):
   Pressing keys or typing a wrong passphrase does not start the time again,
   and time the computer spent asleep counts.
 
+- **Delete without the passphrase:** off (default). Switching it on asks for
+  your passphrase; switching it off does not. While it is on, anyone at your
+  keyboard, or a stray key, can delete your identity on the locked screen.
+  Reset identity switches it off.
+
 These are kept in your encrypted identity, not in the configuration file.
 
 **Full lock:** on the cover press C, then C again within two seconds, and then
@@ -506,6 +511,29 @@ Notes, and clears the keys as far as the program can. Anyone at your keyboard
 can do this. After one second without input, press Enter and give your
 passphrase to unlock, or press Ctrl+Q to quit. Pending requests are lost. Your
 contacts are kept: Ctrl+N opens a chat again.
+
+**Delete everything:** on the locked screen press **D** (or click **Delete**).
+A warning asks `y/N`; anything but Y, Enter included, means no. Then type your
+passphrase. A wrong one deletes nothing. If you switched the passphrase off for
+this, the files are removed a moment after Y, unless you press another key
+first. The window must be at least 80x24. The program then ends and says what it
+did.
+
+It removes your identity and contacts, saved messages, the log, the cards saved
+in the `shared` folder of the data folder, and the `config` file there. It does
+not remove your passphrase file, a configuration file elsewhere, or anything you
+saved or exported elsewhere. It cannot remove copies, backups or snapshots, the
+terminal's scrollback or swap, and an SSD may keep old blocks, so **this is not a
+secure erasure**. A copy of the identity file that survives is protected only by
+your passphrase. Your contacts are not told and keep your name and keys.
+
+If a file cannot be removed, the program names it and ends with an error. The
+file `erasing` in the data folder records that a delete was begun: the next
+start finishes it and ends, and the start after that is a new first start. If a
+start is set up for a different identity file, nothing is removed and the
+program says so. Once your identity file is gone, one put back there (from a
+backup, say) is not deleted: the next start stops and tells you to remove
+`erasing` to keep it.
 
 **Without a saved identity** there is no passphrase. Before covering, a
 question says so; on such a cover the only way on is **C C**, which erases

@@ -124,6 +124,7 @@ experts); the owner can reverse any of them.
 | L22-28 | The interface round after the owner's own test follows the owner's answers D25-01 to D25-12 below. The lead's own additions: passphrases cannot be copied; what was copied is kept in memory for Ctrl+V and wiped by Lock, erase and Quit; the terminal's clipboard is never read; only `http` and `https` links open, without a shell | 2026-12-25 |
 | L22-29 | Lock screen and personal cards, decided after a design and a security review. C C counts only as two presses within 2 s followed by 700 ms without input; wrong passphrases bring growing waits and never erase. Deleting removes named files only, never a whole folder, and a start finishes a deletion that was cut off. Cards: no change to the wire format, store payload version 10, at most 32 records; the knock scan always computes 8 card entries; one reachability record while only the general card is live, else always 8. A used one-use card stays reachable only for the accepted contact, until that contact is confirmed or the card expires | Design and security agents 2026-12-25; the lead settled where they differed |
 | L22-30 | The timed erase of the cover: the clock that says more time has passed counts, so a wall clock set forward can erase early (never late); a right passphrase that comes after the time finds the full lock. Without a saved identity there is no timed erase and no settings row, because there is nowhere to keep the setting. |
+| L22-31 | Delete everything: once the identity file is gone, the marker no longer lists it, so an identity file put back from a backup is never deleted by a later start; that start refuses and names the marker. The passphrase file, a configuration file outside the data folder, and a database or log path changed in the settings are left and named. Below 80x24 nothing towards deleting is taken, because the warning cannot be seen. |
 
 ## Owner answers after the owner's own test (2026-12-25)
 
@@ -180,6 +181,7 @@ The owner tried the app (an old build, 544894a6) and answered prompted questions
 | D25-47 | For one second after a full lock all input is ignored, Ctrl+Q too. |
 | D25-48 | The moving screensaver shows the name UmbraVOX by default; a moving sign that does not name the program is one more look in Preferences. |
 | D25-49 | The lock screen settings are on the Security tab of Preferences. |
+| D25-50 | A start that finds an unfinished "Delete everything" finishes it, says what was removed and what was left, and closes. The start after that is a new first start. |
 
 ## Owner amendment — simplified production MVP and every-build distributables (APPROVED 2026-12-18)
 

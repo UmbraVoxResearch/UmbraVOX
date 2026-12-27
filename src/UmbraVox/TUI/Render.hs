@@ -8,7 +8,7 @@ module UmbraVox.TUI.Render
     , placedLines, smallScreenLines, smallScreenNow
     , privacyTag, sessionPathLabel
     , fullFingerprintLines
-    , messagesSavedFlag, lockScreenLines, lockPromptLines, menuBarFill
+    , messagesSavedFlag, lockScreenLines, lockedView, menuBarFill
     , paneNow
     ) where
 
@@ -58,7 +58,8 @@ import UmbraVox.TUI.Dialog
     , lockOverlayBounds, lockBoxLines, lockedPromptLines )
 import UmbraVox.TUI.Overlay (overlayOf)
 import UmbraVox.TUI.Cover (coverNow, drawCover, unlockTitle, waitLeft)
-import UmbraVox.App.Cover (Cover(..), Phase(..))
+import UmbraVox.App.Cover (Asking(..), Cover(..), Phase(..))
+import UmbraVox.App.Erase (warningText)
 import UmbraVox.TUI.Scrollbar (Bar(..), barGlyph)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Identity.Pin (formatFingerprint, identityFingerprint)
@@ -892,7 +893,7 @@ renderStatusBar lay st status richEnabled nSessions = do
 render :: AppState -> IO ()
 render st = coverNow st >>= \shown -> case shown of
     Just c | cvPhase c == Covered -> drawCover st c
-    Just c -> renderLockedScreen st (cvPrompt c)
+    Just c -> renderLockedScreen st c
     Nothing -> settleRequestStatus st >> renderUnlocked st
 
 -- | Replace a status that no longer holds (L22-21: their notice is what
@@ -1166,16 +1167,42 @@ lockScreenLines saved =
     , "  " ++ (if saved then "messages saved to the database" else "messages not saved")
     , ""
     , "Enter: unlock with the passphrase     Ctrl+Q: quit"
+    , "D: delete everything from this device"
     , ""
-    , "[ Unlock ]  [ Quit ]"
+    , "[ Unlock ]  [ Delete ]  [ Quit ]"
     ]
+
+-- | The warning before everything is deleted (D25-08, D25-14).
+deleteWarningLines :: Bool -> [String]
+deleteWarningLines free =
+    [ warningText
+    , "" ]
+    ++ [ "No passphrase will be asked." | free ]
+    ++ [ "Delete everything? y/N  (Enter: no)"
+       , ""
+       , "[ Yes, delete ]  [ No ]" ]
+
+-- | The title and lines of the locked screen as it stands; the mouse finds
+-- its buttons in the same list.
+lockedView :: AppState -> Cover -> IO (String, [String])
+lockedView st c
+    | cvPrompt c && cvAsk c == Confirming = do
+        (shown, field) <- secretViewIn (coverSlot st)
+        wait <- waitLeft st
+        pure ("DELETE EVERYTHING", [ "Wait " ++ show wait ++ " s before the next try." | wait > 0 ]
+            ++ [ cvNote c | not (null (cvNote c)) ]
+            ++ [ "Passphrase, to delete (Ctrl+R shows it):", field, ""
+               , "[ Delete all ]  [ " ++ (if shown then "Hide" else "Show") ++ " ]  [ Back ]" ])
+    | cvPrompt c = (,) unlockTitle <$> lockPromptLines st
+    | cvAsk c == Warned = pure ("DELETE EVERYTHING", deleteWarningLines (cvFree c))
+    | otherwise = (,) "LOCKED" . lockScreenLines <$> messagesSavedFlag st
 
 -- | The locked screen (WF-09): a cleared screen with one box centred on
 -- it, the passphrase prompt in the same place when open, and a status bar
 -- that says LOCKED.  Its render token is prefixed @lock|@, so the unlocked
 -- screen redraws fully after an unlock.
-renderLockedScreen :: AppState -> Bool -> IO ()
-renderLockedScreen st prompting = do
+renderLockedScreen :: AppState -> Cover -> IO ()
+renderLockedScreen st c = do
     (rawRows, rawCols) <- readIORef (asTermSize st)
     lastToken <- readIORef (asLastRenderToken st)
     if not (sizeValid rawRows rawCols) then do
@@ -1190,12 +1217,9 @@ renderLockedScreen st prompting = do
         writeIORef (asLayout st) lay
         status <- readIORef (asStatusMsg st)
         saved <- messagesSavedFlag st
-        prompt <- lockPromptLines st
+        (title, lns) <- lockedView st c
         drawn <- readIORef (asDrawn st)
-        let lns = lockScreenLines saved
-            box
-                | prompting = paintBare (lockOverlayBounds lay (length prompt)) unlockTitle prompt
-                | otherwise = paintBare (lockOverlayBounds lay (length (lockBoxLines lay lns))) "LOCKED" lns
+        let box = paintBare (lockOverlayBounds lay (length (lockBoxLines lay lns))) title lns
             paint = box { paintRows = paintRows box ++ [lockedStatusRow lay status saved] }
             !token = "lock|" ++ show (rows, cols, quickHash (show paint))
             -- Same screen and box as last written: no clear.

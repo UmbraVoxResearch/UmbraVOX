@@ -312,6 +312,7 @@ library
       UmbraVox.Edit.Markup
       UmbraVox.App.Backoff
       UmbraVox.App.Cover
+      UmbraVox.App.Erase
       UmbraVox.App.LockPrefs
       UmbraVox.App.Screensaver
       UmbraVox.App.ChangePassphrase
@@ -717,6 +718,7 @@ test-suite umbravox-test
     Test.App.LockWorkflow
     Test.App.ChangePassphrase
     Test.TUI.Cover
+    Test.TUI.Erase
     Test.App.StartFlow
     Test.App.RuntimeLog
     Test.Harness

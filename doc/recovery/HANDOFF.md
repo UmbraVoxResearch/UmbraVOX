@@ -136,7 +136,7 @@ Last updated: 2026-12-27.
 
 ## 3. Next, in order
 
-0. **In progress since 2026-12-25: the interface round (D25-01 to D25-49, L22-28 to L22-30)**, after the owner's own test on the
+0. **In progress since 2026-12-25: the interface round (D25-01 to D25-50, L22-28 to L22-31)**, after the owner's own test on the
    old build 544894a6. One coding agent at a time, in this order: drawing, drag, scrolling, dialog titles (**done, on
    `main`**); selection by letter, word and line, copy, cut and paste, links (**done, on `main`**: `./uv test`, strict
    profile, build and the fast checks pass; lab scenarios and a real terminal follow at the end of the round); emoji
@@ -155,7 +155,9 @@ Last updated: 2026-12-27.
    wait at Reset identity (**on `main`**: strict profile and build passed on the same program code, the fast checks on the
    committed code; the last full `./uv test` had two failures, both races of the tests, corrected (section 2);
    the full `./uv test` passed on ca4f3b14, 13 of 13 shards; strict profile and build run again
-   with 9c), 9c delete everything (**now**); then cards for one person. Both were reviewed (local:
+   with 9c), 9c delete everything (**on `main`**: suites `erase`, `cover`, `lock-workflow`, the fast checks and the Go tests
+   passed on this code, 60 more suites just before its last change; **open: `./uv build`, the full `./uv test` and the strict
+   profile**, and no lab scenario has run); **next**: cards for one person (P10). Both were reviewed (local:
    `build/test-tmp/interface-round/review-design.md`, `review-security.md`; threat rows from A112;
    settled in L22-29, work order parts P9 and P10 in `ui-round.md` in the same place). The
    architecture is decided (D25-21, D25-22; reviews `review-arch-structure.md`, `review-arch-security.md` in the same

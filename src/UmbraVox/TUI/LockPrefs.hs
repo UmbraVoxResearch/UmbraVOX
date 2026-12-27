@@ -17,11 +17,6 @@ import UmbraVox.TUI.Contacts.View (plainModal, setStatus, showModal)
 import UmbraVox.TUI.SecretEntry (clearSecret)
 import UmbraVox.TUI.Types
 
--- | The row for deleting without the passphrase is not shown while nothing
--- deletes: switching it on would promise what the program does not do.
-deleteRowShown :: Bool
-deleteRowShown = False
-
 openLockPrefs :: AppState -> IO ()
 openLockPrefs st = showPrefs st Nothing
 
@@ -34,7 +29,7 @@ showPrefs st chosen = do
         then setStatus st "The lock screen settings need a saved identity"
         else do
             prefs <- loadLockPrefs (asConfig st)
-            let rows = [ cycleLook st, chooseTime st ] ++ [ toggleDeleteFree st | deleteRowShown ]
+            let rows = [ cycleLook st, chooseTime st, toggleDeleteFree st ]
             showModal st (plainModal "lock-prefs" "Lock screen" (prefLines prefs) [])
                 { mdRows = zip [0 ..] rows, mdSelected = chosen }
 
@@ -43,11 +38,14 @@ prefLines :: LockPrefs -> [String]
 prefLines p =
     [ "Look: " ++ lookLabel (lpLook p)
     , "Erase by itself after: " ++ maybe "Off" minutes (lpEraseAfter p) ]
-    ++ [ "Delete without the passphrase: " ++ (if lpDeleteFree p then "On" else "Off") | deleteRowShown ]
-    ++ [ ""
+    ++ [ "Delete without the passphrase: " ++ (if lpDeleteFree p then "On" else "Off")
+       , ""
        , "Covering is not locking: keys and chats stay in memory and"
        , "you stay connected. Erasing after a time is the full lock:"
-       , "chats and notes are lost." ]
+       , "chats and notes are lost."
+       , ""
+       , "Delete without the passphrase: anyone at this keyboard, or a"
+       , "stray key, can delete your identity on the locked screen." ]
   where
     minutes 1 = "1 minute"
     minutes n = show n ++ " minutes"

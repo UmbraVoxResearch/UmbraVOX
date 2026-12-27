@@ -38,7 +38,7 @@ import UmbraVox.TUI.Privacy (privacyCommand, privacyRowKey)
 import UmbraVox.TUI.Draft (moveSelection, promptStillHere, selectRow, syncComposer, touched)
 import UmbraVox.TUI.Composer (whenComposer)
 import UmbraVox.TUI.Render
-    (render, lockScreenLines, lockPromptLines, messagesSavedFlag, placedLines, smallScreenNow)
+    (render, lockedView, placedLines, smallScreenNow)
 import UmbraVox.TUI.Menu (toggleMenu, handleMenu, openMenu, closeMenu, executeMenuItem)
 import UmbraVox.TUI.RuntimeCommand (runRuntimeCommand, wrapSelectionMarkersLink, writeComposer)
 import UmbraVox.TUI.Dialog
@@ -370,7 +370,7 @@ takeWaiting st n lost key = do
         else pure lost'
   where
     shownNow = (,,) <$> readIORef (asDialogMode st) <*> readIORef (asMenuOpen st)
-        <*> (fmap (\c -> (cvPhase c, cvPrompt c)) <$> coverNow st)
+        <*> (fmap (\c -> (cvPhase c, cvPrompt c, cvAsk c)) <$> coverNow st)
 
 -- | A flood of input still leaves room to draw.
 maxWaiting :: Int
@@ -411,7 +411,7 @@ coverInput st c key = case key of
         | cvPhase c == Locked, not (cvPrompt c) -> note noFieldNote >> send
         | length text >= maxPasteKept -> note fieldTooLongNote
         | otherwise -> send
-    KeyMouseLeft row col | cvPhase c == Locked -> handleLockedClick st (cvPrompt c) row col
+    KeyMouseLeft row col | cvPhase c == Locked -> handleLockedClick st c row col
     _ -> send
   where
     send = coverKey (coverHooks st) st key
@@ -1308,15 +1308,13 @@ handleLockedInput = handleEvent
 
 -- | A click on the locked screen or on its field: the buttons do what their
 -- keys do.
-handleLockedClick :: AppState -> Bool -> Int -> Int -> IO ()
-handleLockedClick st prompting row col = do
+handleLockedClick :: AppState -> Cover -> Int -> Int -> IO ()
+handleLockedClick st c row col = do
     lay <- readIORef (asLayout st)
-    lns <- if prompting then lockPromptLines st else lockScreenLines <$> messagesSavedFlag st
+    (_, lns) <- lockedView st c
     let lineIx = length (lockBoxLines lay lns) - 1
         hit = lockButtonHit lay lns lineIx row col
-        keys = [ ("unlock", KeyEnter), ("quit", KeyCtrlQ), ("cancel", KeyEscape)
-               , ("show", KeyCtrlR), ("hide", KeyCtrlR) ]
-        pressed = [ k | (label, k) <- keys, hit label ]
+        pressed = [ k | (label, k) <- lockedButtons, hit label ]
     coverKey (coverHooks st) st (maybe (KeyMouseLeft row col) id (listToMaybe pressed))
 
 lockButtonHit :: Layout -> [String] -> Int -> Int -> Int -> String -> Bool

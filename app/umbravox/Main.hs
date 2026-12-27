@@ -20,6 +20,7 @@ import UmbraVox.TUI.Ascii (asciiEncoding)
 import UmbraVox.TUI.FirstStart (firstStartQuestion)
 import UmbraVox.App.Capabilities (Capability(..), capabilityAllowed)
 import UmbraVox.App.DisplayName (askDisplayName, keepDisplayName)
+import UmbraVox.App.Erase (Outcome(..), outcomeLines)
 import UmbraVox.App.Cli (UiFlags(..), parseUiArgs, uiUsage, versionLine)
 import UmbraVox.App.Defaults (defaultDHTPort)
 import System.Environment (getArgs)
@@ -517,7 +518,13 @@ runUi flags = do
         logEvent cfg "app.thread_error" [("reason", show e)]
     withRawMode (askColour st ascii >> alternateScreen (render st >> eventLoop st))
         `finally` (restoreTerminal >> setUncaughtExceptionHandler usual)
-    putStrLn "Goodbye."
+    erased <- cuErased <$> readIORef (asCover st)
+    case erased of
+        Nothing -> putStrLn "Goodbye."
+        Just (marker, outcome) -> do
+            mapM_ putStrLn (outcomeLines marker outcome)
+            hFlush stdout
+            unless (null (ocLeft outcome)) $ exitWith (ExitFailure 1)
 
 -- | Ask the terminal once whether it has colour, for the highlight.
 askColour :: AppState -> Bool -> IO ()

@@ -651,8 +651,10 @@ testPrefsScreen = withCovered "prefs" $ \st _ -> do
     openSecurity st
     handleEvent st (KeyChar 'v')
     first <- body st
-    b <- assertEq "the defaults; no delete switch while nothing deletes" (True, True, False)
-        ("Moving name (UmbraVOX)" `isInfixOf` first, "Off" `isInfixOf` first, "without" `isInfixOf` first)
+    b <- assertEq "the defaults; the delete switch is off and says what it means" (True, True, True)
+        ( "Moving name (UmbraVOX)" `isInfixOf` first
+        , "Delete without the passphrase: Off" `isInfixOf` first
+        , "can delete your identity" `isInfixOf` first )
     chooseRow st 0
     c <- assertEq "the look is stored; the sign comes after the name" (Just "sign") =<< getPref st lookKey
     later <- forM [1 :: Int .. 3] $ \_ -> chooseRow st 0 >> getPref st lookKey

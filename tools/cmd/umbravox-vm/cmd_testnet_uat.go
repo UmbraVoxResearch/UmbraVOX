@@ -66,9 +66,10 @@ func tnUAT(r *tnRun) {
 		r.uatLock(fps) && r.uatBlock(fps) && r.uatLast(fps)
 }
 
-// uatLast: the reset, then the search of everything the run put on the wire.
+// uatLast: the reset, then the search of everything the run put on the wire,
+// then a2, no longer needed, deletes everything.
 func (r *tnRun) uatLast(fps map[string]string) bool {
-	return r.uatReset(fps) && r.uatWireClean()
+	return r.uatReset(fps) && r.uatWireClean() && r.uatDelete("a2")
 }
 
 // uatWrongPassphrase (UAT-01): after three wrong entries Quit ends the start
@@ -342,7 +343,7 @@ func (r *tnRun) uatLockCounters(when string) bool {
 // nothing; a wrong passphrase keeps it locked; unlock resumes the
 // remembered Find Nearby switch and the identity, without the messages.
 func (r *tnRun) uatLock(fps map[string]string) bool {
-	return r.uatBeforeLock() && r.uatPressLock() && r.uatSilent() && r.uatLockedDisk() && r.uatUnlock(fps)
+	return r.uatCovered(fps) && r.uatBeforeLock() && r.uatPressLock() && r.uatSilent() && r.uatLockedDisk() && r.uatUnlock(fps)
 }
 
 // uatBeforeLock: the controls of what must stop at the lock.

@@ -136,6 +136,7 @@ identity-startup
 lock-workflow
 change-passphrase
 cover
+erase
 start-flow
 identity-pin
 identity-store

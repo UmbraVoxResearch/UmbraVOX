@@ -15,6 +15,7 @@ module UmbraVox.TUI.Cover
     , drawCover
     , unlockTitle
     , waitLeft
+    , lockedButtons
     ) where
 
 import Control.Monad (forM_, when)
@@ -28,15 +29,20 @@ import GHC.Clock (getMonotonicTime)
 import UmbraVox.App.Backoff
 import UmbraVox.App.ChangePassphrase (checkCurrent)
 import UmbraVox.App.Cover
+import UmbraVox.App.Erase (eraseAll)
 import UmbraVox.App.LockPrefs
 import UmbraVox.App.Screensaver
 import UmbraVox.Crypto.Random (randomBytes)
 import UmbraVox.App.Startup (identityStorePathFromOptions)
+import UmbraVox.Identity.Store
+    (StoreError(..), identityStoreIdentity, unlockIdentityStore)
+import UmbraVox.App.Shutdown (wipeIdentity, wipeStore)
 import UmbraVox.Crypto.SecureBytes (SecureBytes, secureBytesLength, zeroAndFree)
 import UmbraVox.TUI.Contacts.View (plainModal, showModal)
 import UmbraVox.TUI.IdentityWarning (openPendingWarning)
 import UmbraVox.TUI.SecretEntry
 import UmbraVox.TUI.Terminal
+import UmbraVox.TUI.Layout (sizeValid)
 import UmbraVox.TUI.Text (displayWidth, trimToWidth)
 import UmbraVox.TUI.Types
 
@@ -177,7 +183,7 @@ isNoise key = case key of
 -- | A key, click or paste on the cover or the locked screen.
 coverKey :: Hooks -> AppState -> InputEvent -> IO ()
 coverKey hooks st raw = coverNow st >>= mapM_ (\c -> do
-    key <- buttonKey st c raw
+    key <- hiddenKey st c =<< buttonKey st c raw
     now <- getMonotonicTime
     waiting <- (> 0) <$> waitLeft st
     let (next, act) = step now waiting (coverKeyOf key) c
@@ -185,9 +191,27 @@ coverKey hooks st raw = coverNow st >>= mapM_ (\c -> do
     case act of
         Idle -> pure ()
         Quit -> hkQuit hooks
-        Submit -> submit hooks st (cvPhase next)
+        Submit -> submit hooks st next
         Edit -> secretKeyIn (coverSlot st) key
         CloseField -> clearSecretIn (coverSlot st))
+
+-- | The buttons of the locked screen and the keys they stand for.
+lockedButtons :: [(String, InputEvent)]
+lockedButtons =
+    [ ("unlock", KeyEnter), ("quit", KeyCtrlQ), ("cancel", KeyEscape), ("show", KeyCtrlR)
+    , ("hide", KeyCtrlR), ("delete", KeyChar 'd'), ("yes, delete", KeyChar 'y'), ("no", KeyEscape)
+    , ("delete all", KeyEnter), ("back", KeyEscape) ]
+
+-- | Where the warning cannot be seen (a window below 80x24), nothing
+-- towards deleting is taken.
+hiddenKey :: AppState -> Cover -> InputEvent -> IO InputEvent
+hiddenKey st c key = do
+    (rows, cols) <- readIORef (asTermSize st)
+    pure (if cvPhase c == Locked && not (sizeValid rows cols) && deletes then KeyIgnored else key)
+  where
+    deletes
+        | cvPrompt c = cvAsk c == Confirming && key == KeyEnter
+        | otherwise = key `elem` map KeyChar ['d', 'D', 'y', 'Y']
 
 -- | A click on a button of the open field acts as its key does.
 buttonKey :: AppState -> Cover -> InputEvent -> IO InputEvent
@@ -209,15 +233,46 @@ buttonAt painted row col = listToMaybe
     offset label text = listToMaybe [ i | (i, rest) <- zip [0 ..] (tails text), label `isPrefixOf` rest ]
 
 -- | Enter in the field.  An empty entry is no miss.
-submit :: Hooks -> AppState -> Phase -> IO ()
-submit hooks st phase = do
+submit :: Hooks -> AppState -> Cover -> IO ()
+submit hooks st c = do
     pw <- takeSecretIn (coverSlot st)
     if secureBytesLength pw == 0
         then note st "Enter your passphrase."
-        else case phase of
+        else case cvPhase c of
             Covered -> tryUncover hooks st pw
+            Locked | cvAsk c == Confirming -> tryDelete hooks st pw
             Locked -> tryUnlockHere hooks st pw
     zeroAndFree pw
+
+-- | The passphrase before deleting is checked by opening the store file (the
+-- keys are gone from memory); what was opened is wiped again.  A miss counts
+-- towards the shared wait and deletes nothing.
+tryDelete :: Hooks -> AppState -> SecureBytes -> IO ()
+tryDelete hooks st pw = identityStorePathFromOptions >>= mapM_ (\path -> do
+    now <- getMonotonicTime
+    let misses change = atomicModifyIORef' (cfgPassphraseMisses (asConfig st)) (\m -> (change m, ()))
+    unlockIdentityStore path pw >>= \r -> case r of
+        Left StoreWrongPassphrase -> do
+            misses (missed now)
+            note st "Wrong passphrase. Nothing was deleted."
+        Left _ -> note st "The identity file cannot be read. Nothing was deleted."
+        Right probe -> do
+            wipeStore probe
+            wipeIdentity (identityStoreIdentity probe)
+            misses (const noMisses)
+            eraseEverything hooks st)
+
+-- | Delete, keep what is to be said for after the screen is left, and quit.
+eraseEverything :: Hooks -> AppState -> IO ()
+eraseEverything hooks st = do
+    clearSecretIn (coverSlot st)
+    eraseAll (asConfig st) >>= \r -> case r of
+        Left why -> do
+            coverNow st >>= setCover st . fmap (\c -> c { cvPrompt = False, cvAsk = NotAsked, cvDeleteAt = Nothing })
+            writeIORef (asStatusMsg st) ("Nothing was deleted: " ++ why)
+        Right done -> do
+            modifyIORef' (asCover st) (\u -> u { cuErased = Just done })
+            hkQuit hooks
 
 note :: AppState -> String -> IO ()
 note st text = modifyIORef' (asCover st) (\u -> u { cuCover = fmap (\c -> c { cvNote = text }) (cuCover u) })
@@ -245,6 +300,9 @@ tryUnlockHere hooks st pw = do
 coverTick :: Hooks -> AppState -> IO ()
 coverTick hooks st = coverNow st >>= mapM_ (\c -> do
     now <- getMonotonicTime
+    when (deleteDue now c) $ do
+        setCover st (Just c { cvDeleteAt = Nothing })
+        eraseEverything hooks st
     when (eraseDue now c) $ do
         setCover st (Just c { cvEraseAt = Nothing })
         case cvWayOn c of
@@ -270,7 +328,8 @@ fullLock hooks st = do
     if locked
         then do
             after <- getMonotonicTime
-            coverNow st >>= setCover st . fmap (quietFrom after)
+            free <- lpDeleteFree . cuPrefs <$> readIORef (asCover st)
+            coverNow st >>= setCover st . fmap (\c -> quietFrom after c { cvFree = free })
         else hkQuit hooks
 
 -- Drawing -------------------------------------------------------------------

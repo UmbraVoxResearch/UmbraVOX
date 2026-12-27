@@ -67,8 +67,11 @@ logEvent cfg name fields = do
                     unwords $
                         [ts, name] ++
                         map renderField fields
-            withMVar (cfgLogLock cfg) $ \_ ->
-                writeLogLine cfg path (rendered ++ "\n")
+            -- Looked at again under the lock: a delete switches the log
+            -- off and then waits here for the last line.
+            withMVar (cfgLogLock cfg) $ \_ -> do
+                still <- runtimeLoggingEnabled cfg
+                when still $ writeLogLine cfg path (rendered ++ "\n")
                     `catch` \(_ :: SomeException) -> pure ()
 
 writeLogLine :: AppConfig -> FilePath -> String -> IO ()

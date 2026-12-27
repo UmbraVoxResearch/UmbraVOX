@@ -1,4 +1,8 @@
 Interface round (2026-12-25; UNRELEASED)
+- Delete everything: after the full lock, press D. It removes your identity,
+  contacts and the program's files in its data folder, after a y/N question and
+  your passphrase. It is not a secure erasure. Preferences, "Lock screen", can
+  let it work without the passphrase.
 - The cover can show the word UmbraVOX moving about (the new default), a moving
   sign that does not name the program, an empty screen, or an empty screen that
   says there are new messages. It can also do the full lock by itself after a
