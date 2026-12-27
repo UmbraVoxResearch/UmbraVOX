@@ -18,6 +18,7 @@ import Data.Time.Clock.POSIX (getPOSIXTime)
 import System.Timeout (timeout)
 
 import Test.TUI.Contacts hiding (runTests)
+import Test.TUI.Sim.Util (withPlaceholderRelay)
 import Test.Lan
 import Test.Util (assertEq, withLoopback)
 import UmbraVox.App.Nearby
@@ -382,7 +383,7 @@ testRoomForContacts = withBob "nearby-room" 19616 $ \bob ident -> do
     writeIORef (cfgRequestPolicy cfg) RequestsCard
     ik <- identityOf bob
     mine <- fingerprintOf ik
-    Right _ <- contactCardURIFor (pSt bob) store False
+    Right _ <- withPlaceholderRelay cfg (contactCardURIFor (pSt bob) store False)
     token <- identityStoreLiveCardToken store
     (stranger, _) <- mkIdentity
     t <- TCP.connect "127.0.0.1" 19616

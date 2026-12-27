@@ -129,6 +129,8 @@ library
       UmbraVox.Identity.BootstrapStore
       UmbraVox.Identity.HostClass
       UmbraVox.App.Relays
+      UmbraVox.App.CardDecision
+      UmbraVox.App.RelayPick
       UmbraVox.TUI.RuntimeBootstrap
       UmbraVox.TUI.BootstrapApply
       UmbraVox.TUI.BootstrapImport
@@ -142,6 +144,8 @@ library
       UmbraVox.Identity.Cards
       UmbraVox.Identity.LiveCards
       UmbraVox.Identity.Link
+      UmbraVox.Identity.EntryCode
+      UmbraVox.Identity.RelayStore
       UmbraVox.Identity.Passphrase
       UmbraVox.Identity.Pin
       UmbraVox.Identity.Relationship
@@ -850,6 +854,10 @@ test-suite umbravox-test
     Test.TUI.Bootstrap
     Test.Identity.Card
     Test.Identity.Cards
+    Test.App.CardDecision
+    Test.App.RelayPick
+    Test.Identity.EntryCode
+    Test.Identity.RelayStore
     Test.App.CardUse
     Test.App.CardOneUse
     Test.Identity.Link

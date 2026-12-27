@@ -4,6 +4,7 @@
 module Test.TUI.Sim.Util
     ( mkTestState, mkChatState, typedSecret, coverTyped
     , mkTestConfig
+    , withPlaceholderRelay, usePlaceholderRelay
     , addTestContact
     , addTestContactAt
     , calcTestLayout
@@ -20,7 +21,8 @@ import UmbraVox.App.SecretField (secretText)
 import UmbraVox.Edit.Highlight (plainLook)
 import UmbraVox.Edit.Picker (newPicker)
 import Control.Concurrent.MVar (newMVar)
-import Control.Exception (SomeException, catch)
+import Control.Exception (SomeException, bracket_, catch)
+import Control.Monad (when)
 import System.Directory (createDirectoryIfMissing, removeFile)
 import System.FilePath ((</>))
 import Text.Printf (printf)
@@ -35,6 +37,7 @@ import Data.List (isInfixOf)
 import qualified Data.ByteString as BS
 import qualified Data.Map.Strict as Map
 import UmbraVox.App.Startup (newDefaultAppConfig)
+import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..))
 import UmbraVox.App.State (newCoreState)
 import UmbraVox.TUI.Types
 import UmbraVox.TUI.ChatWrap (emptyPaneCache)
@@ -43,6 +46,20 @@ import UmbraVox.Chat.OutboundQueue (newQueue, maxQueueDepth, maxMessageAge)
 import UmbraVox.Chat.Session (initChatSession)
 import UmbraVox.Crypto.Random (randomBytes)
 import Test.Lan (homeLan)
+
+-- | A relay nobody runs: a card needs a relay or an address, and the reader of
+-- a card dials no relay it names.
+placeholderRelay :: RelayEntry
+placeholderRelay = RelayEntry "relay.invalid" 7855 (BS.replicate 32 7)
+
+usePlaceholderRelay :: AppConfig -> IO ()
+usePlaceholderRelay cfg = writeIORef (cfgRelayEntries cfg) [placeholderRelay]
+
+-- | Make a card while a relay is configured, then put the relays back.
+withPlaceholderRelay :: AppConfig -> IO a -> IO a
+withPlaceholderRelay cfg act = do
+    old <- readIORef (cfgRelayEntries cfg)
+    bracket_ (when (null old) (usePlaceholderRelay cfg)) (writeIORef (cfgRelayEntries cfg) old) act
 
 -- | Create a minimal AppState suitable for testing.
 mkTestState :: IO AppState

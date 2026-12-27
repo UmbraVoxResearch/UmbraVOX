@@ -15,7 +15,8 @@ import Data.Maybe (isNothing)
 import UmbraVox.App.KnockKeys (isBlockedFingerprint)
 import UmbraVox.App.Relays (relayCount)
 import UmbraVox.App.Shutdown (lockedRefused)
-import UmbraVox.Identity.Card (CardDates(..), ContactCard(..), cardFingerprint, parseContactCardURI)
+import UmbraVox.Identity.Card
+    (CardDates(..), CardReadError(..), ContactCard(..), cardFingerprint, cardReadProblem, readContactCard)
 import UmbraVox.Identity.CardAddress (HostClass(..), classifyHost)
 import UmbraVox.Identity.Link (cleanPastedLink)
 import UmbraVox.Identity.Pin
@@ -64,7 +65,9 @@ invalidCard = "Not a valid contact card (umbravox://card#...)"
 
 previewCard :: AppState -> String -> [InvEndpoint] -> IO ()
 previewCard st raw ticked = do
-    mCard <- parseContactCardURI raw
+    read' <- readContactCard raw
+    let mCard = either (const Nothing) Just read'
+        unread = if read' == Left CardOldVersion then cardReadProblem CardOldVersion else invalidCard
     mfp <- maybe (pure Nothing) cardFingerprint mCard
     case (mCard, mfp) of
         (Just card, Just fp) -> previewable st fp $ \known -> do
@@ -72,7 +75,7 @@ previewCard st raw ticked = do
             case refusal of
                 Just why | not (maybe False storedAccepted known) -> refuseCard st fp why
                 _ -> showCard st raw ticked card fp known refusal
-        _ -> status st invalidCard
+        _ -> status st unread
 
 -- | A card whose dates rule it out: why, and nothing to do with it.
 refuseCard :: AppState -> Fingerprint -> String -> IO ()

@@ -12,7 +12,7 @@ import qualified Data.Map.Strict as Map
 
 import qualified Test.TUI.EntryPoints as EntryPoints
 import Test.TUI.Contacts (Peer(..), addContactRow, mkIdentity, mkPeer, row, storeOf)
-import Test.TUI.Sim.Util (addTestSession, mkTestState, typedSecret)
+import Test.TUI.Sim.Util (addTestSession, mkTestState, typedSecret, usePlaceholderRelay)
 import Test.TUI.Screens (reshot, screenLines, shot, textAt)
 import Test.Util (assertEq)
 import UmbraVox.TUI.Dialog (DialogView(..), dialogView, emojiPickerOverlayLines)
@@ -398,6 +398,7 @@ testNewButton = do
 testTakeRequests :: IO Bool
 testTakeRequests = do
     st <- pSt <$> mkPeer "ux-share"
+    usePlaceholderRelay (asConfig st)
     runRuntimeCommand st CmdShowContactCard
     let view = do
             (body, actions) <- shown st

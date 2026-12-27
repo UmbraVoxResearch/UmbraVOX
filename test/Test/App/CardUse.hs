@@ -60,7 +60,8 @@ tok :: Int -> ByteString
 tok n = BS.pack (fromIntegral n : replicate 15 0x22)
 
 card :: Int -> Word32 -> Word32 -> CardState -> OwnCard
-card n made expires = OwnCard (tok n) ("c" ++ show n) CardReusable made expires
+card n made expires state =
+    OwnCard (tok n) ("c" ++ show n) CardReusable made expires state (CardTerms True [])
 
 live :: Int -> Word32 -> OwnCard
 live n made = card n made (made + 14 * day) CardLive

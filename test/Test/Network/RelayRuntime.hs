@@ -21,7 +21,8 @@ import Test.TUI.Sim.Util (mkTestState)
 import Test.Util (assertEq, getProjectTmpDir, strToBS, withLoopback)
 import UmbraVox.App.Shutdown (isStaleWork)
 import UmbraVox.Identity.Card
-    (CardDates(..), ContactCard(..), contactCardURI, currentCardMinute, parseContactCardURI, signContactCard)
+    ( CardDates(..), CardOffer(..), CardRelay(..), ContactCard(..), contactCardURI, currentCardMinute
+    , parseContactCardURI, signCardFor )
 import UmbraVox.App.Startup (addPersistentContact, markPersistentContactVerified)
 import UmbraVox.Crypto.SecureBytes (fromByteString, toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
@@ -455,6 +456,7 @@ testCardSlot = do
                 carolCfg = asConfig carolSt
             Just store <- readIORef (cfgIdentityStore bobCfg)
             writeIORef (cfgAdvertisedEndpoints bobCfg) []
+            writeIORef (cfgRelayEntries bobCfg) [entry]
             uriOrErr <- contactCardURIFor bobSt store False
             case uriOrErr of
                 Left e -> do
@@ -462,7 +464,6 @@ testCardSlot = do
                     cleanup bobSt aliceSt carolSt svc
                     pure False
                 Right (uri, nAddresses) -> do
-                    writeIORef (cfgRelayEntries bobCfg) [entry]
                     writeIORef (cfgRelayEntries aliceCfg) [entry]
                     writeIORef (cfgRelayEntries carolCfg) [entry]
                     ensureRelayRuntime bobSt bob
@@ -580,6 +581,7 @@ testPersonalSlot = do
                 carolCfg = asConfig carolSt
                 parkedFull = waitFor 10000 ((== 16) . fst <$> relayCounts rs)
             Just store <- readIORef (cfgIdentityStore bobCfg)
+            writeIORef (cfgRelayEntries bobCfg) [entry]
             uriOrErr <- contactCardURIFor bobSt store False
             mGeneral <- either (const (pure Nothing)) (parseContactCardURI . fst) uriOrErr
             now <- currentCardMinute
@@ -773,8 +775,9 @@ testUsedCardSlot = do
             own <- identityStoreNewCard store now (NewCard "label" CardOneUse 7)
                 >>= either (ioError . userError . show) pure
             sec <- toByteString (ikEd25519Secret bob)
-            mCard <- signContactCard sec (ikX25519Public bob) (ocToken own) (CardDates now (now + 1440))
-                Nothing []
+            let named = CardRelay "127.0.0.1" 19712 (niPublic ident) (BS.replicate 32 0)
+            mCard <- signCardFor sec (ikX25519Public bob) (ocToken own) (CardDates now (now + 1440))
+                Nothing (CardOffer CardReusable [named]) []
             writeIORef (cfgRequestPolicy bobCfg) RequestsCard
             mapM_ (\st -> writeIORef (cfgRelayEntries (asConfig st)) [entry]) [bobSt, aliceSt, carolSt]
             ensureRelayRuntime bobSt bob

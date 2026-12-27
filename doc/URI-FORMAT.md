@@ -6,7 +6,7 @@ The one written form of every `umbravox://` link. Codec: `src/UmbraVox/Identity/
 
 ```
 link    = "umbravox://" kind "#" payload
-kind    = "bootstrap" / "card"
+kind    = "bootstrap" / "card" / "entry"
 payload = 1*( ALPHA / DIGIT / "-" / "_" )
 ```
 
@@ -27,7 +27,8 @@ and encodes again is the same text. A reader refuses any other text.
 | Kind | Payload | Most bytes | Most payload characters |
 |---|---|---|---|
 | `bootstrap` | signed bootstrap manifest | 3000 | 4000 |
-| `card` | contact card | 512 | 683 |
+| `card` | contact card | 854 | 1139 |
+| `entry` | signed entry code (relays to start with) | 1600 | 2134 |
 
 The length is checked before decoding. An empty payload is refused.
 
@@ -49,7 +50,12 @@ and contacts nothing.
 ## Status
 
 - `bootstrap`: this form from the start.
-- `card`: this form since A7 part 4a; hex card links are refused.
+- `card`: this form since A7 part 4a; hex card links are refused. The card
+  is version 3: one or two relays and, only to invite directly, addresses. A
+  version 2 card is refused as made by an older version.
+- `entry`: one to four relays, each with its host, port, relay key and
+  announce key, a sequence number and an expiry, signed. The signature shows
+  that the code is unchanged; it is not a reason to trust the signer.
 - `invite`: removed (D22-27). Contact cards replaced invitations. An old
   `umbravox://invite#` link is refused with the advice to ask for a contact
   card, and is not read.

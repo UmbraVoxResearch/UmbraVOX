@@ -18,6 +18,7 @@ import Test.Util
 import qualified UmbraVox.Crypto.Generated.FFI.Ed25519Extended as Ed25519FFI
 import UmbraVox.Identity.Bootstrap
 import UmbraVox.Identity.BootstrapTrust
+import UmbraVox.Identity.Card (cardMaxSize)
 import UmbraVox.Identity.Link (LinkKind(..), encodeLink)
 import UmbraVox.Runtime.BootstrapSign
 
@@ -136,7 +137,7 @@ testLimits = do
             , ("long host", with (\m -> m { mfPeers = [entry (concat (replicate 64 "abc.") ++ "de")] }))
             , ("port 0", with (\m -> m { mfPeers = [(entry "a.example") { enPort = 0 }] }))
             , ("short key", with (\m -> m { mfPeers = [(entry "a.example") { enKey = BS.empty }] }))
-            , ("big card", with (\m -> m { mfCard = Just (BS.replicate 513 0) }))
+            , ("big card", with (\m -> m { mfCard = Just (BS.replicate (cardMaxSize + 1) 0) }))
             , ("empty card", with (\m -> m { mfCard = Just BS.empty }))
             , ("over 3000 bytes", with (\m -> m
                 { mfPeers = [ entry (replicate 60 'a' ++ "." ++ replicate 60 'b' ++ show i ++ ".example")

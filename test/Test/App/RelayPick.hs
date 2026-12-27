@@ -1,0 +1,290 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- | The rules for drawing the own relay, attack cases included.
+module Test.App.RelayPick (runTests) where
+
+import qualified Data.ByteString as BS
+import Data.ByteString (ByteString)
+import qualified Data.List as List
+import Data.Word (Word64, Word8)
+
+import Test.Util (assertEq)
+import UmbraVox.App.RelayPick
+
+runTests :: IO Bool
+runTests = do
+    putStrLn "[RelayPick] Running relay drawing tests..."
+    results <- sequence
+        [ testNetworks, testOneNetworkFlood, testNetworkGivesWay, testBounds, testAddressKept, testHosts, testStale
+        , testFirstDraw, testChoiceWins, testOwnAndForbidden, testProvisional, testMoreSources
+        , testAway, testAwayDays, testDrawnAddress, testFurtherCodes, testLife, testKnockedOver
+        , testLimitTable
+        ]
+    let passed = length (filter id results)
+    putStrLn $ "[RelayPick] " ++ show passed ++ "/" ++ show (length results) ++ " passed."
+    pure (and results)
+
+t0, day :: Word64
+t0 = 1800000000
+day = 86400
+
+key :: Int -> ByteString
+key n = BS.replicate 32 (fromIntegral n :: Word8)
+
+zeros :: ByteString
+zeros = BS.replicate 32 0
+
+heard :: String -> Int -> Heard
+heard host n = Heard host 7855 (key n) zeros
+
+-- | Relay @n@ in a network of its own.
+relay :: Int -> Heard
+relay n = heard ("11." ++ show n ++ ".0.1") n
+
+hear :: RelaySource -> [Int] -> RelayState -> RelayState
+hear src ns st = List.foldl' (\s n -> hearRelay t0 src (relay n) s) st ns
+
+env :: Word64 -> Env
+env now = Env now [] (const Nothing)
+
+dice :: Dice
+dice = Dice 0 0
+
+at :: Word64 -> RelayState -> Decision
+at now = decide (env now) dice
+
+drawnKey :: RelayState -> Maybe ByteString
+drawnKey = fmap drKey . rsDrawn
+
+keysOf :: [KnownRelay] -> [ByteString]
+keysOf = map krKey
+
+testNetworks :: IO Bool
+testNetworks = do
+    let none = const Nothing
+        same a b = relayNetwork none a == relayNetwork none b
+        table =
+            [ ("11.1.0.1", "11.1.200.9", True), ("11.1.0.1", "11.2.0.1", False)
+            , ("2001:470::1", "2001:470:ffff::9", True), ("2001:470::1", "2001:471::1", False)
+            , ("::ffff:11.1.0.1", "11.1.9.9", True), ("2002:b01:1::1", "11.1.9.9", True)
+            , ("a.example.org", "b.example.org", False), ("A.example.org.", "a.example.org", True) ]
+    a <- assertEq "what is one network" [ x | (_, _, x) <- table ] [ same p q | (p, q, _) <- table ]
+    let resolve name = if name == "a.example.org" then Just "11.1.3.3" else Nothing
+    b <- assertEq "a resolved name is in its address's network" True
+            (relayNetwork resolve "a.example.org" == relayNetwork resolve "11.1.0.1")
+    pure (a && b)
+
+testOneNetworkFlood :: IO Bool
+testOneNetworkFlood = do
+    let flood = [ heard ("11.9." ++ show n ++ ".1") n | n <- [1 .. 50] ]
+        st = List.foldl' (flip (hearRelay t0 FromRelay)) (hear FromEntryCode [60] emptyRelayState) flood
+    a <- assertEq "one network keeps two relays" 3 (length (rsKnown st))
+    b <- assertEq "and is one candidate" [key 60, key 1] (keysOf (candidates (env t0) st))
+    pure (a && b)
+
+testNetworkGivesWay :: IO Bool
+testNetworkGivesWay = do
+    let inNet n = heard ("11.9." ++ show n ++ ".1") n
+        full = List.foldl' (flip (hearRelay t0 FromDHT)) emptyRelayState (map inNet [1, 2])
+        st = hearRelay t0 FromEntryCode (inNet 3) full
+    a <- assertEq "a more trusted relay gets in where its network is full" (True, 2)
+            (key 3 `elem` keysOf (rsKnown st), length (rsKnown st))
+    b <- assertEq "and is the network's candidate" [key 3] (keysOf (candidates (env t0) st))
+    pure (a && b)
+
+testBounds :: IO Bool
+testBounds = do
+    let flooded = hear FromDHT [1 .. 40] emptyRelayState
+        full = hear FromContact [31 .. 38] (hear FromDHT [21 .. 28] (hear FromRelay [11 .. 18] emptyRelayState))
+        better = hear FromEntryCode [50] full
+        mine = hear FromUser [101 .. 120] full
+    a <- assertEq "one source fills at most its share" maxRelaysPerSource (length (rsKnown flooded))
+    b <- assertEq "at most the bound in all" maxKnownRelays (length (rsKnown full))
+    c <- assertEq "a more trusted source pushes out a less trusted one" (True, maxKnownRelays)
+            (key 50 `elem` keysOf (rsKnown better), length (rsKnown better))
+    d <- assertEq "the user's own are counted apart" (maxKnownRelays + maxEnteredRelays)
+            (length (rsKnown mine))
+    e <- assertEq "the result is storable" [True, True, True] (map relayStateValid [full, better, mine])
+    pure (and [a, b, c, d, e])
+
+testAddressKept :: IO Bool
+testAddressKept = do
+    let st = hear FromEntryCode [1] emptyRelayState
+        moved src = map krHost (rsKnown (hearRelay t0 src (heard "11.200.0.1" 1) st))
+    a <- assertEq "a less trusted source moves nothing" [["11.1.0.1"], ["11.1.0.1"]]
+            (map moved [FromRelay, FromContact])
+    b <- assertEq "an equal or better one does" [["11.200.0.1"], ["11.200.0.1"]]
+            (map moved [FromEntryCode, FromUser])
+    pure (a && b)
+
+testHosts :: IO Bool
+testHosts = do
+    let kept src h = length (rsKnown (hearRelay t0 src (heard h 1) emptyRelayState))
+    a <- assertEq "others cannot name loopback or junk" [0, 0, 0] (map (kept FromRelay) ["127.0.0.1", "::1", "a b"])
+    b <- assertEq "the user can name loopback" 1 (kept FromUser "127.0.0.1")
+    pure (a && b)
+
+testStale :: IO Bool
+testStale = do
+    let st = hear FromDHT [1] (hear FromUser [2] emptyRelayState)
+        later = hearRelay (t0 + 61 * day) FromDHT (relay 3) st
+    assertEq "not heard for 60 days is dropped, the user's stay" [key 2, key 3] (keysOf (rsKnown later))
+
+testFirstDraw :: IO Bool
+testFirstDraw = do
+    let st = hear FromEntryCode [1, 2, 3] emptyRelayState
+        d = decide (env t0) (Dice 4 (60 * day)) st
+    a <- assertEq "drawn by the dice" (Just (key 2), Just FirstDraw) (drawnKey (dcState d), dcDrew d)
+    b <- assertEq "life of 60 to 120 days, counted" (Just (t0 + 120 * day), [t0])
+            (drUntil <$> rsDrawn (dcState d), rsDraws (dcState d))
+    let again = at (t0 + day) (dcState d)
+    c <- assertEq "and kept" (Just (key 2), Nothing) (drawnKey (dcState again), dcDrew again)
+    e <- assertEq "nothing known, nothing drawn" NoRelay (dcChoice (at t0 emptyRelayState))
+    pure (and [a, b, c, e])
+
+testChoiceWins :: IO Bool
+testChoiceWins = do
+    let drawn = dcState (at t0 (hear FromEntryCode [1] emptyRelayState))
+        d = at t0 (hear FromUser [2] drawn)
+        chosen = case dcChoice d of
+            Chosen ks -> keysOf ks
+            _ -> []
+    a <- assertEq "the user's choice wins" [key 2] chosen
+    b <- assertEq "nothing is drawn" Nothing (dcDrew d)
+    pure (a && b)
+
+testOwnAndForbidden :: IO Bool
+testOwnAndForbidden = do
+    let st = hear FromEntryCode [1, 2] emptyRelayState
+        mine = decide (Env t0 [key 1] (const Nothing)) dice st
+        drawn = dcState (at t0 st)
+        banned = at t0 (forbidRelay (key 1) drawn)
+        all' = at t0 (forbidRelay (key 2) (dcState banned))
+    a <- assertEq "never itself" (Just (key 2)) (drawnKey (dcState mine))
+    b <- assertEq "a forbidden one is replaced at once" (Just (key 2), Just Unusable)
+            (drawnKey (dcState banned), dcDrew banned)
+    c <- assertEq "all forbidden" (NoRelay, Nothing) (dcChoice all', drawnKey (dcState all'))
+    pure (and [a, b, c])
+
+testProvisional :: IO Bool
+testProvisional = do
+    let linked = at t0 (hear FromContact [1] emptyRelayState)
+        other = at t0 (hear FromEntryCode [2] (dcState linked))
+        both = at t0 (hear FromEntryCode [1] (hear FromContact [1] emptyRelayState))
+    a <- assertEq "only a link: provisional, not counted" (Just True, [])
+            (provisionalOf linked, rsDraws (dcState linked))
+    b <- assertEq "replaced at the first other one" (Just (key 2), Just ProvisionalGivesWay, Just False)
+            (drawnKey (dcState other), dcDrew other, provisionalOf other)
+    c <- assertEq "also in an entry code: not provisional" (Just False) (provisionalOf both)
+    let many = hear FromContact [3 .. 9] (dcState other)
+    d <- assertEq "links are never candidates beside another" [key 2] (map krKey (candidates (env t0) many))
+    pure (and [a, b, c, d])
+  where
+    provisionalOf d = case dcChoice d of
+        Own _ p -> Just p
+        _ -> Nothing
+
+testMoreSources :: IO Bool
+testMoreSources = do
+    let first = dcState (at t0 (hear FromEntryCode [1] emptyRelayState))
+        one = hear FromRelay [2] first
+        two = hear FromDHT [3] one
+        early = at t0 two
+        redrawn = decide (env (t0 + day)) (Dice 2 0) two
+        later = at (t0 + 9 * day) (hear FromRelay [4] (dcState redrawn))
+    a <- assertEq "one further source: kept" Nothing (dcDrew (at (t0 + day) one))
+    b <- assertEq "within 24 hours: kept" Nothing (dcDrew early)
+    c <- assertEq "two further sources: drawn again" (Just (key 3), Just MoreSources)
+            (drawnKey (dcState redrawn), dcDrew redrawn)
+    d <- assertEq "once only" Nothing (dcDrew later)
+    pure (and [a, b, c, d])
+
+-- | Tries of relay 1 fail on each of these days after 't0'.
+failOn :: [Word64] -> RelayState -> RelayState
+failOn days st = List.foldl' (\s n -> relayFailed (t0 + n * day) (key 1) s) st days
+
+testAway :: IO Bool
+testAway = do
+    let first = dcState (at t0 (hear FromEntryCode [1, 2] emptyRelayState))
+        down = failOn [1, 2, 3] first
+        back = relayReached (t0 + 4 * day) (key 1) down
+        alone = failOn [1, 2, 3] (dcState (at t0 (hear FromEntryCode [1] emptyRelayState)))
+        gone = at (t0 + 8 * day) down
+        stayed = at (t0 + 20 * day) alone
+    a <- assertEq "not before 7 days" Nothing (dcDrew (at (t0 + 8 * day - 1) down))
+    b <- assertEq "replaced after 7 days away" (Just (key 2), Just LongAway) (drawnKey (dcState gone), dcDrew gone)
+    c <- assertEq "reached again: kept" Nothing (dcDrew (at (t0 + 20 * day) back))
+    d <- assertEq "with no other it stays" (Just (key 1), Nothing) (drawnKey (dcState stayed), dcDrew stayed)
+    pure (and [a, b, c, d])
+
+testAwayDays :: IO Bool
+testAwayDays = do
+    let first = dcState (at t0 (hear FromEntryCode [1, 2] emptyRelayState))
+        twice = failOn [1, 9] first
+        oneDay = relayFailed (t0 + day + 60) (key 1) (failOn [1, 1] first)
+        days st = fmap flDays (drFailing =<< rsDrawn st)
+    a <- assertEq "one failure, a week closed, one failure: kept" Nothing (dcDrew (at (t0 + 9 * day) twice))
+    b <- assertEq "days are counted, not tries" (Just 1, Just 2) (days oneDay, days twice)
+    c <- assertEq "a third day replaces it" (Just LongAway) (dcDrew (at (t0 + 10 * day) (failOn [10] twice)))
+    e <- assertEq "it is storable" True (relayStateValid twice)
+    pure (and [a, b, c, e])
+
+testDrawnAddress :: IO Bool
+testDrawnAddress = do
+    let first = dcState (at t0 (hear FromRelay [1] emptyRelayState))
+        hint src st = map krHost (rsKnown (hearRelay t0 src (heard "11.200.0.1" 1) st))
+    a <- assertEq "a drawn relay that answers is not moved" (replicate 4 ["11.1.0.1"])
+            (map (`hint` first) [FromRelay, FromDHT, FromContact, FromEntryCode])
+    b <- assertEq "one that fails is" (replicate 2 ["11.200.0.1"])
+            (map (`hint` failOn [1] first) [FromRelay, FromDHT])
+    c <- assertEq "the user and a newer code move it" (["11.200.0.1"], [["11.200.0.1"]])
+            ( hint FromUser first
+            , [ map krHost (rsKnown (hearNewerCode t0 (heard "11.200.0.1" 1) first)) ] )
+    d <- assertEq "one not drawn takes an equal source" ["11.200.0.1"]
+            (hint FromRelay (hear FromRelay [1] emptyRelayState))
+    pure (and [a, b, c, d])
+
+testFurtherCodes :: IO Bool
+testFurtherCodes = do
+    let code n st = holdCode (HeldCode (key (100 + n)) 1 (t0 + 90 * day)) (hear FromEntryCode [n] st)
+        first = dcState (at t0 (code 1 emptyRelayState))
+        drew st = dcDrew (at (t0 + day) st)
+    a <- assertEq "one further signer alone: kept" Nothing (drew (code 2 first))
+    b <- assertEq "a further signer and a relay's answer" (Just MoreSources)
+            (drew (hear FromRelay [30] (code 2 first)))
+    c <- assertEq "two further signers" (Just MoreSources) (drew (code 3 (code 2 first)))
+    d <- assertEq "the same signer again and a relay's answers: kept" Nothing
+            (drew (hear FromRelay [30, 31, 32] (code 1 first)))
+    e <- assertEq "once only" Nothing
+            (dcDrew (at (t0 + 9 * day) (code 4 (dcState (at (t0 + day) (code 3 (code 2 first)))))))
+    pure (and [a, b, c, d, e])
+
+testLife :: IO Bool
+testLife = do
+    let first = dcState (at t0 (hear FromEntryCode [1, 2] emptyRelayState))
+        over = at (t0 + 60 * day) first
+    a <- assertEq "kept to the end of its life" Nothing (dcDrew (at (t0 + 60 * day - 1) first))
+    b <- assertEq "then another" (Just (key 2), Just LifeOver) (drawnKey (dcState over), dcDrew over)
+    pure (a && b)
+
+-- | A relay that is knocked over again and again: every one drawn fails from
+-- the next day on.
+testKnockedOver :: IO Bool
+testKnockedOver = do
+    let start = hear FromRelay [11 .. 16] (hear FromEntryCode [1 .. 6] emptyRelayState)
+        step (st, days) n =
+            let now = t0 + n * day
+                failed = maybe st (\k -> relayFailed now k st) (drawnKey st)
+                d = at now failed
+            in (dcState d, maybe days (const (days ++ [n])) (dcDrew d))
+    assertEq "one in 24 hours, three in 30 days" [0, 8, 16, 30, 38, 46]
+        (snd (List.foldl' step (start, []) [0 .. 59]))
+
+testLimitTable :: IO Bool
+testLimitTable = do
+    let table =
+            [ ([], True), ([t0 - day + 1], False), ([t0 - day], True)
+            , ([t0 - 2 * day, t0 - 3 * day], True)
+            , ([t0 - 2 * day, t0 - 3 * day, t0 - 29 * day], False)
+            , ([t0 - 2 * day, t0 - 3 * day, t0 - 30 * day], True)
+            , ([t0 + 5 * day], False) ]
+    assertEq "draw limits" (map snd table) (map (drawAllowed t0 . fst) table)

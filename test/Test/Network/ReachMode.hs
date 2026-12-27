@@ -21,7 +21,7 @@ import System.Directory (createDirectoryIfMissing, removeFile)
 import System.FilePath ((</>))
 
 import Test.TUI.Contacts (withCounter)
-import Test.TUI.Sim.Util (addTestContact, addTestContactAt, mkTestState)
+import Test.TUI.Sim.Util (addTestContact, addTestContactAt, mkTestState, usePlaceholderRelay)
 import Test.Util (assertEq, getProjectTmpDir, strToBS)
 import UmbraVox.App.Shutdown (withDHTLock)
 import UmbraVox.App.Startup (addPersistentContact, markPersistentContactVerified)
@@ -402,6 +402,8 @@ testPrivateCard = do
             writeIORef (cfgAdvertisedEndpoints (asConfig st)) [InvEndpoint "198.51.100.7" 7853]
             writeIORef (cfgRelayEntries (asConfig st)) [relay]
             _ <- setRelayOnly st True
+            -- A card carries no loopback relay.
+            usePlaceholderRelay (asConfig st)
             mStore <- readIORef (cfgIdentityStore (asConfig st))
             link <- maybe (pure (Left "no store")) (\store -> contactCardURIFor st store False) mStore
             mCard <- either (const (pure Nothing)) (parseContactCardURI . fst) link

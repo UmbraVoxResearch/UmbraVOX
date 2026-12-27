@@ -206,13 +206,18 @@ round). Fixes follow 10d: part R in `build/test-tmp/interface-round/ui-round.md`
 | Part | State |
 |---|---|
 | A1, A2 relay protocol 2, relay side | drafted and reviewed, **not compiled** |
-| A3 app side: parking and joining moved to `App/` | client half drafted and reviewed; the rest being drafted |
-| B1 entry code, choice of the own relay, store payload 11 | drafted and reviewed, **not compiled** |
-| C1 card version 3, decision to accept at once | drafted and reviewed, **not compiled**, not wired in |
-| B2, C2, D, E, F | open |
+| A3 app side: parking and joining moved to `App/` | drafted and reviewed, **not compiled**; next to go in, with A1 and A2 |
+| B1 entry code, choice of the own relay, store payload 11 | **on `main`** with C1: build without warnings, 34 affected suites and the fast checks passed, five rules broken on purpose were each noticed; **the full `./uv test`, strict profile and lab have not run**. No screen reads an entry code yet (B2) |
+| C1 card version 3, decision to accept at once | **on `main`**; `App/CardDecision.hs` is not wired in and a card's relays are not dialled yet (C2) |
+| D reconnecting | drafted and reviewed, **not compiled** |
+| F server guide, service file, lab scenarios | drafted and reviewed, **no command tried yet** |
+| B2, C2, E | open |
 
-The drafts are local, in `build/test-tmp/step1/{a1,a3,b1}/` with a `wiring.md` each; if they are missing, STEP-1.md is enough to
-write them again. They break each other's callers and go in together. Between the parts come the fixes of part R above. A fault of
+A card now needs a relay or an advertised address; before, one with neither could work through the DHT. Until B2 gives
+every app its own relay, a user with neither cannot make a card: the app says so.
+
+The drafts are local, in `build/test-tmp/step1/{a1,a3,d,f}/` with a `wiring.md` each (`merge.md`: how a1 and a3 go onto the
+tree); if they are missing, STEP-1.md is enough to write them again. A1, A2 and A3 go in together, then D, then F. Between the parts come the fixes of part R above. A fault of
 the present relay code found in the review goes away with A1: closing a connection waits behind a send that a stalled peer blocks,
 so Lock or Quit can hang.
 

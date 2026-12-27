@@ -82,6 +82,10 @@ chat-wire
 cbor
 bip39
 uri-link
+card-decision
+relay-pick
+entry-code
+relay-store
 bootstrap-manifest
 bootstrap-runtime
 bootstrap-effect

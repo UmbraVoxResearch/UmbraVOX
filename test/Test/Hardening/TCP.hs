@@ -38,7 +38,7 @@ import Test.Harness
     , createClientPairWith, createNamedClientPairWith
     , handshakeClients, clientSend, clientRecv
     )
-import Test.TUI.Sim.Util (addTestContact, addTestContactAt, mkTestState)
+import Test.TUI.Sim.Util (addTestContact, addTestContactAt, mkTestState, withPlaceholderRelay)
 import UmbraVox.Network.LookupCache (clearLookupCache)
 import UmbraVox.App.Startup
     ( acceptPersistentContact, addPendingContact, addPersistentContact, markPersistentContactVerified )
@@ -1283,7 +1283,8 @@ testCardRequestViaReachRecord = do
                     -- address is what Bob publishes under the card's slot.
                     Just store <- readIORef (cfgIdentityStore bobCfg)
                     writeIORef (cfgAdvertisedEndpoints bobCfg) []
-                    uri <- either (const "") fst <$> contactCardURIFor bob store False
+                    uri <- either (const "") fst
+                        <$> withPlaceholderRelay bobCfg (contactCardURIFor bob store False)
                     writeIORef (cfgAdvertisedEndpoints bobCfg) [InvEndpoint "127.0.0.1" (fromIntegral chatPort)]
                     rBob <- startDHTWith bobDm (defaultDHTServiceConfig bobDhtPort)
                             { dscBootstrapNodes = bootstrap } Nothing Nothing
@@ -1366,7 +1367,8 @@ testLearnedAddressPublished = do
                     -- Nothing advertised: the card carries no address, and
                     -- the learning round has its consents.
                     writeIORef (cfgAdvertisedEndpoints bobCfg) []
-                    uri <- either (const "") fst <$> contactCardURIFor bob store False
+                    uri <- either (const "") fst
+                        <$> withPlaceholderRelay bobCfg (contactCardURIFor bob store False)
                     rBob <- startDHTWith bobDm (defaultDHTServiceConfig bobDhtPort)
                             { dscBootstrapNodes = bootstrap } Nothing Nothing
                     rAlice <- startDHTWith aliceDm (defaultDHTServiceConfig aliceDhtPort)
@@ -1662,7 +1664,7 @@ testNewCardKeepsContacts = do
             >>= either (ioError . userError . show) pure
         old <- bobCard bob port
         before <- fmap piCaps <$> presenceInputs (asConfig bob)
-        new <- either (const "") fst <$> contactCardURIFor bob store True
+        new <- either (const "") fst <$> withPlaceholderRelay (asConfig bob) (contactCardURIFor bob store True)
         after <- fmap piCaps <$> presenceInputs (asConfig bob)
         dial alice port
         still <- waitForSessionCount bob 1 10000

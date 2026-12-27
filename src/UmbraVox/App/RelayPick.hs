@@ -1,0 +1,521 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- | Which relay is this user's own: the relays known, where each was heard
+-- of, and the rules for drawing one.  Pure: time and random values are
+-- arguments, and nothing is stored or dialled here.
+--
+-- A relay the user entered is the user's choice and nothing is drawn.
+-- Otherwise one is drawn among the relays of entry codes, other relays and
+-- the DHT, one candidate per network.  A relay named only by a contact or a
+-- link is taken provisionally while there is no other.
+--
+-- Times are POSIX seconds.
+module UmbraVox.App.RelayPick
+    ( -- * What is known
+      RelaySource(..)
+    , KnownRelay(..)
+    , DrawnRelay(..)
+    , Failing(..)
+    , HeldCode(..)
+    , RelayState(..)
+    , emptyRelayState
+    , Heard(..)
+      -- * Bounds
+    , maxKnownRelays
+    , maxEnteredRelays
+    , maxForbiddenRelays
+    , maxHeldCodes
+    , maxRelaysPerSource
+    , maxRelaysPerNetwork
+    , maxPastDraws
+    , relayStaleAfter
+    , relayAwayLimit
+    , relayAwayDays
+    , relayLifeShortest
+    , relayLifeLongest
+    , relayStateValid
+      -- * Changes
+    , hearRelay
+    , hearNewerCode
+    , forbidRelay
+    , removeRelay
+    , holdCode
+    , relayReached
+    , relayFailed
+      -- * Drawing
+    , RelayNet(..)
+    , relayNetwork
+    , Env(..)
+    , Dice(..)
+    , Choice(..)
+    , DrawReason(..)
+    , Decision(..)
+    , candidates
+    , provisionalCandidates
+    , drawAllowed
+    , decide
+    ) where
+
+import Data.ByteString (ByteString)
+import qualified Data.ByteString as BS
+import Data.Char (toLower)
+import Data.List (find, maximumBy, nub, nubBy, sort, sortOn, (\\))
+import Data.Maybe (fromMaybe, isJust, listToMaybe)
+import Data.Ord (Down(..), comparing)
+import Data.Word (Word16, Word64)
+
+import UmbraVox.Identity.Bootstrap (classifyHost)
+import UmbraVox.Identity.HostClass (parseIPv4, parseIPv6)
+
+-- | Where a relay was heard of, the most trusted first.
+data RelaySource
+    = FromUser        -- ^ entered by the user
+    | FromEntryCode
+    | FromRelay       -- ^ told by a relay
+    | FromDHT
+    | FromContact     -- ^ named by a contact or a link
+    deriving stock (Eq, Ord, Show, Enum, Bounded)
+
+data KnownRelay = KnownRelay
+    { krHost     :: !String
+    , krPort     :: !Word16
+    , krKey      :: !ByteString     -- ^ 32 bytes; what identifies the relay
+    , krAnnounce :: !ByteString     -- ^ 32 bytes, zeros if unknown
+    , krSources  :: ![RelaySource]  -- ^ not empty, ascending
+    , krFirst    :: !Word64
+    , krLast     :: !Word64         -- ^ last heard of or reached
+    } deriving stock (Eq, Show)
+
+data DrawnRelay = DrawnRelay
+    { drKey     :: !ByteString
+    , drDrawn   :: !Word64
+    , drUntil   :: !Word64
+    , drFailing :: !(Maybe Failing) -- ^ set while every try has failed
+    } deriving stock (Eq, Show)
+
+-- | The tries that failed since the last one that succeeded.
+data Failing = Failing
+    { flSince   :: !Word64  -- ^ the first one
+    , flDays    :: !Int     -- ^ days with a failed try, 1 to 255
+    , flLastDay :: !Word64  -- ^ the last such day, counted from 1970
+    } deriving stock (Eq, Show)
+
+-- | An entry code taken before: what tells an older one from a newer one.
+data HeldCode = HeldCode
+    { hcSigner   :: !ByteString
+    , hcSequence :: !Word64
+    , hcExpires  :: !Word64
+    } deriving stock (Eq, Show)
+
+data RelayState = RelayState
+    { rsKnown        :: ![KnownRelay]
+    , rsDrawn        :: !(Maybe DrawnRelay)
+    , rsDraws        :: ![Word64]       -- ^ counted draws, newest first
+    , rsForbidden    :: ![ByteString]   -- ^ relay keys, newest first
+    , rsFirstSources :: ![RelaySource]  -- ^ sources known at the first draw
+    , rsFirstSigners :: ![ByteString]   -- ^ entry code signers at the first draw
+    , rsRedrawn      :: !Bool           -- ^ drawn again for further sources
+    , rsCodes        :: ![HeldCode]     -- ^ newest first
+    } deriving stock (Eq, Show)
+
+emptyRelayState :: RelayState
+emptyRelayState = RelayState [] Nothing [] [] [] [] False []
+
+-- | A relay as somebody names it.
+data Heard = Heard
+    { hdHost     :: !String
+    , hdPort     :: !Word16
+    , hdKey      :: !ByteString
+    , hdAnnounce :: !ByteString
+    } deriving stock (Eq, Show)
+
+maxKnownRelays, maxEnteredRelays, maxForbiddenRelays, maxHeldCodes :: Int
+maxKnownRelays = 20     -- ^ besides those the user entered
+maxEnteredRelays = 8
+maxForbiddenRelays = 32
+maxHeldCodes = 4
+
+maxRelaysPerSource, maxRelaysPerNetwork, maxPastDraws :: Int
+maxRelaysPerSource = 8
+maxRelaysPerNetwork = 2
+maxPastDraws = 3
+
+relayAwayDays :: Int
+relayAwayDays = 3
+
+day, relayStaleAfter, relayAwayLimit, relayLifeShortest, relayLifeLongest :: Word64
+day = 86400
+relayStaleAfter = 60 * day
+relayAwayLimit = 7 * day
+relayLifeShortest = 60 * day
+relayLifeLongest = 120 * day
+
+------------------------------------------------------------------------
+-- Networks
+
+-- | One network: an IPv4 \/16, an IPv6 \/32, or a name not resolved.
+data RelayNet = Net4 !Int !Int | Net6 !Int !Int | NetName !String
+    deriving stock (Eq, Show)
+
+-- | @resolve@ gives the address of a name when it is known.
+relayNetwork :: (String -> Maybe String) -> String -> RelayNet
+relayNetwork resolve name = fromMaybe (NetName plain) (addressNet (fromMaybe plain (resolve plain)))
+  where
+    plain = reverse (dropWhile (== '.') (reverse (map toLower name)))
+
+addressNet :: String -> Maybe RelayNet
+addressNet host = case (parseIPv4 host, parseIPv6 host) of
+    (Just (a : b : _), _) -> Just (Net4 a b)
+    (_, Just gs) -> Just (groupsNet gs)
+    _ -> Nothing
+
+-- | A mapped, NAT64 or 6to4 address is in the network of its IPv4 address.
+groupsNet :: [Int] -> RelayNet
+groupsNet gs = case gs of
+    [0, 0, 0, 0, 0, 0xffff, g, _] -> v4 g
+    [0x64, 0xff9b, 0, 0, 0, 0, g, _] -> v4 g
+    0x2002 : g : _ -> v4 g
+    a : b : _ -> Net6 a b
+    _ -> Net6 0 0
+  where
+    v4 g = Net4 (g `div` 256) (g `mod` 256)
+
+------------------------------------------------------------------------
+-- Changes
+
+entered, drawableSource :: KnownRelay -> Bool
+entered k = FromUser `elem` krSources k
+drawableSource k = any (/= FromContact) (krSources k)
+
+provisional :: KnownRelay -> Bool
+provisional k = krSources k == [FromContact]
+
+best :: KnownRelay -> RelaySource
+best k = fromMaybe FromContact (listToMaybe (krSources k))
+
+printable :: String -> Bool
+printable h = not (null h) && length h <= 253 && all (\c -> c > ' ' && c <= '~') h
+
+-- | A host the user typed may be any address; one heard from others must
+-- pass the rules of a signed list.
+heardValid :: RelaySource -> Heard -> Bool
+heardValid src h =
+    BS.length (hdKey h) == 32 && BS.length (hdAnnounce h) == 32 && hdPort h >= 1
+        && printable (hdHost h) && (src == FromUser || classifyHost (hdHost h) /= Nothing)
+
+-- | Note a relay.  One that does not fit the bounds is left out.  Entering a
+-- relay lifts an earlier ban on it.
+hearRelay :: Word64 -> RelaySource -> Heard -> RelayState -> RelayState
+hearRelay = hearWith False
+
+-- | A relay of an entry code newer than the one held of its signer: unlike
+-- another hint it may move the drawn relay while that one still answers.
+hearNewerCode :: Word64 -> Heard -> RelayState -> RelayState
+hearNewerCode now = hearWith True now FromEntryCode
+
+hearWith :: Bool -> Word64 -> RelaySource -> Heard -> RelayState -> RelayState
+hearWith newer now src h st0
+    | not (heardValid src h) = st0
+    | otherwise = noteRelay newer now src h (liftBan src (hdKey h) (dropStale now st0))
+
+liftBan :: RelaySource -> ByteString -> RelayState -> RelayState
+liftBan src key st
+    | src == FromUser = st { rsForbidden = filter (/= key) (rsForbidden st) }
+    | otherwise = st
+
+noteRelay :: Bool -> Word64 -> RelaySource -> Heard -> RelayState -> RelayState
+noteRelay newer now src h st = case find ((== hdKey h) . krKey) (rsKnown st) of
+    Nothing -> addNew (KnownRelay (hdHost h) (hdPort h) (hdKey h) (hdAnnounce h) [src] now now) st
+    Just old
+        | src == FromUser && not (entered old) && enteredCount st >= maxEnteredRelays -> st
+        | otherwise -> st { rsKnown = map (mergeSame newer now src h st) (rsKnown st) }
+
+mergeSame :: Bool -> Word64 -> RelaySource -> Heard -> RelayState -> KnownRelay -> KnownRelay
+mergeSame newer now src h st k
+    | krKey k == hdKey h = merge (mayMove newer src st k) now src h k
+    | otherwise = k
+
+-- | Whether a hint may change where a known relay is.  The drawn relay is
+-- moved by the user, by a newer entry code, or by anybody once it fails;
+-- any other relay by a source at least as trusted as its best one.
+mayMove :: Bool -> RelaySource -> RelayState -> KnownRelay -> Bool
+mayMove newer src st k
+    | isDrawn st k && not (entered k) = src == FromUser || newer || failing
+    | otherwise = src <= best k
+  where
+    failing = maybe False (isJust . drFailing) (rsDrawn st)
+
+merge :: Bool -> Word64 -> RelaySource -> Heard -> KnownRelay -> KnownRelay
+merge moves now src h k
+    | moves = seen { krHost = hdHost h, krPort = hdPort h, krAnnounce = announce (hdAnnounce h) }
+    | otherwise = seen { krAnnounce = if unknown (krAnnounce k) then hdAnnounce h else krAnnounce k }
+  where
+    seen = k { krSources = sort (nub (src : krSources k)), krLast = max now (krLast k) }
+    unknown = BS.all (== 0)
+    announce new = if unknown new then krAnnounce k else new
+
+enteredCount :: RelayState -> Int
+enteredCount = length . filter entered . rsKnown
+
+addNew :: KnownRelay -> RelayState -> RelayState
+addNew k st
+    | entered k = if enteredCount st < maxEnteredRelays then appended st else st
+    | full ((== best k) . best) maxRelaysPerSource = st
+    | full sameNet maxRelaysPerNetwork = pushOut sameNet
+    | length others < maxKnownRelays = appended st
+    | otherwise = pushOut (const True)
+  where
+    others = filter (not . entered) (rsKnown st)
+    full among most = length (filter among others) >= most
+    net = relayNetwork (const Nothing) . krHost
+    sameNet = (== net k) . net
+    appended s = s { rsKnown = rsKnown s ++ [k] }
+    pushOut among = maybe st (\v -> appended (removeRelay (krKey v) st)) (victim among k st)
+
+-- | The relay among those given that a more trusted new one may push out:
+-- never the drawn one.
+victim :: (KnownRelay -> Bool) -> KnownRelay -> RelayState -> Maybe KnownRelay
+victim among new st = case filter lower (rsKnown st) of
+    [] -> Nothing
+    vs -> Just (maximumBy (comparing (\v -> (best v, Down (krLast v)))) vs)
+  where
+    lower v = among v && not (entered v) && not (isDrawn st v) && best v > best new
+
+isDrawn :: RelayState -> KnownRelay -> Bool
+isDrawn st k = fmap drKey (rsDrawn st) == Just (krKey k)
+
+dropStale :: Word64 -> RelayState -> RelayState
+dropStale now st = st { rsKnown = filter fresh (rsKnown st) }
+  where
+    fresh k = entered k || isDrawn st k || now < krLast k + relayStaleAfter
+
+forbidRelay :: ByteString -> RelayState -> RelayState
+forbidRelay key st
+    | BS.length key /= 32 = st
+    | otherwise = st { rsForbidden = take maxForbiddenRelays (key : filter (/= key) (rsForbidden st)) }
+
+removeRelay :: ByteString -> RelayState -> RelayState
+removeRelay key st = st
+    { rsKnown = filter ((/= key) . krKey) (rsKnown st)
+    , rsDrawn = if fmap drKey (rsDrawn st) == Just key then Nothing else rsDrawn st }
+
+-- | Keep the newest code of a signer; an older one changes nothing.
+holdCode :: HeldCode -> RelayState -> RelayState
+holdCode c st
+    | any newer (rsCodes st) = st
+    | otherwise = st { rsCodes = take maxHeldCodes (c : filter ((/= hcSigner c) . hcSigner) (rsCodes st)) }
+  where
+    newer old = hcSigner old == hcSigner c && hcSequence old > hcSequence c
+
+relayReached :: Word64 -> ByteString -> RelayState -> RelayState
+relayReached now key st = st
+    { rsKnown = [ if krKey k == key then k { krLast = max now (krLast k) } else k | k <- rsKnown st ]
+    , rsDrawn = fmap (\d -> if drKey d == key then d { drFailing = Nothing } else d) (rsDrawn st) }
+
+-- | A try failed while this computer had a network.
+relayFailed :: Word64 -> ByteString -> RelayState -> RelayState
+relayFailed now key st = st { rsDrawn = fmap note (rsDrawn st) }
+  where
+    note d
+        | drKey d == key = d { drFailing = Just (failedAgain now (drFailing d)) }
+        | otherwise = d
+
+failedAgain :: Word64 -> Maybe Failing -> Failing
+failedAgain now Nothing = Failing now 1 (now `div` day)
+failedAgain now (Just f)
+    | now `div` day > flLastDay f = f { flDays = min 255 (flDays f + 1), flLastDay = now `div` day }
+    | otherwise = f
+
+------------------------------------------------------------------------
+-- Drawing
+
+data Env = Env
+    { envNow     :: !Word64
+    , envOwnKeys :: ![ByteString]               -- ^ this app's own relay keys
+    , envResolve :: !(String -> Maybe String)   -- ^ addresses of names, as known
+    }
+
+-- | Two independent uniform random values.
+data Dice = Dice { dicePick :: !Word64, diceLife :: !Word64 }
+
+data Choice
+    = Chosen ![KnownRelay]     -- ^ the user's own
+    | Own !KnownRelay !Bool    -- ^ drawn; 'True' while provisional
+    | NoRelay
+    deriving stock (Eq, Show)
+
+data DrawReason
+    = FirstDraw
+    | Unusable             -- ^ forbidden, or this app itself
+    | ProvisionalGivesWay
+    | LongAway
+    | LifeOver
+    | MoreSources
+    deriving stock (Eq, Show)
+
+data Decision = Decision
+    { dcState  :: !RelayState
+    , dcChoice :: !Choice
+    , dcDrew   :: !(Maybe DrawReason)  -- ^ set when a relay was drawn
+    } deriving stock (Eq, Show)
+
+usable :: Env -> RelayState -> KnownRelay -> Bool
+usable env st k = krKey k `notElem` envOwnKeys env && krKey k `notElem` rsForbidden st
+
+-- | One relay per network: the most trusted, then the longest known, so
+-- that further addresses in one network never add a chance.
+onePerNetwork :: Env -> [KnownRelay] -> [KnownRelay]
+onePerNetwork env = nubBy sameNet . sortOn (\k -> (best k, krFirst k, krKey k))
+  where
+    net = relayNetwork (envResolve env) . krHost
+    sameNet a b = net a == net b
+
+candidates, provisionalCandidates :: Env -> RelayState -> [KnownRelay]
+candidates env st = onePerNetwork env [ k | k <- rsKnown st, usable env st k, drawableSource k ]
+provisionalCandidates env st = onePerNetwork env [ k | k <- rsKnown st, usable env st k, provisional k ]
+
+-- | At most one draw in 24 hours and three in 30 days.
+drawAllowed :: Word64 -> [Word64] -> Bool
+drawAllowed now draws = within day == 0 && within (30 * day) < 3
+  where
+    within span' = length (filter (\t -> now < t + span') draws)
+
+sourcesKnown :: Env -> RelayState -> [RelaySource]
+sourcesKnown env st =
+    sort (nub [ s | k <- rsKnown st, usable env st k, s <- krSources k, s /= FromContact ])
+
+decide :: Env -> Dice -> RelayState -> Decision
+decide env dice st = case filter (\k -> entered k && usable env st k) (rsKnown st) of
+    [] -> maybe (draw env dice FirstDraw Nothing st) (reconsider env dice st) (drawnOf st)
+    own -> Decision st (Chosen own) Nothing
+
+drawnOf :: RelayState -> Maybe (DrawnRelay, KnownRelay)
+drawnOf st = do
+    d <- rsDrawn st
+    k <- find ((== drKey d) . krKey) (rsKnown st)
+    pure (d, k)
+
+reconsider :: Env -> Dice -> RelayState -> (DrawnRelay, KnownRelay) -> Decision
+reconsider env dice st (d, k) = case reasonToDraw env st d k of
+    Just why | unlimited why k || drawAllowed (envNow env) (rsDraws st) -> draw env dice why (Just k) st
+    _ -> keep st k
+
+keep :: RelayState -> KnownRelay -> Decision
+keep st k = Decision st (Own k (provisional k)) Nothing
+
+unlimited :: DrawReason -> KnownRelay -> Bool
+unlimited why k = why `elem` [Unusable, ProvisionalGivesWay] || provisional k
+
+reasonToDraw :: Env -> RelayState -> DrawnRelay -> KnownRelay -> Maybe DrawReason
+reasonToDraw env st d k = listToMaybe
+    [ why
+    | (why, True) <-
+        [ (Unusable, not (usable env st k))
+        , (ProvisionalGivesWay, provisional k && not (null (candidates env st)))
+        , (LongAway, maybe False (away (envNow env)) (drFailing d))
+        , (LifeOver, envNow env >= drUntil d)
+        , (MoreSources, furtherSources env st k)
+        ]
+    ]
+
+away :: Word64 -> Failing -> Bool
+away now f = now >= flSince f + relayAwayLimit && flDays f >= relayAwayDays
+
+furtherSources :: Env -> RelayState -> KnownRelay -> Bool
+furtherSources env st k =
+    not (rsRedrawn st) && not (provisional k) && furtherCount env st >= 2
+
+-- | What was not known at the first draw: each kind of source once, and each
+-- further entry code signer, since the user entered that code.
+furtherCount :: Env -> RelayState -> Int
+furtherCount env st = length kinds + max 0 (length signers - counted)
+  where
+    kinds = sourcesKnown env st \\ rsFirstSources st
+    signers = map hcSigner (rsCodes st) \\ rsFirstSigners st
+    -- The first code is counted by its kind, or was there at the first draw.
+    counted
+        | FromEntryCode `elem` kinds = 1
+        | null (rsFirstSigners st) && FromEntryCode `elem` rsFirstSources st = 1
+        | otherwise = 0
+
+-- | Draw for @why@.  A relay that is away or at the end of its life is not
+-- drawn again while there is another; with no other it stays.
+draw :: Env -> Dice -> DrawReason -> Maybe KnownRelay -> RelayState -> Decision
+draw env dice why current st = case pick (dicePick dice) (filter other pool) of
+    Just k -> Decision (drawnState env dice why k st) (Own k (provisional k)) (Just why)
+    Nothing -> nothingToDraw env current st
+  where
+    pool = case candidates env st of
+        [] -> provisionalCandidates env st
+        cs -> cs
+    other k = why `notElem` [LongAway, LifeOver] || Just (krKey k) /= fmap krKey current
+
+nothingToDraw :: Env -> Maybe KnownRelay -> RelayState -> Decision
+nothingToDraw env current st = case current of
+    Just k | usable env st k -> keep st k
+    _ -> Decision st { rsDrawn = Nothing } NoRelay Nothing
+
+pick :: Word64 -> [a] -> Maybe a
+pick _ [] = Nothing
+pick r xs = listToMaybe (drop (fromIntegral (r `mod` fromIntegral (length xs))) xs)
+
+-- | A provisional draw is not counted.
+drawnState :: Env -> Dice -> DrawReason -> KnownRelay -> RelayState -> RelayState
+drawnState env dice why k st
+    | provisional k = st { rsDrawn = Just new }
+    | otherwise = st
+        { rsDrawn = Just new
+        , rsDraws = take maxPastDraws (envNow env : rsDraws st)
+        , rsFirstSources = if null (rsFirstSources st) then sourcesKnown env st else rsFirstSources st
+        , rsFirstSigners =
+            if null (rsFirstSources st) then map hcSigner (rsCodes st) else rsFirstSigners st
+        , rsRedrawn = rsRedrawn st || why == MoreSources }
+  where
+    new = DrawnRelay (krKey k) (envNow env) (envNow env + life) Nothing
+    life = relayLifeShortest + diceLife dice `mod` (relayLifeLongest - relayLifeShortest + 1)
+
+------------------------------------------------------------------------
+-- What may be stored
+
+ascending :: Ord a => [a] -> Bool
+ascending xs = and (zipWith (<) xs (drop 1 xs))
+
+distinct :: Eq a => [a] -> Bool
+distinct xs = length (nub xs) == length xs
+
+knownValid :: KnownRelay -> Bool
+knownValid k =
+    all ((== 32) . BS.length) [krKey k, krAnnounce k] && krPort k >= 1 && printable (krHost k)
+        && not (null (krSources k)) && ascending (krSources k)
+
+-- | The bounds and shape of a state; the per-source and per-network limits
+-- are rules for adding and are not checked here.
+relayStateValid :: RelayState -> Bool
+relayStateValid st = and
+    [ knownListValid st
+    , maybe True (drawnValid st) (rsDrawn st)
+    , length (rsDraws st) <= maxPastDraws
+    , length (rsForbidden st) <= maxForbiddenRelays
+    , all ((== 32) . BS.length) (rsForbidden st) && distinct (rsForbidden st)
+    , ascending (rsFirstSources st)
+    , signersValid (rsFirstSigners st)
+    , codesValid (rsCodes st)
+    ]
+
+drawnValid :: RelayState -> DrawnRelay -> Bool
+drawnValid st d = drKey d `elem` map krKey (rsKnown st) && maybe True failingValid (drFailing d)
+  where
+    failingValid f = flDays f >= 1 && flDays f <= 255 && flLastDay f >= flSince f `div` day
+
+signersValid :: [ByteString] -> Bool
+signersValid ss = length ss <= maxHeldCodes && all ((== 32) . BS.length) ss && distinct ss
+
+knownListValid :: RelayState -> Bool
+knownListValid st =
+    all knownValid known && distinct (map krKey known)
+        && enteredCount st <= maxEnteredRelays && length known - enteredCount st <= maxKnownRelays
+  where
+    known = rsKnown st
+
+codesValid :: [HeldCode] -> Bool
+codesValid cs =
+    length cs <= maxHeldCodes && all ((== 32) . BS.length . hcSigner) cs && distinct (map hcSigner cs)

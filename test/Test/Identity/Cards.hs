@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: Apache-2.0
--- | Tests for the personal cards in the identity store (payload version 10).
+-- | Tests for the personal cards in the identity store (payload versions 10 on).
 module Test.Identity.Cards (runTests) where
 
 import Control.Exception (IOException, try)
@@ -18,7 +18,7 @@ import qualified UmbraVox.Crypto.Generated.FFI.GCM as GCMFFI
 import UmbraVox.Crypto.SecureBytes (fromByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..), generateIdentityKey)
 import UmbraVox.Identity.BootstrapStore (emptyBootstrap)
-import UmbraVox.Identity.Card (currentCardMinute)
+import UmbraVox.Identity.Card (CardRelay(..), currentCardMinute)
 import UmbraVox.Identity.CardLease (identityStoreLiveCardToken, issueCardDates)
 import UmbraVox.Identity.Cards
 import UmbraVox.Identity.Pin (Fingerprint(..), fingerprintFromBytes)
@@ -46,6 +46,7 @@ runTests = do
         , testReset (dir </> "reset.store") identity
         , testResetWithoutCards (dir </> "plain.store") identity
         , testNewerVersion (dir </> "newer") identity
+        , testTerms (dir </> "terms.store") identity
         ]
     _ <- try (removeDirectoryRecursive dir) :: IO (Either IOException ())
     pure (and results)
@@ -71,7 +72,8 @@ day = 24 * 60
 
 -- | A live reusable card made at minute @made@ for 14 days.
 cardAt :: Int -> Word32 -> OwnCard
-cardAt n made = OwnCard (tok n) ("card " ++ show n) CardReusable made (made + 14 * day) CardLive
+cardAt n made =
+    OwnCard (tok n) ("card " ++ show n) CardReusable made (made + 14 * day) CardLive (CardTerms True [])
 
 cancelled :: OwnCard -> OwnCard
 cancelled c = c { ocState = CardCancelled }
@@ -156,7 +158,7 @@ testVersion9Loads path identity = do
     saved <- identityStoreSetSetting store "name" (Just (strToBS "n"))
     version <- versionOnDisk path
     again <- opened path >>= identityStoreCardToken
-    b <- assertEq "the next save writes version 10 with the token" (Right (), Just 10, general)
+    b <- assertEq "the next save writes version 11 with the token" (Right (), Just 11, general)
         (saved, version, again)
     pure (a && b)
 
@@ -180,7 +182,7 @@ testAddRules = do
         add now token n = addCard now general token n
         live = [ cardAt n 1000 | n <- [1 .. 7] ]
     a <- assertEq "a new card is live, its expiry fixed from its making"
-        (Right [OwnCard (tok 1) "Anna" CardOneUse 1000 (1000 + 7 * day) CardLive])
+        (Right [OwnCard (tok 1) "Anna" CardOneUse 1000 (1000 + 7 * day) CardLive (CardTerms False [])])
         (add 1000 (tok 1) new [])
     b <- assertEq "an eighth live card is refused" (Left CardTooManyLive) (add 1000 (tok 8) new live)
     let oneCancelled = cancelled (cardAt 1 1000) : drop 1 live
@@ -386,17 +388,44 @@ testResetWithoutCards path identity = do
     assertEq "reset with no card makes none" (True, BS.empty, []) (either (const False) (const True) r, token, cards)
 
 -- | A payload of a later version: refused, nothing written.  A program that
--- knows version 9 does the same with version 10.
+-- knows version 10 does the same with version 11.
 testNewerVersion :: FilePath -> IdentityKey -> IO Bool
 testNewerVersion dir identity = do
     createDirectoryIfMissing True dir
     let path = dir </> "identity.store"
     payload <- v10 identity general [cardAt 1 1000]
-    blob <- storeFile (BS.cons 11 (BS.drop 1 payload))
+    blob <- storeFile (BS.cons 12 (BS.drop 1 payload))
     BS.writeFile path blob
     r <- open path
     after <- BS.readFile path
     left <- listDirectory dir
     assertEq "a newer version is refused and left byte for byte"
-        (Just (StoreUnsupportedVersion 11), True, ["identity.store"])
+        (Just (StoreUnsupportedVersion 12), True, ["identity.store"])
         (either Just (const Nothing) r, after == blob, left)
+
+-- | The tick and the relays of a card: the defaults, the round trip of
+-- version 11, what version 10 cards open with, and bad ones refused.
+testTerms :: FilePath -> IdentityKey -> IO Bool
+testTerms path identity = do
+    let relay n = CardRelay "relay.example" 443 (BS.replicate 32 n) (BS.replicate 32 0)
+        terms = CardTerms True [relay 1, relay 2]
+        card = (cardAt 1 1000) { ocKind = CardOneUse, ocTerms = terms }
+        section = encodeCardsV11 [card]
+    a <- assertEq "one person is not asked, several are" (False, True)
+            (askByDefault CardOneUse, askByDefault CardReusable)
+    b <- assertEq "version 11 round trip" (Just ([card], BS.empty)) (decodeCardsV11 general section)
+    c <- assertEq "every truncation is refused" True
+            (all (\n -> decodeCardsV11 general (BS.take n section) == Nothing) [0 .. BS.length section - 1])
+    let bad ts = decodeCardsV11 general (encodeCardsV11 [card { ocTerms = CardTerms True ts }])
+    d <- assertEq "three relays, one key twice, a bad host, a short key, port 0" (replicate 5 Nothing)
+            (map bad [ map relay [1, 2, 3], [relay 1, relay 1], [(relay 1) { crHost = "a b" }]
+                     , [(relay 1) { crKey = BS.empty }], [(relay 1) { crPort = 0 }] ])
+    store <- fresh path identity
+    now <- currentCardMinute
+    made <- identityStoreNewCardWith store now (NewCard "Anna" CardOneUse 7) terms
+    kept <- opened path >>= identityStoreCards
+    e <- assertEq "kept across an unlock" (True, [terms]) (either (const False) (const True) made, map ocTerms kept)
+    old <- decodeStorePayloadV10 =<< v10 identity general [card]
+    f <- assertEq "a version 10 card opens ticked, with no relays" (Just [CardTerms True []])
+            (map ocTerms . snd <$> old)
+    pure (and [a, b, c, d, e, f])

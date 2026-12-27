@@ -25,6 +25,7 @@ import System.Posix.Files (fileMode, getFileStatus)
 
 import Test.Protocol.QRDecode (decodeSymbol)
 import Test.TUI.Contacts hiding (runTests)
+import Test.TUI.Sim.Util (usePlaceholderRelay)
 import Test.Util (assertEq, getProjectTmpDir, withLoopback)
 import UmbraVox.App.Options (Options(..), currentOptions, setOptions)
 import UmbraVox.Identity.Card (cardMaxSize)
@@ -54,6 +55,7 @@ withShare name display act = do
     removePathForcibly dir
     createDirectoryIfMissing True dir
     writeIORef (cfgDisplayName (asConfig (pSt me))) display
+    usePlaceholderRelay (asConfig (pSt me))
     bracket currentOptions setOptions $ \saved -> do
         setOptions saved { optData = Just dir }
         runRuntimeCommand (pSt me) CmdShowContactCard

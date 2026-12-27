@@ -209,7 +209,7 @@ dhtPort3 = 19475
 -- case of review R03).
 cardOf :: BS.ByteString -> BS.ByteString -> BS.ByteString -> IO ContactCard
 cardOf seed xPub tok = do
-    mCard <- signContactCard seed xPub tok (CardDates 1 1441) Nothing []
+    mCard <- signContactCard seed xPub tok (CardDates 1 1441) Nothing [InvEndpoint "card.example" 443]
     maybe (ioError (userError "cardOf: not signed")) pure mCard
 
 -- | The slot capability: 32 bytes, the same for the same card, another one

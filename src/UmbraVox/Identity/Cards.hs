@@ -10,12 +10,22 @@
 --
 -- > count (1) || per card: token (16) || labelLen (1) || label || kind (1)
 -- > || made (4) || until (4) || state (1) [ || usedBy (32) || usedAt (4) || triedAgain (1) ]
+-- > [ || askFirst (1) || relayCount (1) || per relay: hostLen (1) || host || port (2)
+-- >                                                 || key (32) || announce (32) ]
+--
+-- The last bracket is in payload version 11 and not in version 10, whose
+-- cards open with "Ask me first" on and no relays, which is how they
+-- behaved.
 --
 -- State: 0 live, 1 used, 2 cancelled, 3 used before a reset.  The part in
 -- brackets follows a used card (1 or 3) only.
 module UmbraVox.Identity.Cards
     ( OwnCard(..)
     , CardKind(..)
+    , CardTerms(..)
+    , askByDefault
+    , defaultTerms
+    , cardDefaultDays
     , CardState(..)
     , NewCard(..)
     , CardRefusal(..)
@@ -36,12 +46,15 @@ module UmbraVox.Identity.Cards
     , freshCardToken
     , addCard
     , addCardKeeping
+    , addCardWith
     , cancelCard
     , cancelAllCards
     , deleteCard
       -- * Encoding
     , encodeCards
     , decodeCards
+    , encodeCardsV11
+    , decodeCardsV11
     ) where
 
 import Control.Monad (guard)
@@ -52,11 +65,28 @@ import Data.List (find)
 import qualified Data.Set as Set
 import Data.Word (Word32, Word8)
 
-import UmbraVox.Identity.Card (cardClockToleranceMinutes, cardMaxLifetimeMinutes)
+import UmbraVox.Identity.Card
+    ( CardKind(..), CardRelay(..), cardClockToleranceMinutes, cardMaxLifetimeMinutes, cardMaxRelays
+    , cardRelaysValid )
 import UmbraVox.Identity.Pin (Fingerprint(..), fingerprintFromBytes, sanitizeDisplayName)
 
-data CardKind = CardOneUse | CardReusable
-    deriving stock (Eq, Show)
+-- | What a card asks of its owner and where it says to go.
+data CardTerms = CardTerms
+    { ctAsk    :: !Bool          -- ^ "Ask me first": no acceptance without the user
+    , ctRelays :: ![CardRelay]
+    } deriving stock (Eq, Show)
+
+-- | A card for several people asks; one for one person does not.
+askByDefault :: CardKind -> Bool
+askByDefault = (== CardReusable)
+
+defaultTerms :: CardKind -> CardTerms
+defaultTerms kind = CardTerms (askByDefault kind) []
+
+-- | The lifetime offered first, in days.
+cardDefaultDays :: CardKind -> Int
+cardDefaultDays CardOneUse = 7
+cardDefaultDays CardReusable = 14
 
 data CardState
     = CardLive
@@ -76,6 +106,7 @@ data OwnCard = OwnCard
     , ocMade  :: !Word32
     , ocUntil :: !Word32  -- ^ fixed when the card is made
     , ocState :: !CardState
+    , ocTerms :: !CardTerms
     } deriving stock (Eq)
 
 -- | The token is a secret: it is never shown.
@@ -92,6 +123,7 @@ data NewCard = NewCard
 data CardRefusal
     = CardBadLabel
     | CardBadLifetime
+    | CardBadRelays
     | CardBadToken    -- ^ not 16 bytes, or the token of another card
     | CardTooManyLive
     | CardListFull    -- ^ no ended record to make room with
@@ -127,6 +159,7 @@ cardValid c =
         && ocUntil c > ocMade c
         && ocUntil c - ocMade c <= cardMaxLifetimeMinutes
         && stateValid (ocState c)
+        && cardRelaysValid (ctRelays (ocTerms c))
   where
     stateValid (CardUsed by _ _) = usedValid by
     stateValid (CardUsedBefore by _ _) = usedValid by
@@ -198,7 +231,15 @@ addCard = addCardKeeping (const False)
 addCardKeeping
     :: (OwnCard -> Bool)
     -> Word32 -> ByteString -> ByteString -> NewCard -> [OwnCard] -> Either CardRefusal [OwnCard]
-addCardKeeping keep now general token new cards = do
+addCardKeeping keep now general token new =
+    addCardWith (defaultTerms (ncKind new)) keep now general token new
+
+-- | 'addCardKeeping' with the user's tick and the relays the card names.
+addCardWith
+    :: CardTerms -> (OwnCard -> Bool)
+    -> Word32 -> ByteString -> ByteString -> NewCard -> [OwnCard] -> Either CardRefusal [OwnCard]
+addCardWith terms keep now general token new cards = do
+    refuseUnless CardBadRelays (cardRelaysValid (ctRelays terms))
     refuseUnless CardBadLabel (validCardLabel (ncLabel new))
     refuseUnless CardBadLifetime (ncDays new `elem` cardLifetimeChoices)
     refuseUnless CardBadToken
@@ -208,7 +249,7 @@ addCardKeeping keep now general token new cards = do
     pure (room ++ [card])
   where
     card = OwnCard token (ncLabel new) (ncKind new) now
-        (now + fromIntegral (ncDays new) * 24 * 60) CardLive
+        (now + fromIntegral (ncDays new) * 24 * 60) CardLive terms
 
 refuseUnless :: CardRefusal -> Bool -> Either CardRefusal ()
 refuseUnless why ok = if ok then Right () else Left why
@@ -250,9 +291,25 @@ deleteCard token cards = do
 -- Encoding
 ------------------------------------------------------------------------
 
--- | Unchecked: the caller refuses a list that is not 'cardsValid'.
+-- | Unchecked: the caller refuses a list that is not 'cardsValid'.  The
+-- layout of payload version 10, without the terms.
 encodeCards :: [OwnCard] -> ByteString
-encodeCards cards = BS.singleton (fromIntegral (length cards)) <> foldMap encodeCard cards
+encodeCards = encodeList encodeCard
+
+-- | The layout of payload version 11.
+encodeCardsV11 :: [OwnCard] -> ByteString
+encodeCardsV11 = encodeList (\c -> encodeCard c <> encodeTerms (ocTerms c))
+
+encodeList :: (OwnCard -> ByteString) -> [OwnCard] -> ByteString
+encodeList one cards = BS.singleton (fromIntegral (length cards)) <> foldMap one cards
+
+encodeTerms :: CardTerms -> ByteString
+encodeTerms (CardTerms ask relays) =
+    BS.pack [if ask then 1 else 0, fromIntegral (length relays)] <> foldMap relay relays
+  where
+    relay (CardRelay host port key announce) =
+        BS.singleton (fromIntegral (length host)) <> C8.pack host
+            <> BS.pack [fromIntegral (port `div` 256), fromIntegral (port `mod` 256)] <> key <> announce
 
 encodeCard :: OwnCard -> ByteString
 encodeCard c =
@@ -277,23 +334,34 @@ be32 :: Word32 -> ByteString
 be32 w = BS.pack [ fromIntegral (w `div` d) | d <- [16777216, 65536, 256, 1] ]
 
 -- | The card list at the start of @bs@ and what follows it; 'Nothing' when
--- it is truncated, malformed or not 'cardsValid'.
+-- it is truncated, malformed or not 'cardsValid'.  Payload version 10.
 decodeCards :: ByteString -> ByteString -> Maybe ([OwnCard], ByteString)
-decodeCards general bs = do
+decodeCards = decodeList (\card rest -> Just (card (CardTerms True []), rest))
+
+-- | 'decodeCards' for payload version 11.
+decodeCardsV11 :: ByteString -> ByteString -> Maybe ([OwnCard], ByteString)
+decodeCardsV11 = decodeList (\card rest -> (\(terms, after) -> (card terms, after)) <$> decodeTerms rest)
+
+-- | What completes a record with its terms, from the bytes after its state.
+type Finish = (CardTerms -> OwnCard) -> ByteString -> Maybe (OwnCard, ByteString)
+
+decodeList :: Finish -> ByteString -> ByteString -> Maybe ([OwnCard], ByteString)
+decodeList finish general bs = do
     (n, rest) <- BS.uncons bs
     guard (fromIntegral n <= maxCardRecords)
-    (cards, after) <- decodeMany (fromIntegral n) rest
+    (cards, after) <- decodeMany finish (fromIntegral n) rest
     guard (cardsValid general cards)
     pure (cards, after)
 
-decodeMany :: Int -> ByteString -> Maybe ([OwnCard], ByteString)
-decodeMany 0 bs = Just ([], bs)
-decodeMany n bs = do
-    (card, rest) <- decodeCard bs
-    (more, after) <- decodeMany (n - 1) rest
+decodeMany :: Finish -> Int -> ByteString -> Maybe ([OwnCard], ByteString)
+decodeMany _ 0 bs = Just ([], bs)
+decodeMany finish n bs = do
+    (partial, r1) <- decodeCard bs
+    (card, r2) <- finish partial r1
+    (more, after) <- decodeMany finish (n - 1) r2
     pure (card : more, after)
 
-decodeCard :: ByteString -> Maybe (OwnCard, ByteString)
+decodeCard :: ByteString -> Maybe (CardTerms -> OwnCard, ByteString)
 decodeCard bs = do
     (token, r1) <- takeExact cardTokenLen bs
     (len, r2) <- BS.uncons r1
@@ -304,6 +372,26 @@ decodeCard bs = do
     (expires, r6) <- takeWord32 r5
     (state, r7) <- decodeState r6
     pure (OwnCard token (C8.unpack label) kind made expires state, r7)
+
+decodeTerms :: ByteString -> Maybe (CardTerms, ByteString)
+decodeTerms bs = do
+    (ask, r1) <- BS.uncons bs
+    (n, r2) <- BS.uncons r1
+    guard (ask <= 1 && fromIntegral n <= cardMaxRelays)
+    (relays, after) <- decodeRelays (fromIntegral n) r2
+    pure (CardTerms (ask == 1) relays, after)
+
+decodeRelays :: Int -> ByteString -> Maybe ([CardRelay], ByteString)
+decodeRelays 0 bs = Just ([], bs)
+decodeRelays n bs = do
+    (len, r1) <- BS.uncons bs
+    (host, r2) <- takeExact (fromIntegral len) r1
+    (port, r3) <- takeExact 2 r2
+    (key, r4) <- takeExact 32 r3
+    (announce, r5) <- takeExact 32 r4
+    (more, after) <- decodeRelays (n - 1) r5
+    let number = BS.foldl' (\acc b -> acc * 256 + fromIntegral b) 0 port
+    pure (CardRelay (C8.unpack host) number key announce : more, after)
 
 decodeKind :: Word8 -> Maybe CardKind
 decodeKind 0 = Just CardOneUse

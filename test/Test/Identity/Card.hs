@@ -16,7 +16,7 @@ import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..), generateIdentityKey)
 import UmbraVox.Identity.Card
 import UmbraVox.Identity.CardAddress (HostClass(..), classifyHost, guardedCardHost, recordRelayRoutes)
-import UmbraVox.Identity.Link (LinkError(..), LinkKind(..), decodeLinkAs)
+import UmbraVox.Identity.Link (LinkError(..), LinkKind(..), decodeLinkAs, encodeLink, linkMaxPayload)
 import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..))
 import UmbraVox.Identity.Pin (InvEndpoint(..), identityFingerprint, toHex)
 
@@ -41,6 +41,8 @@ runTests = do
             , testHosts
             , testGuardedLookup
             , testRecordRelays
+            , testRelays edSec ik token
+            , testOldAndKind edSec card
             ]
 
 dates :: CardDates
@@ -83,7 +85,7 @@ testLabelRequired edSec card = do
     unlabelled <- Ed25519FFI.ed25519Sign edSec body
     r <- decodeContactCard (body <> unlabelled)
     assertEq "a card signed without the label is refused"
-        (Nothing, C8.pack "UmbraVOX-card-v2") (r, cardSignatureLabel)
+        (Nothing, C8.pack "UmbraVOX-card-v3") (r, cardSignatureLabel)
 
 -- | More than four endpoints, a short token or an unprintable name give
 -- no card.
@@ -93,15 +95,16 @@ testBounds edSec ik token = do
     tooMany <- signContactCard edSec (ikX25519Public ik) token dates Nothing five
     shortToken <- signContactCard edSec (ikX25519Public ik) (BS.take 8 token) dates Nothing []
     badName <- signContactCard edSec (ikX25519Public ik) token dates (Just "a\nb") []
-    noName <- signContactCard edSec (ikX25519Public ik) token dates Nothing []
-    assertEq "five endpoints, a short token or a bad name refused; no name and no endpoints is fine"
-        (Nothing, Nothing, Nothing, True)
-        (tooMany, shortToken, badName, maybe False (const True) noName)
+    nothing <- signContactCard edSec (ikX25519Public ik) token dates Nothing []
+    noName <- signContactCard edSec (ikX25519Public ik) token dates Nothing [InvEndpoint "h" 1]
+    assertEq "five endpoints, a short token, a bad name or no way in refused; no name is fine"
+        (Nothing, Nothing, Nothing, Nothing, True)
+        (tooMany, shortToken, badName, nothing, maybe False (const True) noName)
 
 -- | At most 90 days, expiry after issue; the clock window is 10 minutes.
 testDates :: BS.ByteString -> IdentityKey -> BS.ByteString -> IO Bool
 testDates edSec ik token = do
-    let sign d = signContactCard edSec (ikX25519Public ik) token d Nothing []
+    let sign d = signContactCard edSec (ikX25519Public ik) token d Nothing [InvEndpoint "h" 1]
         day = 1440
     long <- sign (CardDates 1000 (1000 + 90 * day + 1))
     most <- sign (CardDates 1000 (1000 + 90 * day))
@@ -197,3 +200,46 @@ testRecordRelays = do
     n <- readIORef looked
     b <- assertEq "guard closed: the user's own relay only, and no lookup" ([mine], 0) (shut, n)
     pure (a && b)
+
+relayAt :: String -> CardRelay
+relayAt host = CardRelay host 443 (BS.replicate 32 1) (BS.replicate 32 0)
+
+-- | Relays: one or two, no key twice, within bounds; the longest card is
+-- exactly the limit and the link's limit.
+testRelays :: BS.ByteString -> IdentityKey -> BS.ByteString -> IO Bool
+testRelays edSec ik token = do
+    let sign relays = signCardFor edSec (ikX25519Public ik) token dates Nothing (CardOffer CardOneUse relays) []
+        one = relayAt "relay.example"
+        two = one { crKey = BS.replicate 32 2 }
+    good <- sign [one, two]
+    decoded <- maybe (pure Nothing) decodeContactCard (good >>= encodeContactCard)
+    a <- assertEq "two relays and no address round trip" (True, good) (good /= Nothing, decoded)
+    bad <- mapM sign
+        [ [], [one, one], [one, two, two { crKey = BS.replicate 32 3 }], [relayAt (replicate 81 'h')]
+        , [one { crPort = 0 }], [one { crKey = BS.empty }], [one { crAnnounce = BS.replicate 31 0 }] ]
+    b <- assertEq "no way in, a key twice and every bad field refused" (replicate 7 Nothing) bad
+    let long = relayAt (replicate cardMaxHost 'h')
+        eps = replicate cardMaxEndpoints (InvEndpoint (replicate cardMaxHost 'e') 1)
+    full <- signCardFor edSec (ikX25519Public ik) token dates (Just (replicate 64 'n'))
+                (CardOffer CardReusable [long, long { crKey = BS.replicate 32 2 }]) eps
+    c <- assertEq "the longest card is the limit" (Just cardMaxSize)
+            (BS.length <$> (full >>= encodeContactCard))
+    d <- assertEq "which is the link's limit" cardMaxSize (linkMaxPayload LinkCard)
+    pure (and [a, b, c, d])
+
+-- | A version 2 card has an error of its own; a kind byte other than 0 or 1
+-- is refused; every cut is refused.
+testOldAndKind :: BS.ByteString -> ContactCard -> IO Bool
+testOldAndKind edSec card = do
+    Just bs <- pure (encodeContactCard card)
+    let body = BS.take (BS.length bs - 64) bs
+        setByte i v = BS.take i body <> BS.singleton v <> BS.drop (i + 1) body
+        resign b = (b <>) <$> Ed25519FFI.ed25519Sign edSec (cardSignatureLabel <> b)
+        readIt b = maybe (pure (Left CardUnreadable)) readContactCard (encodeLink LinkCard b)
+    old <- resign (setByte 6 2) >>= readIt
+    a <- assertEq "version 2 is an older version" (Left CardOldVersion) old
+    kind <- resign (setByte 96 2) >>= readIt
+    b <- assertEq "a kind of 2 is refused" (Left CardUnreadable) kind
+    cuts <- mapM (\n -> decodeContactCard (BS.take n bs)) [0 .. BS.length bs - 1]
+    c <- assertEq "every cut is refused" True (all (== Nothing) cuts)
+    pure (and [a, b, c])

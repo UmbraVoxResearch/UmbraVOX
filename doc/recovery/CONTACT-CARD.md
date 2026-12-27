@@ -65,27 +65,35 @@ contact's or the card's knock; the Daylight and Glare bundle is gone).
 ## 3. The contact card
 
 A card is a signed, shareable object, written as a `umbravox://card#`
-link (`doc/URI-FORMAT.md`, base64url; `Identity/Card.hs`). Version 2 (A7
-part 4a, D22-03, D22-14, owner answers of 2026-12-22). **Every new wire
-value and the `card.until` setting are open for T01/T03 review before wire
-freeze.**
+link (`doc/URI-FORMAT.md`, base64url; `Identity/Card.hs`). Version 3
+(`STEP-1.md` section 4). **Every new wire value and the `card.until` setting
+are open for T01/T03 review before wire freeze.**
 
 ```
 "UVCARD" (6)                magic
-0x02                        version (1 and the hex link form are refused)
+0x03                        version (versions 1 and 2 are refused as made by an older version)
 0x01                        network; every other value is refused
 Ed25519 public key (32)
 X25519 public key (32)
 token (16)                  random; New card makes another
 issued (4), expires (4)     Unix minutes, big-endian
+kind (1)                    0 one person, 1 several
 name length (1) || name     printable ASCII, at most 64 bytes
-endpoint count (1)          at most 4; each: hostLen (1) || host || port (2, big-endian)
-signature (64)              Ed25519 over "UmbraVOX-card-v2" || all of the above
+relay count (1)             at most 2; each: hostLen (1) || host || port (2) || relay key (32)
+                            || announce key (32, zeros if unknown)
+endpoint count (1)          at most 4; each: hostLen (1) || host || port (2)
+signature (64)              Ed25519 over "UmbraVOX-card-v3" || all of the above
 ```
 
-At most 512 bytes; decoding is strict (a re-encoding must give the same
-bytes) and no field is shown before the signature verifies. A host is made
-of letters, digits, `.`, `:` and `-`. The user has one current card.
+At least one relay or endpoint, no relay key twice, a host of at most 80
+characters. Decoding is strict (a re-encoding must give the same bytes) and no
+field is shown before the signature verifies. A host is made of letters,
+digits, `.`, `:` and `-`. The user has one current card.
+
+Not connected yet: a shared card says "several" and names up to two of the
+relays a relay notice would name (announce key unknown); the importer does not
+yet dial the card's relays; every knock is still asked (`App/CardDecision.hs`
+is not wired in).
 
 **Dates.** A lifetime of 1, 7, 14 (default), 30 or 90 days. A decoder
 refuses `expires <= issued` or more than 90 days between them. A first
@@ -140,7 +148,7 @@ replay-checked and time-checked like any other (R2, R3).
 
 **What a card gives.** A request, nothing more: the holder's identity comes
 in message 3 (with the P2 certificate), and the user decides. A card does
-not carry a presence capability or relays: a request goes to the address
+not carry a presence capability; its relays are not dialled yet: a request goes to the address
 its owner publishes under the card's reach record (next paragraph), then
 to the card's addresses, then (since A5, 2026-12-19) through a relay: the
 card's slot below, at the relays the record names and those the holder

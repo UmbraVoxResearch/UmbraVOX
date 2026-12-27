@@ -29,6 +29,7 @@ module UmbraVox.Runtime.RelayNode
     , startRelayNode
     , startRelayNodeWith
     , relayEntry
+    , relayEntryCode
     , startRelayAnnounceNode
     , startRelayDHTNode
     , relayPublishWarning
@@ -58,8 +59,12 @@ import System.Directory (emptyPermissions, setOwnerReadable, setOwnerWritable, s
 import UmbraVox.ReviewMark (reviewNoticeLines)
 import UmbraVox.App.Defaults (defaultDHTPort)
 import UmbraVox.Crypto.Random (initCSPRNG)
+import qualified UmbraVox.Crypto.Generated.FFI.HKDF as HKDFFFI
+import UmbraVox.Identity.Bootstrap (Entry(..), classifyHost)
+import UmbraVox.Identity.EntryCode (EntryCode(..), EntryRelay(..), entryCodeLink, signEntryCode)
 import UmbraVox.Network.DHT (DHTState, publishRelayAnnounce)
-import UmbraVox.Network.DHT.RelayAnnounce (AnnounceEntry(..), encodeAnnouncement)
+import UmbraVox.Network.DHT.RelayAnnounce
+    ( AnnounceEntry(..), encodeAnnouncement, relayAnnounceOwner, relayAnnounceSeed )
 import UmbraVox.Network.DHT.Service
     ( DHTService(..), DHTServiceConfig(..), defaultDHTServiceConfig, decodeHex, encodeHex
     , startDHTService, stopDHTService )
@@ -77,6 +82,7 @@ data RelayNodeConfig = RelayNodeConfig
     , rnPublish   :: !Bool       -- ^ L22-03: run the DHT node to publish clients' records, unlisted
     , rnDHTPort   :: !Int        -- ^ the relay's DHT listen port
     , rnBootstrap :: ![String]   -- ^ the relay's DHT bootstrap nodes (@host:port#key@)
+    , rnEntryCode :: !Bool       -- ^ print an entry code and stop
     } deriving stock (Eq, Show)
 
 -- | The relay's defaults: port 7855, the key file required, @<host>@
@@ -84,7 +90,8 @@ data RelayNodeConfig = RelayNodeConfig
 defaultRelayNodeConfig :: RelayNodeConfig
 defaultRelayNodeConfig = RelayNodeConfig
     { rnPort = 7855, rnKeyFile = "", rnHost = "<host>"
-    , rnAnnounce = False, rnPublish = False, rnDHTPort = defaultDHTPort, rnBootstrap = [] }
+    , rnAnnounce = False, rnPublish = False, rnDHTPort = defaultDHTPort, rnBootstrap = []
+    , rnEntryCode = False }
 
 relayNodeUsage :: String
 relayNodeUsage = unlines
@@ -93,6 +100,8 @@ relayNodeUsage = unlines
     , "  --key-file  the relay key (created 0600 if missing; never overwritten)"
     , "  --port      TCP port (default 7855)"
     , "  --host      host shown in the printed entry (default <host>)"
+    , "  --entry-code  print an entry code for this relay, valid 90 days, and stop;"
+    , "                it needs --host: the public name or address of this computer"
     , "  relay_key_file, relay_port and relay_host in the configuration file"
     , "  (umbravox config init --role relay) give the same, the switches win."
     , "  relay_announce = on (or --relay-announce) publishes this relay's entry in"
@@ -111,7 +120,8 @@ parseRelayArgs = parseRelayArgsWith defaultRelayNodeConfig
 -- relay_port, relay_key_file, relay_host, relay_announce, relay_dht_port
 -- and dht_bootstrap (S2); the relay's own switches win.
 parseRelayArgsWith :: RelayNodeConfig -> [String] -> Either String RelayNodeConfig
-parseRelayArgsWith = go
+parseRelayArgsWith defaults args =
+    go defaults { rnEntryCode = "--entry-code" `elem` args } (filter (/= "--entry-code") args)
   where
     go cfg [] = case rnKeyFile cfg of
         "" -> Left "relay: --key-file is required"
@@ -190,6 +200,32 @@ startRelayNodeWith dht cfg = do
 -- | The entry a relay prints and announces.
 relayEntry :: RelayNodeConfig -> DHTNodeIdentity -> RelayEntry
 relayEntry cfg ident = RelayEntry (rnHost cfg) (rnPort cfg) (niPublic ident)
+
+-- | The entry code of this relay, issued at @now@ for 90 days.  It is signed
+-- with a key derived from the relay secret under a label of its own, so the
+-- relay needs no second key file; the sequence is the time of issue.
+relayEntryCode :: RelayNodeConfig -> DHTNodeIdentity -> Word64 -> IO (Either String String)
+relayEntryCode cfg ident now
+    | classifyHost (rnHost cfg) == Nothing =
+        pure (Left "relay: an entry code needs --host: a public host name or address")
+    | otherwise = do
+        seed <- HKDFFFI.hkdfSHA256 (C8.pack "UmbraVOX_RelayEntryCodeKey_v1") (niSecret ident)
+            (C8.pack "ed25519") 32
+        announce <- relayAnnounceSeed (niSecret ident) >>= maybe (pure Nothing) relayAnnounceOwner
+        signed <- maybe (pure Nothing) (signEntryCode seed . code) announce
+        pure (maybe (Left "relay: the entry code does not encode") Right (signed >>= entryCodeLink))
+  where
+    entry = Entry (rnHost cfg) (fromIntegral (rnPort cfg)) (niPublic ident) ""
+    code announce = EntryCode BS.empty now now (now + 90 * 86400) [EntryRelay entry announce]
+
+printEntryCode :: RelayNodeConfig -> IO (Either String ())
+printEntryCode cfg = do
+    eIdent <- loadOrCreateRelayKey (rnKeyFile cfg)
+    case eIdent of
+        Left e -> pure (Left e)
+        Right ident -> do
+            now <- floor <$> getPOSIXTime
+            relayEntryCode cfg ident now >>= either (pure . Left) (fmap Right . putStrLn)
 
 -- | What the operator is told when the announcement is on (N1: the
 -- setting is shown with a warning).  With the announcement the process is
@@ -280,6 +316,10 @@ runRelayNode :: RelayNodeConfig -> IO (Either String ())
 runRelayNode cfg = do
     initCSPRNG
     mapM_ putStrLn reviewNoticeLines
+    if rnEntryCode cfg then printEntryCode cfg else serveRelay cfg
+
+serveRelay :: RelayNodeConfig -> IO (Either String ())
+serveRelay cfg = do
     dhtRef <- newIORef Nothing
     r <- startRelayNodeWith (readIORef dhtRef) cfg
     case r of

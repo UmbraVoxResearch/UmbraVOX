@@ -1,4 +1,9 @@
 Interface round (2026-12-25; UNRELEASED)
+- Contact card links have a new format. Links made by older versions are
+  refused with a clear message: ask for a new one. A card needs a forwarding
+  server or an address; with neither, the program says so.
+- The forwarding server program can print an entry code for itself, with
+  --entry-code.
 - The identity store has a new format, ready for contact cards made for one
   person. A store saved by this version cannot be opened by an older one; the
   older one refuses it and leaves it as it is.

@@ -85,7 +85,7 @@ import UmbraVox.Network.BootstrapPeers (effectiveNodes, joinSources, listedSpecs
 import UmbraVox.Identity.Pin
     ( Fingerprint(..), InvEndpoint(..), InvRelay(..), parseFingerprint, shortFingerprint
     , deriveInvitationCapability, identityFingerprint )
-import UmbraVox.Identity.Card (CardDates(..), ContactCard(..), cardFingerprint, parseContactCardURI)
+import UmbraVox.Identity.Card (CardDates(..), CardKind(..), ContactCard(..), cardFingerprint, parseContactCardURI)
 import UmbraVox.Identity.CardAddress (guardedCardHost, publicDialHost, recordRelayRoutes)
 import UmbraVox.Identity.Store
     ( ContactState(..), IdentityStore, StoreError(..), StoredContact(..), identityStoreAcceptedContacts
@@ -1404,7 +1404,7 @@ requestPendingContact st asked c
     | otherwise = void . forkIO $ dialCard st asked ContactCard
         { ccEd25519Public = scEd25519Public c, ccX25519Public = scX25519Public c
         , ccToken = scCardToken c, ccDates = CardDates 0 0, ccName = scName c, ccEndpoints = scEndpoints c
-        , ccSignature = BS.empty } (scFingerprint c)
+        , ccSignature = BS.empty, ccKind = CardOneUse, ccRelays = [] } (scFingerprint c)
 
 -- | The relays a contact waits at: from a relay notice
 -- (stored), and from its presence in this run; stored ones first.

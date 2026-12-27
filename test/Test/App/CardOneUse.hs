@@ -65,13 +65,15 @@ testServedList = do
         general = BS.replicate 16 1
     Just alice <- pure (fingerprintFromBytes (BS.replicate 32 7))
     Just other <- pure (fingerprintFromBytes (BS.replicate 32 8))
-    let used n by st = OwnCard (tok n) ("u" ++ show n) CardOneUse (now - 100) (now + 100) (st by now False)
-        live n = OwnCard (tok n) ("l" ++ show n) CardReusable now (now + 100) CardLive
+    let used n by st =
+            OwnCard (tok n) ("u" ++ show n) CardOneUse (now - 100) (now + 100) (st by now False) (CardTerms True [])
+        live n = OwnCard (tok n) ("l" ++ show n) CardReusable now (now + 100) CardLive (CardTerms True [])
         served = map lcToken . servedCardsAt now general [alice]
     a <- assertEq "a used card is served only for the contact still to confirm"
         [general, tok 1] (served [used 1 alice CardUsed, used 2 other CardUsed])
     b <- assertEq "never one used before a reset" [general] (served [used 3 alice CardUsedBefore])
-    let old = OwnCard (tok 4) "old" CardOneUse (now - 3000) (now - 1000) (CardUsed alice (now - 2000) False)
+    let spent = CardUsed alice (now - 2000) False
+        old = OwnCard (tok 4) "old" CardOneUse (now - 3000) (now - 1000) spent (CardTerms True [])
     c <- assertEq "nor an expired one" [general] (served [old])
     let seven = map live [10 .. 16]
         six = take 6 seven

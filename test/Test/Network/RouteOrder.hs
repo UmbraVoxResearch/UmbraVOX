@@ -18,7 +18,7 @@ import System.Directory (createDirectoryIfMissing, removeFile)
 import System.FilePath ((</>))
 import GHC.Clock (getMonotonicTimeNSec)
 
-import Test.TUI.Sim.Util (mkTestState)
+import Test.TUI.Sim.Util (mkTestState, withPlaceholderRelay)
 import Test.Util (assertEq, getProjectTmpDir, strToBS)
 import UmbraVox.App.Shutdown (shutdownNetworking)
 import UmbraVox.App.Startup (addPersistentContact, removePersistentContact)
@@ -279,7 +279,8 @@ testCardRetryText = do
     bob <- mkPeer "cretry-bob"
     Just store <- readIORef (cfgIdentityStore (asConfig (pSt bob)))
     writeIORef (cfgAdvertisedEndpoints (asConfig (pSt bob))) []
-    uri <- either (const "") fst <$> contactCardURIFor (pSt bob) store False
+    uri <- either (const "") fst
+        <$> withPlaceholderRelay (asConfig (pSt bob)) (contactCardURIFor (pSt bob) store False)
     withDHT me 19661 $ do
         runRuntimeCommand (pSt me) (CmdConnectCard uri)
         first <- statusSoon me "No current address was found"

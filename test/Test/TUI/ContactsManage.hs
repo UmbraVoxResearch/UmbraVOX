@@ -21,7 +21,7 @@ import Text.Printf (printf)
 
 import Test.TUI.Contacts hiding (runTests)
 import Test.TUI.Screens (shot, textAt)
-import Test.TUI.Sim.Util (addTestSession, mkTestState)
+import Test.TUI.Sim.Util (addTestSession, mkTestState, usePlaceholderRelay)
 import Test.Util (assertEq, getProjectTmpDir, withLoopback)
 import UmbraVox.App.Options (Options(..), currentOptions, setOptions)
 import UmbraVox.Chat.Contacts (Contact(..), contactListFromList, contactListToList)
@@ -268,6 +268,7 @@ testRename = withContactOf "m-rename" ContactAccepted $ \me them -> do
     kept <- map scName <$> contactsOf me
     b <- assertEq "an empty name changes nothing" [Just "Zed-the-alias"] kept
     store <- storeOf me
+    usePlaceholderRelay (asConfig st)
     uri <- contactCardURIFor st store False >>= either (ioError . userError) (pure . fst)
     card <- parseContactCardURI uri
     c <- assertEq "our card carries our name, never an alias" (Just (Just "testuser")) (ccName <$> card)
@@ -452,6 +453,7 @@ testNewCard :: IO Bool
 testNewCard = do
     me <- mkPeer "m-renew"
     let st = pSt me
+    usePlaceholderRelay (asConfig st)
     runRuntimeCommand st CmdShowContactCard
     store <- storeOf me
     old <- identityStoreCardToken store
@@ -476,6 +478,7 @@ testLock = do
         setOptions saved
             { optIdentityStore = Just (tmp </> "contacts-screens" </> ("m-lock-" ++ show cmd ++ ".store"))
             , optPassphraseFile = Nothing }
+        usePlaceholderRelay (asConfig (pSt me))
         runRuntimeCommand (pSt me) cmd
         handleDialog (pSt me) KeyCtrlL
         setOptions saved
@@ -534,6 +537,7 @@ testScreensFit = do
     h <- fit "Blocked Identity" st
     _ <- press st "Unblock"
     i <- fit "Unblock" st
+    usePlaceholderRelay (asConfig st)
     runRuntimeCommand st CmdShowContactCard
     j <- pagesFit "Share My Card" st
     _ <- press st "About it"
@@ -570,6 +574,7 @@ testCardLease = do
             length <$> kpEntries policy
         setUntil token m = identityStoreSetSetting store "card.until"
             (Just (token <> BS.pack [ fromIntegral (m `div` d) | d <- [16777216, 65536, 256, 1] ]))
+    usePlaceholderRelay cfg
     (long, _, longEnd) <- issue False 30
     before <- stored
     (short, _, shortEnd) <- issue False 1

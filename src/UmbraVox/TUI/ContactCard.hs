@@ -15,10 +15,11 @@ module UmbraVox.TUI.ContactCard
     , updateContactAddresses
     ) where
 
-import Control.Monad (when)
+import Control.Monad (filterM, when)
 import qualified Data.ByteString as BS
 import Data.Maybe (isJust)
 import Data.IORef (readIORef)
+import Data.List (nubBy)
 import Data.Time.Clock.POSIX (posixSecondsToUTCTime)
 import Data.Time.Format (defaultTimeLocale, formatTime)
 import Data.Word (Word32)
@@ -27,11 +28,13 @@ import UmbraVox.Crypto.Random (randomBytes)
 import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.App.KnockKeys (isBlockedFingerprint)
+import UmbraVox.App.Relays (usableRelays)
 import UmbraVox.App.Shutdown (lockedRefused)
 import UmbraVox.App.Startup (addPendingContact, syncContactsFromStore)
 import UmbraVox.Identity.Card
-    ( CardDateProblem(..), CardDates(..), ContactCard(..), cardDateProblem, cardFingerprint, cardMaxEndpoints
-    , contactCardURI, currentCardMinute, parseContactCardURI, signContactCard )
+    ( CardDateProblem(..), CardDates(..), CardKind(..), CardOffer(..), CardRelay(..), ContactCard(..)
+    , cardDateProblem, cardFingerprint, cardMaxEndpoints, cardMaxRelays, cardRelaysValid, contactCardURI
+    , currentCardMinute, parseContactCardURI, signCardFor )
 import UmbraVox.Identity.CardAddress (HostClass(..), classifyHost, refusedCardHost)
 import UmbraVox.Identity.CardLease (cardDefaultLifetimeDays, identityStoreLiveCardToken, issueCardDates)
 import UmbraVox.Identity.Pin (Fingerprint, InvEndpoint(..), shortFingerprint)
@@ -39,6 +42,7 @@ import UmbraVox.Identity.Store
     ( ContactState(..), IdentityStore, StoredContact(..), cardTokenLen, identityStoreCardToken, identityStoreIdentity
     , identityStoreSetCardToken
     , identityStoreSetContactEndpoints )
+import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..))
 import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
 import UmbraVox.TUI.RuntimeRelay (nudgeRelayRuntime)
 import UmbraVox.TUI.Types
@@ -77,11 +81,26 @@ signCardLink st store token dates = do
     let usable = [ e | (e, False) <- zip advertised refused ]
         endpoints = if relayOnly then [] else take cardMaxEndpoints usable
         ik = identityStoreIdentity store
+    relays <- cardRelays cfg
     edSec <- toByteString (ikEd25519Secret ik)
-    mCard <- signContactCard edSec (ikX25519Public ik) token dates
-        (if null name then Nothing else Just name) endpoints
-    pure $ maybe (Left "The contact card could not be made")
+    mCard <- signCardFor edSec (ikX25519Public ik) token dates
+        (if null name then Nothing else Just name) (CardOffer CardReusable relays) endpoints
+    let problem
+            | null relays && null endpoints = "A contact card needs a relay: set one up in Settings first"
+            | otherwise = "The contact card could not be made"
+    pure $ maybe (Left problem)
         (\uri -> Right (uri, length endpoints, cdExpires dates)) (mCard >>= contactCardURI)
+
+-- | The relays a card names: those a relay notice tells a contact, leaving
+-- out any a card cannot carry.  An announce key is not known yet.
+cardRelays :: AppConfig -> IO [CardRelay]
+cardRelays cfg = do
+    entries <- usableRelays cfg
+    fit <- filterM usableHost (map relay entries)
+    pure (take cardMaxRelays (nubBy (\a b -> crKey a == crKey b) fit))
+  where
+    relay e = CardRelay (reHost e) (fromIntegral (rePort e)) (reKey e) (BS.replicate 32 0)
+    usableHost r = (cardRelaysValid [r] &&) . not <$> refusedCardHost (crHost r)
 
 -- | The UTC day of a card's minute.
 cardDay :: Word32 -> String

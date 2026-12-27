@@ -38,7 +38,9 @@ import UmbraVox.App.Startup
     , syncContactsFromStore)
 import UmbraVox.Crypto.SecureBytes (fromByteString, toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
-import UmbraVox.Identity.Card (CardDates(..), contactCardURI, currentCardMinute, signContactCard)
+import UmbraVox.Identity.Card
+    (CardDates(..), CardKind(..), CardOffer(..), CardRelay(..), contactCardURI, currentCardMinute, signCardFor)
+import UmbraVox.Identity.Link (LinkKind(..), encodeLink)
 import UmbraVox.Identity.Pin
     (Fingerprint(..), InvEndpoint(..), InvRelay(..), NameClash(..), identityFingerprint, shortFingerprint)
 import UmbraVox.Identity.Store
@@ -66,6 +68,7 @@ runTests = withLoopback $ do
         , testLettersDoNothing, testEmptyRequests, testMouseOnRequests, testOutgoingCancel
         , testCancelAfterAccept, testPendingNotOffered, testStaleChatRefused, testVerifyPending
         , testVerifyNothing, testLockAtAddContact, testScreensFit, testDatedCards, testLocalTicks, testOldInviteLink
+        , testOldCardLink
         , testUpdateAddresses, testUpdateRefused, testUpdateTicks ]
 
 -- Peers -------------------------------------------------------------------
@@ -126,7 +129,10 @@ cardOf ik name endpoints = do
 datedCardOf :: IdentityKey -> CardDates -> Maybe String -> [InvEndpoint] -> IO String
 datedCardOf ik dates name endpoints = do
     sec <- toByteString (ikEd25519Secret ik)
-    mCard <- signContactCard sec (ikX25519Public ik) (BS.replicate 16 9) dates name endpoints
+    -- A card needs a way in: with no address it names a relay nobody runs.
+    let relays = [ CardRelay "relay.invalid" 7855 (BS.replicate 32 7) (BS.replicate 32 0) | null endpoints ]
+    mCard <- signCardFor sec (ikX25519Public ik) (BS.replicate 16 9) dates name
+        (CardOffer CardReusable relays) endpoints
     maybe (ioError (userError "no card")) pure (mCard >>= contactCardURI)
 
 -- | A pending incoming request from @ik@, as the listener leaves one.
@@ -816,6 +822,19 @@ testOldInviteLink = do
     b <- assertEq "typed-address prompt: refused, not dialled, nothing stored" (True, False, 0, 0)
         ("contact card" `isInfixOf` st, "Connecting" `isInfixOf` st, length stored, n)
     pure (a && b && fitted)
+
+-- | A card link of an earlier version is refused with the advice to ask for
+-- a new one, and nothing is stored.
+testOldCardLink :: IO Bool
+testOldCardLink = do
+    me <- mkPeer "old-card"
+    link <- maybe (ioError (userError "no link")) pure
+        (encodeLink LinkCard (strToBS "UVCARD\x02" <> BS.replicate 180 1))
+    addLink (pSt me) link
+    st <- status (pSt me)
+    stored <- contactsOf me
+    assertEq "an old card: told to ask for a new one, nothing stored"
+        ("This invitation was made by an older version: ask for a new one", 0) (st, length stored)
 
 -- | A contact's row with everything a card must never change.
 keptRow :: (IdentityKey, Fingerprint) -> ContactState -> StoredContact

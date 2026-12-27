@@ -41,6 +41,16 @@ module UmbraVox.Identity.Bootstrap
     , validEntry
     , sameAddress
     , framedEntries
+      -- * Parts of the signed format, for the entry code and the store
+    , Get(..)
+    , bytesG
+    , numberG
+    , countG
+    , shortG
+    , guardG
+    , entryG
+    , big
+    , shortBytes
     ) where
 
 import Control.Monad (guard, replicateM, unless, when)
@@ -187,12 +197,12 @@ validManifest m =
 big :: Int -> Word64 -> ByteString
 big n v = BS.pack [ fromIntegral (v `shiftR` (8 * i)) | i <- [n - 1, n - 2 .. 0] ]
 
-short :: ByteString -> ByteString
-short b = big 1 (fromIntegral (BS.length b)) <> b
+shortBytes :: ByteString -> ByteString
+shortBytes b = big 1 (fromIntegral (BS.length b)) <> b
 
 encodeEntry :: Entry -> ByteString
-encodeEntry e = short (C8.pack (enHost e)) <> big 2 (fromIntegral (enPort e)) <> enKey e
-    <> short (C8.pack (enOperator e))
+encodeEntry e = shortBytes (C8.pack (enHost e)) <> big 2 (fromIntegral (enPort e)) <> enKey e
+    <> shortBytes (C8.pack (enOperator e))
 
 -- | Exactly @n@ entries (at most @most@) filling the whole input.  The
 -- framing only: the caller decides with 'validEntry' what it keeps.
@@ -209,9 +219,9 @@ manifestBody m = do
     guard (validManifest m)
     let list es = big 1 (fromIntegral (length es)) <> foldMap encodeEntry es
         card = maybe BS.empty id (mfCard m)
-        body = magic <> short manifestNamespace <> mfSigner m
+        body = magic <> shortBytes manifestNamespace <> mfSigner m
                  <> big 8 (mfSequence m) <> big 8 (mfIssued m) <> big 8 (mfExpires m)
-                 <> short (C8.pack (mfLabel m)) <> list (mfPeers m) <> list (mfRelays m)
+                 <> shortBytes (C8.pack (mfLabel m)) <> list (mfPeers m) <> list (mfRelays m)
                  <> big 2 (fromIntegral (BS.length card)) <> card
     guard (BS.length body + 64 <= manifestMaxSize)
     pure body

@@ -17,7 +17,7 @@ import Data.Time.Clock.POSIX (getPOSIXTime)
 import System.Directory (createDirectoryIfMissing, removeFile)
 import System.FilePath ((</>))
 
-import Test.TUI.Sim.Util (addTestSession, mkTestState)
+import Test.TUI.Sim.Util (addTestSession, mkTestState, withPlaceholderRelay)
 import Test.Util (assertEq, getProjectTmpDir, strToBS, withLoopback)
 import UmbraVox.App.Shutdown (networkEpoch, releaseSecrets)
 import UmbraVox.App.Startup (addPendingContact, addPersistentContact, syncContactsFromStore)
@@ -360,7 +360,8 @@ cardOf bob endpoints = do
     writeIORef (cfgAdvertisedEndpoints (asConfig (pSt bob))) endpoints
     writeIORef (cfgRequestPolicy (asConfig (pSt bob))) RequestsCard
     store <- storeOf bob
-    contactCardURIFor (pSt bob) store False >>= either (ioError . userError) (pure . fst)
+    withPlaceholderRelay (asConfig (pSt bob)) (contactCardURIFor (pSt bob) store False)
+        >>= either (ioError . userError) (pure . fst)
 
 -- | A card's address answering as another identity: the warning; with the
 -- owner at a later address, the request goes there.
