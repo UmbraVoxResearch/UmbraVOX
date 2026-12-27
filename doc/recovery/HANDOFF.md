@@ -154,7 +154,8 @@ Last updated: 2026-12-27.
    screen closes; build and complexity ran after it), 9b looks and time with the cover's buttons (D25-45) and the shared
    wait at Reset identity (**on `main`**: strict profile and build passed on the same program code, the fast checks on the
    committed code; the last full `./uv test` had two failures, both races of the tests, corrected (section 2);
-   **the full `./uv test` on the corrected tests is still running and must pass**), 9c delete everything (**now**); then cards for one person. Both were reviewed (local:
+   the full `./uv test` passed on ca4f3b14, 13 of 13 shards; strict profile and build run again
+   with 9c), 9c delete everything (**now**); then cards for one person. Both were reviewed (local:
    `build/test-tmp/interface-round/review-design.md`, `review-security.md`; threat rows from A112;
    settled in L22-29, work order parts P9 and P10 in `ui-round.md` in the same place). The
    architecture is decided (D25-21, D25-22; reviews `review-arch-structure.md`, `review-arch-security.md` in the same
