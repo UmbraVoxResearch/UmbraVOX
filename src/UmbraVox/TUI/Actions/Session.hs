@@ -890,6 +890,7 @@ startAcks cfg sid tracker = void (forkIO loop)
 receivedLine :: AppConfig -> SessionId -> String -> IORef [HistoryEntry] -> HistoryEntry -> String -> Int -> IO ()
 receivedLine cfg sid peerName histRef line content bytes = do
     atomicModifyIORef' histRef (\es -> (line : es, ()))
+    writeIORef (cfgArrived cfg) True
     logEvent cfg "message.recv"
         [ ("session_id", show sid)
         , ("peer", peerName)

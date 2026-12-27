@@ -1,4 +1,12 @@
 Interface round (2026-12-25; UNRELEASED)
+- The cover can show the word UmbraVOX moving about (the new default), a moving
+  sign that does not name the program, an empty screen, or an empty screen that
+  says there are new messages. It can also do the full lock by itself after a
+  time you choose. Both are under Preferences, Security, "v. Lock screen", with
+  a saved identity.
+- The passphrase field on the cover has Show, Unlock and Back buttons.
+- Wrong entries at Reset identity now bring the same growing wait as the other
+  passphrase questions.
 - Ctrl+L now covers the screen: chats, unsent text and connections stay, and
   your passphrase uncovers it. Pressing C twice on the cover is the full lock,
   which was on Ctrl+L before.

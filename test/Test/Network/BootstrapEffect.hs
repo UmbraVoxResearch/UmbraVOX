@@ -20,6 +20,7 @@ import UmbraVox.Identity.Bootstrap
 import UmbraVox.Identity.BootstrapStore
 import UmbraVox.Identity.Store (identityStoreChangeBootstrap)
 import UmbraVox.Network.DHT (DHTState(..))
+import UmbraVox.Network.DHT.Service (DHTService(..), DHTServiceConfig(..))
 import UmbraVox.Network.DHT.Types (DHTNode(..))
 import UmbraVox.Network.DHT.Stem (dialableNodes)
 import UmbraVox.Network.Discovery (DiscoveryManager(..))
@@ -112,6 +113,13 @@ inTable st = do
     mDHT <- readIORef (dmDHTState (cfgDiscoveryManager (asConfig st)))
     maybe (pure []) (\d -> map dhtAddress <$> dialableNodes (dhRoutingTable d)) mDHT
 
+-- | The nodes the running service was started with.  The table is no witness
+-- of them: a node that does not answer the first round leaves it at once.
+startedWith :: AppState -> IO [String]
+startedWith st = do
+    mSvc <- readIORef (dmDHTService (cfgDiscoveryManager (asConfig st)))
+    pure (maybe [] (map (takeWhile (/= '#')) . dscBootstrapNodes . dsvConfig) mSvc)
+
 -- | A restarted node has a new key.
 selfId :: AppState -> IO String
 selfId st = do
@@ -126,16 +134,16 @@ testRestart = do
     importInto st l (1, 0)
     writeIORef (cfgDHTPort (asConfig st)) 23471
     started <- startDHTParticipation st
-    before <- inTable st
+    before <- startedWith st
     firstNode <- selfId st
     removeAll st
     applyBootstrapChange st
-    after <- inTable st
+    after <- (,) <$> startedWith st <*> inTable st
     secondNode <- selfId st
     on <- readIORef (cfgDHTEnabled (asConfig st))
     stopDHTParticipation st
     a <- assertEq "discovery starts with the listed node" (Right (), ["192.0.2.1:7854"]) (started, before)
-    b <- assertEq "removal restarts discovery at once, without the node" (True, True, [])
+    b <- assertEq "removal restarts discovery at once, without the node" (True, True, ([], []))
             (on, firstNode /= secondNode, after)
     pure (a && b)
 

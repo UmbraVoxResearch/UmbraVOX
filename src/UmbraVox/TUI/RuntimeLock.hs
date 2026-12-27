@@ -43,7 +43,10 @@ import Data.Time.Clock.POSIX (getPOSIXTime)
 import UmbraVox.TUI.RuntimeBootstrap (noticeExpiry)
 import Control.Monad (unless, void, when)
 import qualified Data.ByteString.Char8 as C8
-import Data.IORef (modifyIORef', readIORef, writeIORef)
+import Data.IORef (atomicModifyIORef', modifyIORef', readIORef, writeIORef)
+import GHC.Clock (getMonotonicTime)
+import UmbraVox.App.Backoff (missed, noMisses, remaining)
+import UmbraVox.App.LockPrefs (disableDeleteFree)
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.App.Shutdown
     ( ShutdownReport(..), abortDirectDials, closeRequestsWhere, releaseSecrets
@@ -227,7 +230,22 @@ askResetPassphrase st = do
 -- passphrase keeps the prompt, the right one has opened the Reset dialog).
 checkResetPassphrase :: AppState -> FilePath -> SecureBytes -> IO Bool
 checkResetPassphrase st path pw = do
+    now <- getMonotonicTime
+    wait <- remaining now <$> readIORef (cfgPassphraseMisses (asConfig st))
+    if wait > 0
+        then True <$ applyRuntimeEvents st [EventSetStatus
+            ("Reset refused: too many wrong entries: wait " ++ show wait ++ " s")]
+        else probeResetPassphrase st path pw now
+
+-- | A wrong passphrase counts towards the wait the other questions share.
+probeResetPassphrase :: AppState -> FilePath -> SecureBytes -> Double -> IO Bool
+probeResetPassphrase st path pw now = do
     r <- unlockIdentityStore path pw
+    let note m = case r of
+            Left StoreWrongPassphrase -> missed now m
+            Left _ -> m
+            Right _ -> noMisses
+    atomicModifyIORef' (cfgPassphraseMisses (asConfig st)) (\m -> (note m, ()))
     case r of
         Left e -> do
             logEvent (asConfig st) "identity.reset" [("result", "refused")]
@@ -254,6 +272,15 @@ openResetDialog st = do
 -- the DHT node restarts under it.  A store write failure changes nothing.
 resetIdentityKey :: AppState -> IO ()
 resetIdentityKey st = do
+    -- Deleting without the passphrase does not carry over to a new identity.
+    off <- disableDeleteFree (asConfig st)
+    case off of
+        Left e -> applyRuntimeEvents st [EventSetStatus ("Reset refused: the store could not be written ("
+            ++ show e ++ "); the identity is unchanged")]
+        Right () -> replaceIdentityKey st
+
+replaceIdentityKey :: AppState -> IO ()
+replaceIdentityKey st = do
     let cfg = asConfig st
     newIk <- genIdentity
     mStore <- readIORef (cfgIdentityStore cfg)

@@ -4,7 +4,7 @@ For whoever continues the work. Every commit that changes the state (a result, a
 started or finished) updates sections 2 and 3. This page is a map, not evidence. The full history up to
 2026-12-25 is in [the attic](../../attic/doc/recovery/HANDOFF-2026-12-25.md).
 
-Last updated: 2026-12-26.
+Last updated: 2026-12-27.
 
 ## 0. Read first
 
@@ -75,6 +75,10 @@ Last updated: 2026-12-26.
   passed when repeated, and the suite alone passed 30 of 30. The cause is not proven. The weakness it pointed to is
   fixed (threat A111): a lookup judged only the closest node's value; now the newest that opens is used (`lookup-newest`).
   The suite now also says when a publication was not handed over, so a repeat would name its reason.
+- **`card-reach` failed once more, another check (strict, 2026-12-26):** "a forged record gives nothing" found something.
+  The test did not say what. Since A111 a lookup uses the newest genuine record, so while a node still holds the owner's
+  record, finding the owner's own addresses is right; the old test counted that as a failure. It now requires that the
+  forgery was stored and that the result is nothing or exactly the owner's addresses, and prints it.
 - **Findings of session 1 fixed** (L22-23 to L22-25 and smaller faults): notice after 30 s without a confirmation, texts
   for the empty pane, own name instead of the self-only safety number, short help in a small window, clearer texts;
   the views Show QR and Text went blank at the next tick (a real fault, fixed). On 6b0374fb: 47 suites, complexity, strict,
@@ -108,13 +112,31 @@ Last updated: 2026-12-26.
 - **Documentation revision 2026-12-25:** public documents rewritten, old documents moved to `attic/`. Leftovers of the
   removed blockchain design (legal notice, MC/DC targets, package description) were cleaned afterwards.
 
+- **Open: a full `./uv test` ended without a result** (2026-12-27, tree of part 9b): the VM stopped in the fifth shard
+  (`tui-tools`, at or just after suite `composer`), without a shutdown in its console and without a status file. QEMU itself
+  ended cleanly, which with `-no-reboot` can also mean a guest reset. The cause is not known. It counted as a failed run.
+- **`tui-redraw`, "ten keys under 1 s", measured load, not the app** (2026-12-27): 1.15 s once in a full run, 0.24 to
+  0.28 s in six runs alone and in its group. The limit stays; the best of at most three tries counts now. A loop that
+  waits for its 250 ms tick needs over 2 s every time and still fails.
+
+- **`hardening-tcp`, "tui runtime fallback", failed once in a strict run** (2026-12-27): the second app never connected. Not
+  reproduced in six runs, four of them under load, so the cause is not proven. The test gave the listener a fixed 50 ms;
+  it now waits until the port listens and prints the last status when the connection fails.
+- **Three more races of tests corrected** (2026-12-27, read from the code, not reproduced on purpose): `bootstrap-effect`
+  "discovery starts with the listed node" read the routing table, which a node that does not answer leaves at once; it now
+  reads what the service was started with. `hardening-tcp` "the request waits ... goes when it leaves" closed the
+  requester's sessions before the requester had recorded one. "notice lost" gave two stores and two answers a fixed
+  1.5 s. All fixed waits of `hardening-tcp` for something that must happen now wait for it, with a limit. After it:
+  `hardening-tcp` 5 of 5, `bootstrap-effect` 14 of 14.
+- **Look at the load of the computer before reading a timing failure:** other projects run on it (load 10 on 5 cores during
+  that run).
 - **Open: `self-announce` failed twice in one strict run** of an unfinished tree of the interface round (2026-12-25,
   "setting off: known to the node...", "setting on: listed at its own address..."); the final strict run passed. That
   code was not changed; it looks timing-dependent, not proven.
 
 ## 3. Next, in order
 
-0. **In progress since 2026-12-25: the interface round (D25-01 to D25-47, L22-28, L22-29)**, after the owner's own test on the
+0. **In progress since 2026-12-25: the interface round (D25-01 to D25-49, L22-28 to L22-30)**, after the owner's own test on the
    old build 544894a6. One coding agent at a time, in this order: drawing, drag, scrolling, dialog titles (**done, on
    `main`**); selection by letter, word and line, copy, cut and paste, links (**done, on `main`**: `./uv test`, strict
    profile, build and the fast checks pass; lab scenarios and a real terminal follow at the end of the round); emoji
@@ -130,7 +152,9 @@ Last updated: 2026-12-26.
    delete, in three parts: 9a cover and full lock (**done, on `main`**: `./uv test`, strict profile, build, fast checks and
    Go tests passed; `./uv test` and strict ran before a last change that puts the usual crash handler back when the
    screen closes; build and complexity ran after it), 9b looks and time with the cover's buttons (D25-45) and the shared
-   wait at Reset identity (**next**), 9c delete everything; then cards for one person. Both were reviewed (local:
+   wait at Reset identity (**on `main`**: strict profile and build passed on the same program code, the fast checks on the
+   committed code; the last full `./uv test` had two failures, both races of the tests, corrected (section 2);
+   **the full `./uv test` on the corrected tests is still running and must pass**), 9c delete everything (**now**); then cards for one person. Both were reviewed (local:
    `build/test-tmp/interface-round/review-design.md`, `review-security.md`; threat rows from A112;
    settled in L22-29, work order parts P9 and P10 in `ui-round.md` in the same place). The
    architecture is decided (D25-21, D25-22; reviews `review-arch-structure.md`, `review-arch-security.md` in the same

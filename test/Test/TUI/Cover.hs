@@ -9,29 +9,42 @@ import Control.Concurrent (forkIO, threadDelay)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (finally)
 import Control.Monad (forM, forM_, when)
+import qualified Data.ByteString as BS
+import Data.Char (isDigit)
 import Data.IORef (modifyIORef', readIORef, writeIORef)
-import Data.List (isInfixOf)
+import Data.List (isInfixOf, isPrefixOf, nub)
 import qualified Data.Map.Strict as Map
 import System.Directory (createDirectoryIfMissing, doesFileExist, removeFile)
 import System.FilePath ((</>))
 import System.IO
+import System.Timeout (timeout)
 
 import Test.TUI.Redraw (withStdinPipe, written)
 import Test.TUI.Sim.Util
     (addTestSessionWithHistory, mkTestState, typedSecret)
 import Test.Util (assertEq, getProjectTmpDir, strToBS)
-import UmbraVox.App.Options (Options(..), currentOptions, setOptions)
+import UmbraVox.App.Cover (Cover(..), Timer(..), WayOn(..), armTimer, newCover, timedOut)
+import UmbraVox.App.LockPrefs
+import UmbraVox.App.Options (Options(..), currentOptions, parseConfigText, setOptions)
+import UmbraVox.App.Screensaver
 import UmbraVox.App.SecretField (secretText)
 import UmbraVox.App.StartFlow (Flow(..))
 import UmbraVox.App.Startup (installUnlockedStore)
 import UmbraVox.Crypto.SecureBytes (fromByteString)
-import UmbraVox.Identity.Store (createIdentityStore)
-import UmbraVox.Protocol.Handshake (genIdentity)
+import UmbraVox.Identity.Store
+    (createIdentityStore, identityStoreSetSettings, identityStoreSetting)
+import UmbraVox.Network.Transport.Loopback (newLoopbackPair)
+import UmbraVox.Network.TransportClass (AnyTransport(..))
+import UmbraVox.Protocol.Handshake (genIdentity, handshakeInitiator, handshakeResponderOpen)
+import UmbraVox.TUI.Actions.Session (addRequestSession, addSessionFor, sendCurrentMessage)
+import UmbraVox.TUI.Dialog (SettingsTab(..), settingsTabs)
+import UmbraVox.TUI.LockPrefs (toggleDeleteFree)
 import UmbraVox.TUI.Input (eventLoop, handleEvent)
 import UmbraVox.TUI.PassphraseChange (openChangePassphrase)
 import UmbraVox.TUI.Render (render)
 import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
-import UmbraVox.TUI.RuntimeLock (lockApp)
+import UmbraVox.TUI.RuntimeCommand (runRuntimeCommand)
+import UmbraVox.TUI.RuntimeLock (lockApp, resetIdentityKey)
 import UmbraVox.TUI.Terminal (alternateScreen)
 import UmbraVox.TUI.Types
 
@@ -41,7 +54,10 @@ runTests = do
     and <$> sequence
         [ testCoverKeeps, testCoverShowsNothing, testPassphrase, testQuietKeys, testEraseKeys
         , testEraseKeyCancels, testLockedQuiet, testQuitKeys, testNoIdentity, testBackground
-        , testLockWipes, testEventWipes, testFlowWipe, testWaits, testAlternateScreen ]
+        , testLockWipes, testEventWipes, testFlowWipe, testWaits, testAlternateScreen
+        , testButtons, testResetWaits, testSaverPure, testSaverScreen, testPlainLooks, testArrived
+        , testMinutes, testTimerPure, testTimerErases, testTimerInLoop, testTimerDefaultOff
+        , testPrefsScreen, testSignLook, testHeldRequest, testDeleteFree, testNoConfig ]
 
 peerName, secretWords, draft :: String
 peerName = "Zebedee-peer"
@@ -345,3 +361,405 @@ testAlternateScreen = do
     out <- written (alternateScreen (pure ()))
     assertEq "the app's screen is the alternate one, left again afterwards" (True, True)
         ("\ESC[?1049h" `isInfixOf` out, "\ESC[?1049l" `isInfixOf` out)
+
+-- Looks and time (D25-10, D25-19, D25-45) -----------------------------------
+
+-- | Where @needle@ was last drawn: row and column.
+located :: String -> String -> Maybe (Int, Int)
+located out needle = lastOf [ p | chunk <- chunks (noColours out), Just p <- [at chunk] ]
+  where
+    -- A colour code moves nothing: the text after it stands where it was.
+    noColours ('\ESC' : '[' : rest)
+        | (_, 'm' : more) <- span (\ch -> isDigit ch || ch == ';') rest = noColours more
+    noColours (c : more) = c : noColours more
+    noColours [] = []
+    lastOf [] = Nothing
+    lastOf xs = Just (last xs)
+    chunks str = case breakOn "\ESC[" str of
+        (a, Nothing) -> [a]
+        (a, Just rest) -> a : chunks rest
+    breakOn mark str = go "" str
+      where
+        go acc rest
+            | mark `isPrefixOf` rest = (reverse acc, Just (drop (length mark) rest))
+            | (c : more) <- rest = go (c : acc) more
+            | otherwise = (reverse acc, Nothing)
+    at chunk = do
+        (row, ';' : rest) <- pure (span isDigit chunk)
+        (col, 'H' : text) <- pure (span isDigit rest)
+        before <- prefixBefore needle text
+        if null row || null col then Nothing else Just (read row, read col + before)
+    prefixBefore n = go (0 :: Int)
+      where
+        go k t | n `isPrefixOf` t = Just k
+        go _ [] = Nothing
+        go k (_ : t) = go (k + 1) t
+
+-- | Draw the whole screen again and give it.
+redraw :: AppState -> IO String
+redraw st = do
+    writeIORef (asLastRenderToken st) Nothing
+    writeIORef (asDrawn st) Nothing
+    screen st
+
+clickOn :: AppState -> String -> IO Bool
+clickOn st label = do
+    out <- redraw st
+    case located out label of
+        Just (row, col) -> handleEvent st (KeyMouseLeft row (col + 2)) >> pure True
+        Nothing -> pure False
+
+buttonsShown :: String -> [Bool]
+buttonsShown out = [ b `isInfixOf` out | b <- ["[ Show ]", "[ Unlock ]", "[ Back ]"] ]
+
+testButtons :: IO Bool
+testButtons = withCovered "buttons" $ \st pass -> do
+    handleEvent st KeyCtrlL
+    handleEvent st (KeyChar 'z')
+    closed <- redraw st
+    a <- assertEq "no button while the field is closed" [False, False, False] (buttonsShown closed)
+    handleEvent st KeyEnter
+    open <- redraw st
+    b <- assertEq "the three buttons with the field" [True, True, True] (buttonsShown open)
+    type_ st "shown-text"
+    _ <- clickOn st "[ Show ]"
+    shown <- redraw st
+    c <- assertEq "Show shows, and reads Hide" (True, True)
+        ("shown-text" `isInfixOf` shown, "[ Hide ]" `isInfixOf` shown)
+    _ <- clickOn st "[ Back ]"
+    back <- redraw st
+    d <- assertEq "Back closes the field" [False, False, False] (buttonsShown back)
+    handleEvent st KeyEnter
+    type_ st pass
+    _ <- clickOn st "[ Unlock ]"
+    e <- assertEq "Unlock uncovers" True . isInfixOf peerName =<< redraw st
+    pure (and [a, b, c, d, e])
+
+testResetWaits :: IO Bool
+testResetWaits = withCovered "resetwait" $ \st pass -> do
+    let ask = runRuntimeCommand st CmdOpenRegenKey
+        give p = handleEvent st (KeyPaste p) >> handleEvent st KeyEnter
+    ask
+    forM_ [1 :: Int .. 3] $ \_ -> give "bad"
+    give pass
+    dlg <- readIORef (asDialogMode st)
+    said <- readIORef (asStatusMsg st)
+    a <- assertEq "after three misses the right one waits too" (False, True)
+        (dlg == Just DlgRegenKey, "wait" `isInfixOf` said)
+    handleEvent st KeyEscape
+    handleEvent st KeyCtrlL
+    handleEvent st KeyEnter
+    b <- assertEq "the cover shares the wait" True . isInfixOf "Wait " =<< redraw st
+    pause 1200
+    handleEvent st KeyEscape
+    writeIORef (asCover st) noCover
+    ask
+    give pass
+    c <- assertEq "after it, the right one opens the reset dialog" (Just DlgRegenKey)
+        =<< readIORef (asDialogMode st)
+    pure (a && b && c)
+
+testSaverPure :: IO Bool
+testSaverPure = do
+    let sizes = [(24, 80), (10, 40), (2, 5), (1, 1), (60, 200)]
+        inside width (rows, cols) (r, c) = r >= 1 && r <= max 1 (rows - 1)
+            && c >= 1 && c <= max 1 (cols - width)
+    a <- assertEq "the word stays on the screen, off the hint row" []
+        [ (width, size, p) | width <- map length [saverWord, saverSign], size <- sizes, n <- [0 .. 200]
+        , let p = saverAt 7 n width size, not (inside width size p) ]
+    b <- assertEq "it moves" True (length (nub [ saverAt 7 n 8 (24, 80) | n <- [0 .. 20] ]) > 10)
+    c <- assertEq "another seed, other places" True
+        (map (\n -> saverAt 7 n 8 (24, 80)) [0 .. 9] /= map (\n -> saverAt 8 n 8 (24, 80)) [0 .. 9])
+    d <- assertEq "a step every three seconds" [0, 0, 1, 2] (map saverStep [0, 2.9, 3, 6.5])
+    pure (and [a, b, c, d])
+
+-- | Move the start of the cover @s@ seconds into the past.
+age :: AppState -> Double -> IO ()
+age st s = modifyIORef' (asCover st) $ \u -> u
+    { cuSince = cuSince u - s
+    , cuCover = fmap (\c -> c { cvTimer = fmap back (cvTimer c) }) (cuCover u) }
+  where
+    back t = t { tmMono = tmMono t - s, tmWall = tmWall t - s }
+
+testSaverScreen :: IO Bool
+testSaverScreen = and <$> forM [((24, 80), False), ((10, 40), False), ((24, 80), True)] (\(size, ascii) ->
+    withCovered ("saver" ++ show (fst size) ++ show ascii) $ \st _ -> do
+        opts <- currentOptions
+        setOptions opts { optAscii = Just ascii }
+        writeIORef (asTermSize st) size
+        handleEvent st KeyCtrlL
+        first <- screen st
+        a <- assertEq (show size ++ ": the word, nothing private") (True, [])
+            (saverWord `isInfixOf` first, leaks first)
+        positions <- forM [1 :: Int .. 6] $ \_ -> do
+            age st 3
+            out <- screen st
+            pure (out, located out saverWord)
+        b <- assertEq (show size ++ ": each step under 100 bytes, no clearing") []
+            [ length o | (o, _) <- positions, length o >= 100 || "\ESC[2J" `isInfixOf` o ]
+        c <- assertEq (show size ++ ": it moves") True (length (nub (map snd positions)) > 1)
+        d <- assertEq (show size ++ ": plain ASCII") True (all (all ((< 128) . fromEnum) . fst) positions)
+        still <- screen st
+        e <- assertEq (show size ++ ": nothing between steps") "" still
+        pure (and [a, b, c, d, e]))
+
+setPref :: AppState -> String -> String -> IO ()
+setPref st key value = do
+    mStore <- readIORef (cfgIdentityStore (asConfig st))
+    forM_ mStore $ \store -> identityStoreSetSettings store [(key, Just (strToBS value))]
+
+getPref :: AppState -> String -> IO (Maybe String)
+getPref st key = do
+    mStore <- readIORef (cfgIdentityStore (asConfig st))
+    maybe (pure Nothing) (\s -> fmap (map (toEnum . fromIntegral) . BS.unpack)
+        <$> identityStoreSetting s key) mStore
+
+newLine :: String
+newLine = "There are new messages."
+
+testPlainLooks :: IO Bool
+testPlainLooks = and <$> forM [("plain", False), ("news", True)] (\(look, news) ->
+    withCovered ("look-" ++ look) $ \st _ -> do
+        setPref st lookKey look
+        writeIORef (cfgArrived (asConfig st)) True
+        handleEvent st KeyCtrlL
+        first <- redraw st
+        a <- assertEq (look ++ ": no word; what arrived before covering does not count")
+            (False, False) (saverWord `isInfixOf` first, newLine `isInfixOf` first)
+        applyRuntimeEvents st [EventSetStatus "x", EventSetDialog (Just DlgHelp)]
+        writeIORef (cfgArrived (asConfig st)) True
+        later <- redraw st
+        b <- assertEq (look ++ ": the line only with that look") (news, [])
+            (newLine `isInfixOf` later, leaks later)
+        pure (a && b))
+
+-- | A message over a loopback pair to a covered client.
+testArrived :: IO Bool
+testArrived = do
+    alice <- mkTestState
+    bob <- mkTestState
+    aliceIk <- genIdentity
+    bobIk <- genIdentity
+    writeIORef (cfgIdentity (asConfig alice)) (Just aliceIk)
+    writeIORef (cfgIdentity (asConfig bob)) (Just bobIk)
+    (la, lb) <- newLoopbackPair "cover-arrived"
+    bobDone <- newEmptyMVar
+    _ <- forkIO (handshakeResponderOpen (AnyTransport lb) bobIk (const (pure True)) >>= putMVar bobDone)
+    mA <- timeout 20000000 (handshakeInitiator (AnyTransport la) aliceIk)
+    mB <- timeout 20000000 (takeMVar bobDone)
+    case (mA, mB) of
+        (Just aSession, Just bSession) -> do
+            _ <- addSessionFor (asConfig bob) (AnyTransport lb) bSession "alice" Nothing
+            _ <- addSessionFor (asConfig alice) (AnyTransport la) aSession "bob" Nothing
+            writeIORef (asSelected alice) 0
+            writeIORef (asInputBuf alice) "hello"
+            sendCurrentMessage alice
+            let wait n = do
+                    ok <- readIORef (cfgArrived (asConfig bob))
+                    if ok || n <= (0 :: Int) then pure ok else pause 50 >> wait (n - 1)
+            assertEq "a received message is noted" True =<< wait 200
+        _ -> assertEq "handshake over the loopback pair" True False
+
+testMinutes :: IO Bool
+testMinutes = assertEq "1 to 1440 whole minutes"
+    [Just 1, Just 1440, Just 90, Nothing, Nothing, Nothing, Nothing, Nothing]
+    (map parseMinutes ["1", "1440", " 90 ", "0", "1441", "5m", "-3", "99999999999999999999"])
+
+testTimerPure :: IO Bool
+testTimerPure = do
+    let c = armTimer 100 1000 (Just 5) (newCover Passphrase)
+    a <- assertEq "not before the time" False (timedOut 399 1299 c)
+    b <- assertEq "due by the monotonic clock" True (timedOut 400 1000 c)
+    d <- assertEq "due by the wall clock (suspend)" True (timedOut 101 1300 c)
+    e <- assertEq "a wall clock set back does not delay" True (timedOut 400 0 c)
+    f <- assertEq "off: never" False (timedOut 1e9 1e9 (armTimer 100 1000 Nothing (newCover Passphrase)))
+    g <- assertEq "without a passphrase: never" False
+        (timedOut 1e9 1e9 (armTimer 100 1000 (Just 5) (newCover EraseAndQuit)))
+    pure (and [a, b, d, e, f, g])
+
+testTimerErases :: IO Bool
+testTimerErases = withCovered "timer" $ \st pass -> do
+    setPref st eraseKey "5"
+    handleEvent st KeyCtrlL
+    handleEvent st KeyEnter
+    age st 299
+    forM_ [1 :: Int .. 2] $ \_ -> type_ st "bad" >> handleEvent st KeyEnter
+    a <- assertEq "keys and misses do not erase early" False =<< locked st
+    age st 2
+    type_ st pass
+    handleEvent st KeyEnter
+    l <- locked st
+    n <- Map.size <$> readIORef (cfgSessions (asConfig st))
+    b <- assertEq "keys and misses did not move it: the right passphrase too late erases" (True, 0) (l, n)
+    pure (a && b)
+
+testTimerInLoop :: IO Bool
+testTimerInLoop = and <$> forM [False, True] (\typing ->
+    withCovered ("loop" ++ show typing) $ \st _ -> do
+        setPref st eraseKey "5"
+        seen <- newEmptyMVar
+        looping st $ \send -> do
+            send "\x0c"
+            pause 200
+            age st 301
+            forM_ [1 :: Int .. 8] $ \_ -> (when typing (send "x")) >> pause 100
+            l <- locked st
+            _ <- forkIO (putMVar seen l)
+            pure ()
+        l <- takeMVar seen
+        assertEq ("the loop erases when due, typing " ++ show typing) True l)
+
+testTimerDefaultOff :: IO Bool
+testTimerDefaultOff = withCovered "off" $ \st pass -> do
+    handleEvent st KeyCtrlL
+    age st (100 * 86400)
+    handleEvent st KeyEnter
+    type_ st pass
+    handleEvent st KeyEnter
+    assertEq "off by default: it never erases by itself" False =<< locked st
+
+currentModal :: AppState -> IO (Maybe Modal)
+currentModal st = readIORef (asDialogMode st) >>= \m -> pure $ case m of
+    Just (DlgModal modal) -> Just modal
+    _ -> Nothing
+
+chooseRow :: AppState -> Int -> IO ()
+chooseRow st i = currentModal st >>= mapM_ (\m -> mapM_ snd (take 1 (drop i (mdRows m))))
+
+press :: AppState -> String -> IO ()
+press st label = currentModal st >>= mapM_ (\m -> sequence_ (lookup label (mdActions m)))
+
+body :: AppState -> IO String
+body st = maybe "" (unlines . mdBody) <$> currentModal st
+
+openPreferences :: AppState -> IO ()
+openPreferences st = applyRuntimeEvents st [EventSetDialogTab 0, EventSetDialog (Just DlgSettings)]
+
+testPrefsScreen :: IO Bool
+testPrefsScreen = withCovered "prefs" $ \st _ -> do
+    openPreferences st
+    listed <- redraw st
+    simple <- assertEq "not on the Simple tab, and v does nothing there" (False, True)
+        . (,) ("v. Lock screen" `isInfixOf` listed)
+        =<< (handleEvent st (KeyChar 'v') >> ((== Just DlgSettings) <$> readIORef (asDialogMode st)))
+    openSecurity st
+    security <- redraw st
+    a <- assertEq "the Security tab has the row" True ("v. Lock screen" `isInfixOf` security)
+    clicked <- clickOn st "v. Lock screen"
+    k <- assertEq "the row can be clicked" (True, Just "lock-prefs")
+        . (,) clicked . fmap mdId =<< currentModal st
+    openSecurity st
+    handleEvent st (KeyChar 'v')
+    first <- body st
+    b <- assertEq "the defaults; no delete switch while nothing deletes" (True, True, False)
+        ("Moving name (UmbraVOX)" `isInfixOf` first, "Off" `isInfixOf` first, "without" `isInfixOf` first)
+    chooseRow st 0
+    c <- assertEq "the look is stored; the sign comes after the name" (Just "sign") =<< getPref st lookKey
+    later <- forM [1 :: Int .. 3] $ \_ -> chooseRow st 0 >> getPref st lookKey
+    d <- assertEq "and goes round" [Just "plain", Just "news", Just "saver"] later
+    chooseRow st 1
+    press st "15"
+    e <- assertEq "a listed time is stored" (Just "15") =<< getPref st eraseKey
+    chooseRow st 1
+    press st "Own number"
+    type_ st "1441"
+    handleEvent st KeyEnter
+    f <- assertEq "out of range: the old one stays" (Just "15") =<< getPref st eraseKey
+    openSecurity st
+    handleEvent st (KeyChar 'v')
+    chooseRow st 1
+    press st "Own number"
+    type_ st "42"
+    handleEvent st KeyEnter
+    g <- assertEq "an own number is stored and shown" (Just "42", True)
+        =<< ((,) <$> getPref st eraseKey <*> (isInfixOf "42 minutes" <$> body st))
+    chooseRow st 1
+    press st "Off"
+    h <- assertEq "off again" False . (== Just "42") =<< getPref st eraseKey
+    none <- mkTestState
+    openSecurity none
+    without <- redraw none
+    i <- assertEq "without a saved identity there is no row" False ("v. Lock screen" `isInfixOf` without)
+    pure (and [simple, a, k, b, c, d, e, f, g, h, i])
+
+openSecurity :: AppState -> IO ()
+openSecurity st = applyRuntimeEvents st
+    [ EventSetDialogTab (length (takeWhile (/= TabSecurity) settingsTabs)), EventSetDialog (Just DlgSettings) ]
+
+testSignLook :: IO Bool
+testSignLook = and <$> forM [(24, 80), (10, 40)] (\size ->
+    withCovered ("sign" ++ show (fst size)) $ \st _ -> do
+        writeIORef (asTermSize st) size
+        setPref st lookKey "sign"
+        handleEvent st KeyCtrlL
+        stored <- getPref st lookKey
+        first <- redraw st
+        steps <- forM [1 :: Int .. 6] $ \_ -> age st 3 >> screen st
+        let places = map (`located` saverSign) steps
+        a <- assertEq (show size ++ ": the sign, read back from the store") (Just "sign", True)
+            (stored, saverSign `isInfixOf` first)
+        b <- assertEq (show size ++ ": it moves and stays on the screen") (True, True)
+            ( length (nub places) > 1
+            , and [ r >= 1 && r < fst size && c >= 1 && c + length saverSign <= snd size
+                  | Just (r, c) <- places ] )
+        handleEvent st KeyEnter
+        open <- redraw st
+        c <- assertEq (show size ++ ": the name is nowhere") []
+            [ o | o <- first : open : steps, saverWord `isInfixOf` o ]
+        pure (and [a, b, c]))
+
+-- | A message held for a contact request is no new message.
+testHeldRequest :: IO Bool
+testHeldRequest = do
+    alice <- mkTestState
+    bob <- mkTestState
+    aliceIk <- genIdentity
+    bobIk <- genIdentity
+    writeIORef (cfgIdentity (asConfig alice)) (Just aliceIk)
+    writeIORef (cfgIdentity (asConfig bob)) (Just bobIk)
+    (la, lb) <- newLoopbackPair "cover-held"
+    bobDone <- newEmptyMVar
+    _ <- forkIO (handshakeResponderOpen (AnyTransport lb) bobIk (const (pure True)) >>= putMVar bobDone)
+    mA <- timeout 20000000 (handshakeInitiator (AnyTransport la) aliceIk)
+    mB <- timeout 20000000 (takeMVar bobDone)
+    case (mA, mB) of
+        (Just aSession, Just bSession) -> do
+            _ <- addRequestSession (asConfig bob) (AnyTransport lb) bSession "alice"
+                (PendingRequest (BS.replicate 32 7) (BS.replicate 32 8) "alice" 0 False False Nothing)
+            _ <- addSessionFor (asConfig alice) (AnyTransport la) aSession "bob" Nothing
+            writeIORef (asSelected alice) 0
+            writeIORef (asInputBuf alice) "hello"
+            sendCurrentMessage alice
+            let held = readIORef (cfgRequests (asConfig bob))
+                    >>= fmap (any (not . null)) . mapM (readIORef . siHistory . prSession) . Map.elems
+                wait n = held >>= \ok -> if ok || n <= (0 :: Int) then pure ok else pause 50 >> wait (n - 1)
+            got <- wait 200
+            arrived <- readIORef (cfgArrived (asConfig bob))
+            assertEq "the message is held and not noted as arrived" (True, False) (got, arrived)
+        _ -> assertEq "handshake over the loopback pair" True False
+
+testDeleteFree :: IO Bool
+testDeleteFree = withCovered "free" $ \st pass -> do
+    let stored = (== Just "on") <$> getPref st deleteFreeKey
+        give p = handleEvent st (KeyPaste p) >> handleEvent st KeyEnter
+    toggleDeleteFree st
+    a <- assertEq "switching on asks first" False =<< stored
+    give "bad"
+    b <- assertEq "a wrong passphrase switches nothing on" False =<< stored
+    toggleDeleteFree st
+    give pass
+    c <- assertEq "the right one does" True =<< stored
+    toggleDeleteFree st
+    let asking = readIORef (asDialogMode st) >>= \m -> pure $ case m of
+            Just (DlgPassphrase _ _) -> True
+            _ -> False
+    d <- assertEq "off asks nothing" (False, False) =<< ((,) <$> stored <*> asking)
+    toggleDeleteFree st
+    give pass
+    resetIdentityKey st
+    e <- assertEq "Reset identity switches it off" False =<< stored
+    pure (and [a, b, c, d, e])
+
+testNoConfig :: IO Bool
+testNoConfig = assertEq "the settings are no config option" [True, True, True]
+    [ either (const True) (const False) (parseConfigText (key ++ " = 1")) | key <- [lookKey, eraseKey, deleteFreeKey] ]

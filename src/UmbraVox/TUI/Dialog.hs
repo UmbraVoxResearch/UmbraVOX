@@ -516,6 +516,8 @@ helpOverlayLines =
     , "                    stay and messages still arrive. Press Enter and type"
     , "                    your passphrase to uncover. The cover is not a lock:"
     , "                    keys and chats stay in memory."
+    , "                    Preferences, Security, v: what it shows, and a time"
+    , "                    after which it does the full lock by itself."
     , "   C C on the cover Full lock: two C presses, then a short pause. The"
     , "                    network stops and the keys are cleared; chats and"
     , "                    Private Notes are lost, contacts are kept."
@@ -944,7 +946,8 @@ settingsChasteTab ctx tab =
             [ " Security"
             , "   Build profile:     CHASTE"
             , "   Privacy:          [" ++ sctxModeLabel ctx ++ "]"
-            , ""
+            ] ++ [ "   v. Lock screen" | sctxSavedIdentity ctx ] ++
+            [ ""
             , " Persistent storage is compile-time locked OFF."
             , " Mode changes are compile-time locked OFF."
             ]
@@ -963,7 +966,7 @@ settingsFullTab ctx tab =
     let tf True = "ON"; tf False = "OFF"
     in case tab of
         TabSimple ->
-            pure
+            pure $
                 [ " Simple"
                 , "   1. Listen port:    " ++ show (sctxPort ctx)
                 , "   2. Display name:   " ++ sctxName ctx
@@ -979,7 +982,8 @@ settingsFullTab ctx tab =
             pure $
                 [ " Security"
                 , "   c. Privacy panel:  [" ++ sctxModeLabel ctx ++ "]   (also F5)"
-                ] ++ [ "   p. Change passphrase" | sctxSavedIdentity ctx ] ++
+                ] ++ [ "   p. Change passphrase" | sctxSavedIdentity ctx ]
+                  ++ [ "   v. Lock screen" | sctxSavedIdentity ctx ] ++
                 [ "   Requests: none (default) or card; relay-only: off (default) or on"
                 , ""
                 , "   Requests card: contacts, plus requests from holders of your contact card (k);"

@@ -235,15 +235,24 @@ testDHTLeg = do
                           (either Left (Right . decodeHints)
                               <$> resolvePresence stRes ownerEd pairCapability now (dhtSendRPC tpRes))
                   -- A forger who holds the card can write its slot (same
-                  -- capability, a later timestamp); the reader refuses the
-                  -- record at the pin, so nothing is dialled.
-                  _ <- bounded "a forged record in the same slot" $ do
-                      _ <- publishCardReach stBad otherSecret token ownerX
+                  -- capability, a later timestamp); the reader refuses that
+                  -- record at the pin.  A node the forgery has not reached
+                  -- still gives the owner's record (A111), so the lookup
+                  -- finds that or nothing, never the forged address.
+                  mForged <- bounded "a forged record in the same slot" $
+                      publishCardReach stBad otherSecret token ownerX
                           [DirectHint (InvEndpoint "203.0.113.99" 9)] (now + 5) (dhtSendRPC tpBad)
-                      threadDelay 300000
-                  f <- assertEq "a forged record gives nothing (the address is not dialled)" (Just False)
-                      =<< found "resolve with the card after the forgery"
-                          (resolveCardReach stRes card now (dhtSendRPC tpRes))
+                          <* threadDelay 300000
+                  f0 <- assertEq "the forged record was handed to a successor" "stored" (handed mForged)
+                  after <- bounded "resolve with the card after the forgery"
+                      (resolveCardReach stRes card now (dhtSendRPC tpRes))
+                  putStrLn ("  ...: found after the forgery: " ++ show after)
+                  f1 <- assertEq "a forged record is never used (nothing, or the owner's own addresses)" True
+                      (case after of
+                          Just (Right hints) -> hints == map DirectHint ourEndpoints
+                          Just (Left _) -> True
+                          Nothing -> False)
+                  let f = f0 && f1
                   -- A5 (2026-12-19): the record also names the relays the
                   -- card's slot is parked at; a holder finds them with the
                   -- addresses, and a record of relays alone is a record.

@@ -122,8 +122,22 @@ chatState = do
     _ <- written (render st)
     pure st
 
+-- | A loop that answers a key only at its next tick (250 ms) needs more than
+-- two seconds each time; a busy machine is slow only now and then, so the
+-- best of at most three tries counts.
 testKeyLatency :: IO Bool
-testKeyLatency = do
+testKeyLatency = go (3 :: Int)
+  where
+    go left = do
+        secs <- tenKeys
+        putStrLn ("  ten keys, one at a time: " ++ show secs ++ " s")
+        if secs >= 1.0 && left > 1
+            then go (left - 1)
+            else assertEq "a key is taken when it arrives (ten keys under 1 s)" True (secs < 1.0)
+
+-- | Seconds for ten keys, each typed when the one before was taken.
+tenKeys :: IO Double
+tenKeys = do
     st <- chatState
     spent <- newEmptyMVar
     _ <- looping st $ \w -> do
@@ -134,11 +148,8 @@ testKeyLatency = do
             hPutStr w "a" >> hFlush w
             await ((>= n) . length <$> readIORef (asInputBuf st))
         end <- getMonotonicTimeNSec
-        _ <- forkIO (putMVar spent (fromIntegral (end - start) / 1e9 :: Double))
-        pure ()
-    secs <- takeMVar spent
-    putStrLn ("  ten keys, one at a time: " ++ show secs ++ " s")
-    assertEq "a key is taken when it arrives (ten keys under 1 s)" True (secs < 1.0)
+        putMVar spent (fromIntegral (end - start) / 1e9)
+    takeMVar spent
 
 testWheelBurst :: IO Bool
 testWheelBurst = do

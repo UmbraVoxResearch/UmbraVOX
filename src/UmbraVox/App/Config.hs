@@ -302,5 +302,8 @@ data AppConfig = AppConfig
       -- ^ The contact the last connect could not reach (L22-24).  Both
       -- are memory only.
     , cfgPassphraseMisses    :: IORef Misses
-      -- ^ Wrong current passphrases at Change passphrase.
+      -- ^ Wrong passphrases at the passphrase questions of an open client
+      -- (the cover, the locked screen, Change passphrase, Reset identity).
+    , cfgArrived             :: IORef Bool
+      -- ^ A message arrived since the screen was covered.
     }

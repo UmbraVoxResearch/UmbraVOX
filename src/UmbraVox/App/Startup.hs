@@ -267,6 +267,7 @@ newDefaultAppConfig = do
         <*> newIORef False               -- cfgLockClosed
         <*> newIORef Nothing             -- cfgUnreachable
         <*> newIORef noMisses            -- cfgPassphraseMisses
+        <*> newIORef False               -- cfgArrived
 
 initializeLocalIdentity :: AppConfig -> IO IdentityKey
 initializeLocalIdentity cfg = do

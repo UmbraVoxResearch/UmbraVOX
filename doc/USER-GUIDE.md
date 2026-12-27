@@ -154,6 +154,8 @@ What is chosen now (a menu entry, contact, button or emoji) is shown in
 inverse, and the part of the screen that has the keyboard has a heavy border.
 On a terminal that answers for colour, colour is used instead. F2,
 **Preferences**, **h** sets this: automatic, always inverse or always colour.
+With a saved identity, **v** on the **Security** tab opens the settings of the
+lock screen (section 11).
 
 In the identity panel, Enter opens **My Identity** (your name and full
 fingerprint). Where the panel is too small for the whole fingerprint it says so
@@ -468,9 +470,12 @@ reads it again.
 
 **Lock screen** (Ctrl+L, F3 **Lock screen**, or F5 **x**) covers the screen.
 Your chats, unsent text and connections stay, and messages still arrive. The
-cover is empty: no name, message, status or count. Pressing a key shows
+cover shows the word UmbraVOX moving about (you can choose something else,
+below), and no name of a person, message, status or count. Pressing a key shows
 `Enter: unlock   C C: erase` for a few seconds. Press Enter, type your
-passphrase (Ctrl+R shows it, Esc goes back) and press Enter. After three wrong
+passphrase (Ctrl+R shows it, Esc goes back) and press Enter. The buttons
+**Show**, **Unlock** and **Back** under the field do the same with the mouse.
+After three wrong
 entries you wait 1, 2, 4 and so on up to 30 seconds; wrong entries never erase
 anything. If you start with a passphrase file, it is the passphrase in that
 file. On the cover Q and Ctrl+D do nothing; Ctrl+Q quits at once, without
@@ -478,6 +483,21 @@ asking.
 
 The cover is not a lock. Your keys and chats stay in the computer's memory and
 the program stays connected.
+
+**Settings** (F2, **Preferences**, the **Security** tab, **v**; only with a saved
+identity):
+
+- **Look:** the moving name UmbraVOX (default), a moving sign `* * *` that does
+  not name the program, a plain empty screen, or a plain screen that also says
+  `There are new messages.` once a message has arrived since you covered. It
+  never says from whom or how many. Requests and warnings do not count.
+- **Erase by itself after:** off (default), 5, 10, 15, 30 or 60 minutes, or
+  your own number from 1 to 1440. When the time has passed since you covered,
+  the program does the full lock described below: chats and notes are lost.
+  Pressing keys or typing a wrong passphrase does not start the time again,
+  and time the computer spent asleep counts.
+
+These are kept in your encrypted identity, not in the configuration file.
 
 **Full lock:** on the cover press C, then C again within two seconds, and then
 nothing for a moment. Any other key or a paste cancels. This closes every

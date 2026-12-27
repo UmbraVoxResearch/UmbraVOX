@@ -51,6 +51,8 @@ module UmbraVox.TUI.Types
 import UmbraVox.App.SecretField (Secret)
 import UmbraVox.App.StartFlow (Flow, Step)
 import UmbraVox.App.Cover (Cover(..), Phase(..))
+import UmbraVox.App.LockPrefs (LockPrefs, defaultLockPrefs)
+import Data.Word (Word64)
 import UmbraVox.Crypto.SecureBytes (SecureBytes)
 import UmbraVox.Edit.Highlight (Look)
 import UmbraVox.Edit.Picker (Picker)
@@ -592,10 +594,17 @@ emptyEdit :: EditUi
 emptyEdit = EditUi "" Nothing Nothing (FieldCursor "" 0 0 Nothing) Nothing (0, 0) noSecret
 
 -- | The cover's state and its own passphrase field.
-data CoverUi = CoverUi { cuCover :: Maybe Cover, cuSecret :: SecretEntry }
+data CoverUi = CoverUi
+    { cuCover :: Maybe Cover
+    , cuSecret :: SecretEntry
+    , cuPrefs :: LockPrefs   -- ^ read when covering; kept through the full lock
+    , cuSeed :: Word64       -- ^ the screensaver's own randomness
+    , cuSince :: Double      -- ^ when it was covered (monotonic seconds)
+    , cuDrawn :: Maybe (Int, Int)  -- ^ where the screensaver's word stands
+    }
 
 noCover :: CoverUi
-noCover = CoverUi Nothing noSecret
+noCover = CoverUi Nothing noSecret defaultLockPrefs 0 0 Nothing
 
 -- | Whether the screen is covered (not the full lock: 'cfgLocked').
 screenCovered :: AppState -> IO Bool

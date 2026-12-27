@@ -312,6 +312,8 @@ library
       UmbraVox.Edit.Markup
       UmbraVox.App.Backoff
       UmbraVox.App.Cover
+      UmbraVox.App.LockPrefs
+      UmbraVox.App.Screensaver
       UmbraVox.App.ChangePassphrase
       UmbraVox.App.ContactMatch
       UmbraVox.App.Highlight
@@ -359,6 +361,7 @@ library
       UmbraVox.TUI.FlowView
       UmbraVox.TUI.SecretEntry
       UmbraVox.TUI.Cover
+      UmbraVox.TUI.LockPrefs
       UmbraVox.TUI.Contacts.Manage
       UmbraVox.TUI.Contacts.Blocked
       UmbraVox.TUI.Contacts.Share

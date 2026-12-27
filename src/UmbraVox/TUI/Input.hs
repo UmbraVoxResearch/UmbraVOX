@@ -13,6 +13,7 @@ import UmbraVox.TUI.PassphraseChange (changeEvent, openChangePassphrase)
 import UmbraVox.TUI.FlowView (startEvent)
 import UmbraVox.TUI.SecretEntry (secretKey, takeSecret, toggleShow, wipeDialogSecrets)
 import UmbraVox.TUI.Cover
+import UmbraVox.TUI.LockPrefs (openLockPrefs)
 import UmbraVox.App.Cover (Cover(..), Phase(..))
 import UmbraVox.App.StartFlow (Flow, Outcome(..), flStep, isQuestion)
 import UmbraVox.Crypto.SecureBytes (SecureBytes, zeroAndFree)
@@ -335,7 +336,10 @@ runEvents st lost = do
             then readKey >>= takeWaiting st (0 :: Int) lost
             else timeout uiTickMicros (threadWaitRead 0)
                 >>= \input -> when (isNothing input) (idleTick st) >> pure lost
-        readIORef (asRunning st) >>= \r -> when r (render st >> runEvents st lost')
+        readIORef (asRunning st) >>= \r -> when r $ do
+            -- After input too: a held key must not put the erase off.
+            _ <- coverExpire (coverHooks st) st
+            render st >> runEvents st lost'
 
 -- | A tick without input.  The full lock from the cover fires only when
 -- really nothing waits: any input cancels it.
@@ -1646,6 +1650,8 @@ handleSettingsDlg st (KeyChar 'h') = do
     saveHighlight (asConfig st) next >>= mapM_ (setStatus st)
 handleSettingsDlg st (KeyChar 'H') = handleSettingsDlg st (KeyChar 'h')
 handleSettingsDlg st (KeyChar 'p') = openChangePassphrase st
+handleSettingsDlg st (KeyChar 'v') = currentSettingsTab st >>= \tab -> when (tab == TabSecurity) (openLockPrefs st)
+handleSettingsDlg st (KeyChar 'V') = handleSettingsDlg st (KeyChar 'v')
 handleSettingsDlg st (KeyChar 'c') = runRuntimeCommand st CmdOpenPrivacy
 handleSettingsDlg st (KeyChar 'C') = handleSettingsDlg st (KeyChar 'c')
 handleSettingsDlg _ _ = pure ()

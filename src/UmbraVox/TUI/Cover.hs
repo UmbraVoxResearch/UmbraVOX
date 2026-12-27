@@ -11,6 +11,7 @@ module UmbraVox.TUI.Cover
     , uncover
     , coverKey
     , coverTick
+    , coverExpire
     , drawCover
     , unlockTitle
     , waitLeft
@@ -18,13 +19,18 @@ module UmbraVox.TUI.Cover
 
 import Control.Monad (forM_, when)
 import Data.IORef (atomicModifyIORef', modifyIORef', readIORef, writeIORef)
-import Data.List (isPrefixOf)
-import Data.Maybe (isJust, isNothing)
+import Data.List (isPrefixOf, tails)
+import Data.Maybe (isJust, isNothing, listToMaybe)
+import Data.Time.Clock.POSIX (getPOSIXTime)
+import qualified Data.ByteString as BS
 import GHC.Clock (getMonotonicTime)
 
 import UmbraVox.App.Backoff
 import UmbraVox.App.ChangePassphrase (checkCurrent)
 import UmbraVox.App.Cover
+import UmbraVox.App.LockPrefs
+import UmbraVox.App.Screensaver
+import UmbraVox.Crypto.Random (randomBytes)
 import UmbraVox.App.Startup (identityStorePathFromOptions)
 import UmbraVox.Crypto.SecureBytes (SecureBytes, secureBytesLength, zeroAndFree)
 import UmbraVox.TUI.Contacts.View (plainModal, showModal)
@@ -86,9 +92,18 @@ askFirst st = showModal st $ plainModal "cover-no-identity" "Lock screen"
 -- chats and sessions stay.
 enter :: AppState -> WayOn -> IO ()
 enter st way = do
-    setCover st (Just (newCover way))
+    prefs <- loadLockPrefs (asConfig st)
+    now <- getMonotonicTime
+    wall <- wallNow
+    seed <- BS.foldl' (\n b -> n * 256 + fromIntegral b) 0 <$> randomBytes 8
+    writeIORef (cfgArrived (asConfig st)) False
+    modifyIORef' (asCover st) (\u -> u { cuPrefs = prefs, cuSeed = seed, cuSince = now, cuDrawn = Nothing })
+    setCover st (Just (armTimer now wall (lpEraseAfter prefs) (newCover way)))
     closeDialogs st
     closeViews st
+
+wallNow :: IO Double
+wallNow = realToFrac <$> getPOSIXTime
 
 -- | Close what is open, the dialog under a menu dialog too; what was typed
 -- into a passphrase field or flow is wiped.
@@ -161,7 +176,8 @@ isNoise key = case key of
 
 -- | A key, click or paste on the cover or the locked screen.
 coverKey :: Hooks -> AppState -> InputEvent -> IO ()
-coverKey hooks st key = coverNow st >>= mapM_ (\c -> do
+coverKey hooks st raw = coverNow st >>= mapM_ (\c -> do
+    key <- buttonKey st c raw
     now <- getMonotonicTime
     waiting <- (> 0) <$> waitLeft st
     let (next, act) = step now waiting (coverKeyOf key) c
@@ -173,6 +189,25 @@ coverKey hooks st key = coverNow st >>= mapM_ (\c -> do
         Edit -> secretKeyIn (coverSlot st) key
         CloseField -> clearSecretIn (coverSlot st))
 
+-- | A click on a button of the open field acts as its key does.
+buttonKey :: AppState -> Cover -> InputEvent -> IO InputEvent
+buttonKey st c raw = case raw of
+    KeyMouseLeft row col | cvPhase c == Covered && cvPrompt c -> do
+        (rows, cols) <- readIORef (asTermSize st)
+        body <- fieldLines st c
+        pure (maybe raw id (buttonAt (placed cols (centred rows body)) row col))
+    _ -> pure raw
+
+buttonAt :: [(Int, Int, String)] -> Int -> Int -> Maybe InputEvent
+buttonAt painted row col = listToMaybe
+    [ key | (r, start, text) <- painted, r == row
+    , (label, key) <- [ ("[ Show ]", KeyCtrlR), ("[ Hide ]", KeyCtrlR)
+                      , ("[ Unlock ]", KeyEnter), ("[ Back ]", KeyEscape) ]
+    , Just at <- [offset label text]
+    , col >= start + at, col < start + at + length label ]
+  where
+    offset label text = listToMaybe [ i | (i, rest) <- zip [0 ..] (tails text), label `isPrefixOf` rest ]
+
 -- | Enter in the field.  An empty entry is no miss.
 submit :: Hooks -> AppState -> Phase -> IO ()
 submit hooks st phase = do
@@ -180,7 +215,7 @@ submit hooks st phase = do
     if secureBytesLength pw == 0
         then note st "Enter your passphrase."
         else case phase of
-            Covered -> tryUncover st pw
+            Covered -> tryUncover hooks st pw
             Locked -> tryUnlockHere hooks st pw
     zeroAndFree pw
 
@@ -189,11 +224,15 @@ note st text = modifyIORef' (asCover st) (\u -> u { cuCover = fmap (\c -> c { cv
 
 -- | Compared with the passphrase the open store holds: nothing is read from
 -- the disk and nothing restarts.
-tryUncover :: AppState -> SecureBytes -> IO ()
-tryUncover st pw = do
+-- The time is looked at again first: a passphrase that comes too late
+-- finds the full lock.
+tryUncover :: Hooks -> AppState -> SecureBytes -> IO ()
+tryUncover hooks st pw = do
     now <- getMonotonicTime
     r <- checkCurrent (asConfig st) now pw
-    either (const (note st "Wrong passphrase.")) (const (uncover st)) r
+    either (const (note st "Wrong passphrase.")) (const (expireOr (uncover st))) r
+  where
+    expireOr act = coverExpire hooks st >>= \expired -> if expired then pure () else act
 
 tryUnlockHere :: Hooks -> AppState -> SecureBytes -> IO ()
 tryUnlockHere hooks st pw = do
@@ -212,6 +251,17 @@ coverTick hooks st = coverNow st >>= mapM_ (\c -> do
             EraseAndQuit -> hkQuit hooks
             Passphrase -> fullLock hooks st)
 
+-- | The full lock when the cover's time is up, whatever input waits.
+coverExpire :: Hooks -> AppState -> IO Bool
+coverExpire hooks st = coverNow st >>= maybe (pure False) (\c -> do
+    now <- getMonotonicTime
+    wall <- wallNow
+    let due = timedOut now wall c
+    when due $ do
+        setCover st (Just c { cvTimer = Nothing, cvEraseAt = Nothing })
+        fullLock hooks st
+    pure due)
+
 -- | A lock that did not happen leaves nothing to show: quit.
 fullLock :: Hooks -> AppState -> IO ()
 fullLock hooks st = do
@@ -225,28 +275,66 @@ fullLock hooks st = do
 
 -- Drawing -------------------------------------------------------------------
 
--- | The plain cover: nothing, the hint after a key, or the field.  No name,
--- status or count is on it.
+-- | The cover: the moving name or sign, or nothing, a line that there are new
+-- messages if that look is chosen, the hint after a key, or the field.  No
+-- name, count or status is on it.
 drawCover :: AppState -> Cover -> IO ()
 drawCover st c = do
-    (rows, cols) <- readIORef (asTermSize st)
+    size@(rows, cols) <- readIORef (asTermSize st)
     now <- getMonotonicTime
-    body <- if cvPrompt c then fieldLines st c else pure []
+    ui <- readIORef (asCover st)
+    body <- if cvPrompt c then fieldLines st c else newsLines st (lpLook (cuPrefs ui))
     let hint = [ hintText (cvWayOn c) | not (cvPrompt c), hintShown now c ]
-        top = max 1 ((rows - length body) `div` 2)
-        painted = placed cols (zip [top .. rows] body ++ zip [rows] hint)
-        size = "cover|" ++ show (rows, cols) ++ "|"
-        token = size ++ show painted
+        painted = placed cols (centred rows body ++ zip [rows] hint)
+        prefix = "cover|" ++ show size ++ "|"
+        token = prefix ++ show painted
+        moving = wordText (lpLook (cuPrefs ui)) cols
+        word = saverPlace ui c (saverStep (now - cuSince ui)) size
     lastToken <- readIORef (asLastRenderToken st)
-    when (lastToken /= Just token) $ do
-        writeIORef (asLastRenderToken st) (Just token)
-        writeIORef (asDrawn st) Nothing
-        frame $ do
-            resetSGR
-            -- On covering and after a resize the scrollback goes too.
-            when (not (maybe False (size `isPrefixOf`) lastToken)) (csi "3J")
-            csi "2J" >> csi "H"
-            forM_ painted $ \(r, col, t) -> goto r col >> putStr t
+    if lastToken == Just token
+        then moveWord st moving (cuDrawn ui) word
+        else do
+            writeIORef (asLastRenderToken st) (Just token)
+            writeIORef (asDrawn st) Nothing
+            frame $ do
+                resetSGR
+                -- On covering and after a resize the scrollback goes too.
+                when (not (maybe False (prefix `isPrefixOf`) lastToken)) (csi "3J")
+                csi "2J" >> csi "H"
+                forM_ painted $ \(r, col, t) -> goto r col >> putStr t
+                forM_ word $ \(r, col) -> goto r col >> putStr moving
+            setDrawn st word
+
+-- | Where the moving text stands: not with a still look or the open field.
+saverPlace :: CoverUi -> Cover -> Int -> (Int, Int) -> Maybe (Int, Int)
+saverPlace ui c n size
+    | cvPrompt c = Nothing
+    | otherwise = fmap (\text -> saverAt (cuSeed ui) n (length text) size) (movingText (lpLook (cuPrefs ui)))
+
+-- | The moving text of the look, cut to the width.
+wordText :: CoverLook -> Int -> String
+wordText look cols = maybe "" (trimToWidth (max 0 (cols - 1))) (movingText look)
+
+setDrawn :: AppState -> Maybe (Int, Int) -> IO ()
+setDrawn st word = modifyIORef' (asCover st) (\u -> u { cuDrawn = word })
+
+-- | A step of the screensaver writes the old place blank and the new one,
+-- nothing else.
+moveWord :: AppState -> String -> Maybe (Int, Int) -> Maybe (Int, Int) -> IO ()
+moveWord st text old new = when (old /= new) $ do
+    frame $ do
+        forM_ old $ \(r, col) -> goto r col >> putStr (map (const ' ') text)
+        forM_ new $ \(r, col) -> goto r col >> putStr text
+    setDrawn st new
+
+newsLines :: AppState -> CoverLook -> IO [String]
+newsLines st look = do
+    arrived <- readIORef (cfgArrived (asConfig st))
+    pure [ "There are new messages." | look == PlainWithNews, arrived ]
+
+-- | The lines of the middle of the screen with their rows.
+centred :: Int -> [String] -> [(Int, String)]
+centred rows body = zip [max 1 ((rows - length body) `div` 2) .. rows] body
 
 -- | Centred and cut to the width (one short of it: the last cell would
 -- scroll).
@@ -261,9 +349,10 @@ hintText EraseAndQuit = "C C: erase and quit"
 
 fieldLines :: AppState -> Cover -> IO [String]
 fieldLines st c = do
-    (_, field) <- secretViewIn (coverSlot st)
+    (shown, field) <- secretViewIn (coverSlot st)
     wait <- waitLeft st
     pure [ "Passphrase:", field, ""
          , unwords ([ cvNote c | not (null (cvNote c)) ]
              ++ [ "Wait " ++ show wait ++ " s." | wait > 0 ])
+         , "[ " ++ (if shown then "Hide" else "Show") ++ " ]  [ Unlock ]  [ Back ]"
          , "Enter: unlock   Ctrl+R: show   Esc: back" ]

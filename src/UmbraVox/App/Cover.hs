@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- | What the covered screen does with a key and with time (D25-07, D25-17,
--- D25-18).  Pure: the caller gives the monotonic time in seconds and does
+-- D25-18, D25-19).  Pure: the caller gives the monotonic time in seconds and does
 -- what is asked.  Nothing here reads the terminal or the client.
 module UmbraVox.App.Cover
     ( Phase(..)
@@ -8,6 +8,9 @@ module UmbraVox.App.Cover
     , Cover(..)
     , Key(..)
     , Act(..)
+    , Timer(..)
+    , armTimer
+    , timedOut
     , newCover
     , lockedCover
     , quietFrom
@@ -34,7 +37,13 @@ data Cover = Cover
     , cvFirstC :: Maybe Double     -- ^ when the first C of two was pressed
     , cvEraseAt :: Maybe Double    -- ^ both pressed: erase then, unless any input
     , cvQuietUntil :: Double       -- ^ input is ignored until then
+    , cvTimer :: Maybe Timer       -- ^ erase by itself after a time
     } deriving stock (Eq, Show)
+
+-- | When the cover was drawn up, by the monotonic and by the wall clock
+-- (seconds), and how long it may stay.
+data Timer = Timer { tmMono :: Double, tmWall :: Double, tmLimit :: Double }
+    deriving stock (Eq, Show)
 
 -- | A key as the cover sees it.  'KOther' is any other key; 'KNoise' is
 -- input that is no key press (mouse motion, a terminal's reply, a lost
@@ -56,7 +65,7 @@ hintTime = 5
 quietTime = 1
 
 newCover :: WayOn -> Cover
-newCover way = Cover Covered way False "" 0 Nothing Nothing 0
+newCover way = Cover Covered way False "" 0 Nothing Nothing 0 Nothing
 
 -- | The screen after the full lock.
 lockedCover :: Cover
@@ -65,6 +74,19 @@ lockedCover = (newCover Passphrase) { cvPhase = Locked }
 -- | Ignore input for a while from @now@.
 quietFrom :: Double -> Cover -> Cover
 quietFrom now c = c { cvQuietUntil = now + quietTime }
+
+-- | Arm the erase by itself after @minutes@ (D25-19), from the time of
+-- covering.  Keys and wrong passphrases do not move it.
+armTimer :: Double -> Double -> Maybe Int -> Cover -> Cover
+armTimer mono wall minutes c = c { cvTimer = fmap (Timer mono wall . (* 60) . fromIntegral) minutes }
+
+-- | Whether the time is up, by whichever clock says more has passed (the
+-- monotonic one stops while the computer sleeps).  Never without a
+-- passphrase: that cover ends the program only on C C.
+timedOut :: Double -> Double -> Cover -> Bool
+timedOut mono wall c = cvPhase c == Covered && cvWayOn c == Passphrase && maybe False due (cvTimer c)
+  where
+    due t = max (mono - tmMono t) (wall - tmWall t) >= tmLimit t
 
 -- | One key at @now@.  @waiting@: the wait after wrong passphrases runs.
 step :: Double -> Bool -> Key -> Cover -> (Cover, Act)

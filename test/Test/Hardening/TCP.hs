@@ -17,7 +17,9 @@ import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BC
 import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
 import System.Timeout (timeout)
-import Data.List (isInfixOf, isPrefixOf)
+import Data.Char (toUpper)
+import Data.List (isInfixOf, isPrefixOf, isSuffixOf)
+import Numeric (showHex)
 import Data.Maybe (isJust)
 import qualified Data.Map.Strict as Map
 import qualified Network.Socket as NS
@@ -185,7 +187,7 @@ testTUIBidirectionalRuntime = do
             killThread listenerTid `catch` ignoreError
             threadDelay 50000
     (`finally` cleanup) $ do
-        threadDelay 50000
+        waitListening 19406 5000
         writeIORef (asDialogMode bob) (Just DlgNewConn)
         handleNewConnDlg bob (KeyChar '2')
         feedPrompt bob "127.0.0.1:19406"
@@ -236,7 +238,7 @@ testTUIUtf8Runtime = do
             threadDelay 50000
         msg = "\x4F60\x597D \x1F44B cafe\x0301"
     (`finally` cleanup) $ do
-        threadDelay 50000
+        waitListening 19416 5000
         writeIORef (asDialogMode bob) (Just DlgNewConn)
         handleNewConnDlg bob (KeyChar '2')
         feedPrompt bob "127.0.0.1:19416"
@@ -285,7 +287,7 @@ testTUIRuntimeLogging = do
             killThread listenerTid `catch` ignoreError
             threadDelay 50000
     (`finally` cleanup) $ do
-        threadDelay 50000
+        waitListening 19408 5000
         writeIORef (asDialogMode bob) (Just DlgNewConn)
         handleNewConnDlg bob (KeyChar '2')
         feedPrompt bob "127.0.0.1:19408"
@@ -358,7 +360,7 @@ testTUIRuntimeLoggingFallbackProgress = do
                     mapM_ (\s -> NS.close s `catch` ignoreError) blockers
                     threadDelay 50000
             (`finally` cleanup) $ do
-                threadDelay 50000
+                waitListening alicePort 5000
                 writeIORef (asDialogMode bob) (Just DlgNewConn)
                 handleNewConnDlg bob (KeyChar '2')
                 feedPrompt bob "127.0.0.1"
@@ -373,6 +375,9 @@ testTUIRuntimeLoggingFallbackProgress = do
                     5000
                 redactionOk <- runtimeLogRedactionOk [(alice, logPath), (bob, bobLog)]
                 let expectedEndpoint = "127.0.0.1:" ++ show alicePort
+                unless (connectedAlice && connectedBob) $ do
+                    now <- readIORef (asStatusMsg bob)
+                    putStrLn ("  ...: port " ++ show alicePort ++ ", bob's last status: " ++ now)
                 okConnectedAlice <- assertEq "tui runtime fallback alice connected" True connectedAlice
                 okConnectedBob <- assertEq "tui runtime fallback bob connected" True connectedBob
                 okFinalStatus <- assertEq "tui runtime fallback final status shows resolved endpoint" True
@@ -420,7 +425,7 @@ testTUIDisconnectMarksOffline = do
             killThread listenerTid `catch` ignoreError
             threadDelay 50000
     (`finally` cleanup) $ do
-        threadDelay 50000
+        waitListening 19409 5000
         writeIORef (asDialogMode bob) (Just DlgNewConn)
         handleNewConnDlg bob (KeyChar '2')
         feedPrompt bob "127.0.0.1:19409"
@@ -484,6 +489,19 @@ feedPrompt :: AppState -> String -> IO ()
 feedPrompt st chars = do
     mapM_ (\c -> handleDialog st (KeyChar c)) chars
     handleDialog st KeyEnter
+
+-- | Wait until something listens on the TCP port, read from the system's own
+-- table: a probe connection would count as a caller, and a dial made before
+-- the listener is up is refused at once.
+waitListening :: Int -> Int -> IO ()
+waitListening port ms = do
+    rows <- concat <$> mapM (fmap (map words . lines . BC.unpack) . BS.readFile) ["/proc/net/tcp", "/proc/net/tcp6"]
+    let hex = map toUpper (showHex port "")
+        ending = ':' : replicate (4 - length hex) '0' ++ hex
+        up = or [ ending `isSuffixOf` local | (_ : local : _ : "0A" : _) <- rows ]
+    if up then pure ()
+        else if ms <= 0 then putStrLn ("  FAIL: nothing listens on port " ++ show port)
+        else threadDelay 10000 >> waitListening port (ms - 10)
 
 waitForSessionCount :: AppState -> Int -> Int -> IO Bool
 waitForSessionCount st expected timeoutMs
@@ -784,7 +802,7 @@ testTUIContactStoredEndpoints = do
                     killThread listenerTid `catch` ignoreError
                     threadDelay 50000
             (`finally` cleanup) $ do
-                threadDelay 50000
+                waitListening port 5000
                 -- Negative first: the pin refuses Alice at Carol's endpoint.
                 connectPrompt bob (formatFingerprint carolFp)
                 refused <- waitForStatusLine bob
@@ -839,6 +857,7 @@ testCardRequestAccepted = do
         -- The composer refuses a pending contact (R21); the cap is the
         -- receiver's, so the dialer sends past its composer here.
         sendHeld alice 10
+        waitHeld bob
         threadDelay 500000
         listed <- Map.size <$> readIORef (cfgSessions (asConfig bob))
         held <- requestHistory bob
@@ -948,6 +967,7 @@ testCardRequestName = do
         claimed <- waitForClaim bob 5000
         sendHeld alice 10
         sendName alice "Somebody Else"
+        waitHeld bob
         threadDelay 500000
         later <- claimedNow bob
         held <- requestHistory bob
@@ -1005,6 +1025,7 @@ testSendAgainName = do
         uri <- bobCard bob port
         dialWithCard alice uri
         _ <- waitForClaim bob 5000
+        _ <- waitForSessionCount alice 1 5000
         _ <- answerFirst 0 ignoreRequest (asConfig bob)
         cleanupSessions alice
         writeIORef (cfgDisplayName (asConfig alice)) "Robin Again"
@@ -1047,6 +1068,7 @@ testRequestBlocked = do
         uri <- bobCard bob port
         dialWithCard alice uri
         _ <- waitForStatusLine bob "New request:" 5000
+        _ <- waitForSessionCount alice 1 5000
         answer <- answerFirst 0 blockRequest (asConfig bob)
         cleanupSessions alice
         writeIORef (asStatusMsg bob) ""
@@ -1093,7 +1115,7 @@ testCrossedRequests = do
     bobIk <- maybe (ioError (userError "bob has no identity")) pure =<< readIORef (cfgIdentity (asConfig bob))
     writeIORef (cfgRequestPolicy (asConfig alice)) RequestsCard
     aliceTid <- forkIO (acceptLoopTUI alice aliceIk 19490)
-    threadDelay 100000
+    waitListening 19490 5000
     (`finally` (killThread aliceTid >> requestCleanup alice bob listenerTid)) $ do
         forBob <- bobCard bob port
         forAlice <- bobCard alice 19490
@@ -1122,12 +1144,15 @@ testRequesterLeaves = do
         uri <- bobCard bob port
         dialWithCard alice uri
         waiting <- waitForRequests bob 1 5000
+        -- Alice records her side in a thread of its own, maybe after Bob has
+        -- the request: closing before that would close nothing.
+        dialled <- waitForSessionCount alice 1 5000
         cleanupSessions alice
         left <- waitForNoRequests bob 5000
         answer <- answerFirst 0 acceptRequest (asConfig bob)
         row <- storedContactFor bob aliceIk
         assertEq "the request waits while the requester is there and goes when it leaves"
-            (1, 0, "no such request", False) (waiting, left, answer, isJust row)
+            (1, True, 0, "no such request", False) (waiting, dialled, left, answer, isJust row)
 
 waitForNoRequests :: AppState -> Int -> IO Int
 waitForNoRequests st ms = do
@@ -1738,8 +1763,9 @@ testAcceptanceReconciled = do
             linkParties a b
             toA <- issuedBy b a
             toB <- issuedBy a b
-            got <- (,) <$> rowOf a b <*> rowOf b a
-            assertEq label (accepted toA, accepted toB) got
+            let rows = (,) <$> rowOf a b <*> rowOf b a
+            _ <- waitUntil 20000 ((== (accepted toA, accepted toB)) <$> rows)
+            rows >>= assertEq label (accepted toA, accepted toB)
     s1 <- stage "notice lost: the requester still pending" ContactPending BS.empty ContactAccepted BS.empty
     s2 <- stage "lost half way: one side has no credential" ContactAccepted BS.empty
         ContactAccepted (BS.replicate 32 5)
@@ -1761,6 +1787,7 @@ testAcceptanceReconciled = do
     setRow c a ContactAccepted False BS.empty
     linkParties a c
     capC <- issuedBy c a
+    _ <- waitUntil 20000 ((== Just (ContactAccepted, True, capC)) <$> rowOf a c)
     wrong <- (,) <$> rowOf a b <*> rowOf a c
     s5 <- assertEq "another peer's notice changes only its own row; verification kept"
         (Just (ContactPending, False, BS.empty), Just (ContactAccepted, True, capC)) wrong
@@ -1807,8 +1834,9 @@ testAcceptanceOutOfOrder = do
     early <- (,) <$> rowOf a b <*> relaysAtA
     mapM_ (sendAcceptNotice (asConfig (pApp b))) sids
     settle
+    _ <- waitUntil 20000 (maybe False (\(s, _, _) -> s == ContactAccepted) <$> rowOf a b)
     mapM_ (sendRelayNotice (asConfig (pApp b))) sids
-    settle
+    _ <- waitUntil 20000 (maybe False (not . null) <$> relaysAtA)
     late <- (,) <$> (fmap (\(s, _, _) -> s) <$> rowOf a b) <*> relaysAtA
     assertEq "relays before the acceptance: refused; after it: taken"
         ((Just (ContactPending, False, BS.empty), Just []), (Just ContactAccepted, Just ["relay.example"]))
@@ -1830,7 +1858,7 @@ requestPair port policy = do
     requireContact bob other
     writeIORef (cfgRequestPolicy (asConfig bob)) policy
     tid <- forkIO (acceptLoopTUI bob bobIk port)
-    threadDelay 100000
+    waitListening port 5000
     pure (alice, bob, bobIk, port, tid)
 
 -- | Bob's current contact card, carrying his listener's address on it.
@@ -1969,7 +1997,7 @@ testSilentPeersReleased = do
             handleNewConnDlg alice (KeyChar '2')
             feedPrompt alice ("127.0.0.1:" ++ show port)
     (`finally` cleanup) $ do
-        threadDelay 100000
+        waitListening port 5000
         silent <- mapM (const (TCP.connect "127.0.0.1" port)) [1 .. 5 :: Int]
         writeIORef silentRef silent
         threadDelay 500000
@@ -2008,7 +2036,7 @@ testRefusalDoesNotDelayAccept = do
             Just (Left (_ :: IOException)) -> True
             Just (Right bytes) -> BS.null bytes
     (`finally` cleanup) $ do
-        threadDelay 100000
+        waitListening port 5000
         mapM_ (const open) [1 .. 5 :: Int]
         threadDelay 500000
         sixth <- open >>= closedWithin 2000000
@@ -2053,7 +2081,7 @@ testUnknownPeerRefusedByDefault = do
             n <- Map.size <$> readIORef (cfgSessions (asConfig bob))
             pure ("without a contact's knock" `isInfixOf` st, n)
     (`finally` cleanup) $ do
-        threadDelay 100000
+        waitListening port 5000
         chaste <- refusedOnce
         writeIORef (cfgRequestPolicy (asConfig bob)) RequestsCard
         selective <- refusedOnce
@@ -2074,6 +2102,16 @@ answerFirst ix act cfg = do
     case drop ix sids of
         (sid : _) -> either ("Request: " ++) id <$> act cfg sid
         [] -> pure "no such request"
+
+-- | Wait until the only pending request holds as many messages as it may.
+waitHeld :: AppState -> IO ()
+waitHeld st = void (waitUntil 10000 ((>= maxHeldPerRequest) . length <$> requestHistory st))
+
+-- | Ask every 50 ms until the answer is yes or the time (ms) is over.  What
+-- comes late passes and what never comes still fails: the caller checks.
+waitUntil :: Int -> IO Bool -> IO Bool
+waitUntil ms ask = ask >>= \yes ->
+    if yes || ms <= 0 then pure yes else threadDelay 50000 >> waitUntil (ms - 50) ask
 
 -- | Send @n@ messages in the first session, not through the composer.
 sendHeld :: AppState -> Int -> IO ()
