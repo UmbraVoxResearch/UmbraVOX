@@ -201,6 +201,7 @@ The owner tried the app (an old build, 544894a6) and answered prompted questions
 | D25-67 | Invitation links for one person and for several both have "Ask me first": off at the start for one person, on for several; switching it off for several warns and needs a limit. |
 | D25-68 | Simplicity comes first: the plan [SIMPLE-START.md](SIMPLE-START.md) is approved by the owner before any of it is built. |
 | D25-69 | Principle: people must be able to connect when every central server is gone. The network hosts and supports itself; no server, list or operator is needed for it to go on. |
+| D25-70 | Direction (details still under discussion): every reachable app helps by default, as a meeting point and as a relay of last resort for everyone, with firm limits, contacts' relays first, a sentence on the start screen, and one switch: Help everyone, Contacts only, Off. When approved with the plan it replaces the default of D22-06. |
 
 ## Owner amendment — simplified production MVP and every-build distributables (APPROVED 2026-12-18)
 

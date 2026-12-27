@@ -1,7 +1,7 @@
 # Simple start: from the first start to the first message
 
 **Status: DRAFT for the owner, 2026-12-27. Nothing here is built. No work on it starts before the owner approves it.**
-Decided so far: D25-64 to D25-69 ([owner decisions](OWNER-DECISIONS.md)). Everything else is a proposal.
+Decided so far: D25-64 to D25-70 ([owner decisions](OWNER-DECISIONS.md)). Everything else is a proposal.
 
 ## 1. Goal
 
@@ -14,8 +14,14 @@ message is five start dialogs, a request setting, a card, a request and an answe
 **Principle (D25-69): the network hosts and supports itself.** Everything here must pass this lab test, "all servers gone":
 start a network from a few first nodes and let it grow; switch the first nodes off for good; restart all clients; everybody
 finds their contacts again, and a new user joins with nothing but a friend's link. A built-in list may shorten the way, never be
-needed. **Under discussion:** which help every reachable app gives by default, and how long nodes are remembered (section 3,
-point 4 is not settled).
+needed. The program too must spread without a server: passed on by a friend, checked by its signature.
+
+**Direction (D25-70): every reachable app helps by default,** as a meeting point and, when a direct connection and the contacts'
+relays both fail, as a relay for strangers: few at once, a daily limit, text-sized, own chats first, different relays for
+different contacts, not on mobile data or battery where that can be known. Switch: Help everyone, Contacts only, Off.
+
+**Under discussion:** how addresses and who-talks-with-whom are protected (two relays in a row, an always-relayed mode), and how
+many nodes are remembered for how long (section 3, point 4 is not settled; about 20, replaced by fresh ones, is proposed).
 
 ## 2. What the user sees
 
