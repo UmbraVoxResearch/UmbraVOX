@@ -156,8 +156,8 @@ Last updated: 2026-12-27.
    committed code; the last full `./uv test` had two failures, both races of the tests, corrected (section 2);
    the full `./uv test` passed on ca4f3b14, 13 of 13 shards; strict profile and build run again
    with 9c), 9c delete everything (**on `main`**: suites `erase`, `cover`, `lock-workflow`, the fast checks and the Go tests
-   passed on this code, 60 more suites just before its last change; **open: `./uv build`, the full `./uv test` and the strict
-   profile**, and no lab scenario has run); **next**: cards for one person (P10). Both were reviewed (local:
+   passed on this code; `./uv build`, the full `./uv test` (13 of 13 shards) and the strict profile passed on 9b90b98b;
+   **open: no lab scenario has run**); **in progress**: cards for one person (P10), first the stored card list (10a). Both were reviewed (local:
    `build/test-tmp/interface-round/review-design.md`, `review-security.md`; threat rows from A112;
    settled in L22-29, work order parts P9 and P10 in `ui-round.md` in the same place). The
    architecture is decided (D25-21, D25-22; reviews `review-arch-structure.md`, `review-arch-security.md` in the same
