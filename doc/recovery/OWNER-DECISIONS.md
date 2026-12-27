@@ -189,6 +189,12 @@ The owner tried the app (an old build, 544894a6) and answered prompted questions
 | D25-55 | Two personal cards may have the same label; the list also shows when each was made. |
 | D25-56 | A card label is helped while typing: it stops at 32, spaces at the ends are removed, and a character that is not allowed is named at once. |
 | D25-57 | Cancelling a card closes the requests waiting on it. The y/N question says how many; the senders are told nothing. |
+| D25-58 | With contact requests switched off, nothing of a card stays reachable, not even a used card for the one accepted person. |
+| D25-59 | Active cards go before a used one that still waits for its person's confirmation: the limit always matches the list. |
+| D25-60 | A copied message is what the screen shows: line breaks become spaces, hidden control characters are removed. |
+| D25-61 | A second start with the same identity does not run and says that UmbraVOX is already running. |
+| D25-62 | After a full lock, a timed erase and Delete everything the clipboard is cleared if something was copied in UmbraVOX. |
+| D25-63 | Delete everything goes on when the disk is too full for its marker, and says that a cut-off cannot be finished later. |
 
 ## Owner amendment — simplified production MVP and every-build distributables (APPROVED 2026-12-18)
 

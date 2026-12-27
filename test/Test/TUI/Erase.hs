@@ -115,6 +115,8 @@ withClient free test = withFolder $ \dir -> do
                 if locked then test st dir else assertEq "the full lock came" True False
 
 -- | Ctrl+L, C, C, and the event loop until the locked screen takes input.
+-- The quiet time starts only when the lock has done its work; the screen says
+-- locked before that, with no quiet time set yet.
 fullLockNow :: AppState -> IO Bool
 fullLockNow st = do
     handleEvent st KeyCtrlL
@@ -123,7 +125,7 @@ fullLockNow st = do
     loopUntil st $ do
         now <- getMonotonicTime
         c <- cuCover <$> readIORef (asCover st)
-        pure (maybe False (\v -> cvPhase v == Locked && now >= cvQuietUntil v) c)
+        pure (maybe False (\v -> cvPhase v == Locked && cvQuietUntil v > 0 && now >= cvQuietUntil v) c)
 
 -- | Run the event loop until @done@, for at most ten seconds.
 loopUntil :: AppState -> IO Bool -> IO Bool

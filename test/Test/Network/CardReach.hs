@@ -106,6 +106,15 @@ bounded label act = do
         Just _ -> putStrLn ("  ...: " ++ label ++ " done")
     pure r
 
+-- | Look again until the answer is @wanted@, for at most ten seconds: stores
+-- are sent without an answer, so a record arrives a while after it was
+-- handed over.  The last answer is returned.
+lookUntil :: Eq a => a -> IO a -> IO a
+lookUntil wanted look = go (100 :: Int)
+  where
+    go n = look >>= \got ->
+        if got == wanted || n <= 0 then pure got else threadDelay 100000 >> go (n - 1)
+
 runTests :: IO Bool
 runTests = do
     hSetBuffering stdout LineBuffering
@@ -279,11 +288,12 @@ testDHTLeg = do
                   mPub <- bounded "publish under the card's slot"
                       (publishCardReach stPub ownerSecret token ownerX (map DirectHint ourEndpoints) now
                           (dhtSendRPC tpPub))
-                  threadDelay 300000
                   a <- assertEq "published under the card's slot (at least one peer asked)"
                       "stored" (handed mPub)
                   b <- assertEq "the holder finds the owner's addresses" (Just (Right (map DirectHint ourEndpoints)))
-                      =<< bounded "resolve with the card" (resolveCardReach stRes card now (dhtSendRPC tpRes))
+                      =<< bounded "resolve with the card"
+                          (lookUntil (Right (map DirectHint ourEndpoints))
+                              (resolveCardReach stRes card now (dhtSendRPC tpRes)))
                   -- WF-08: over the real service, the node answers with the
                   -- address it saw the client come from (loopback here).
                   mObs <- bounded "ask the observed address"
@@ -314,8 +324,8 @@ testDHTLeg = do
                   e3 <- assertEq "the pairwise record opens under its own capability"
                       (Just (Right (Just pairHints)))
                       =<< bounded "resolve the pairwise capability"
-                          (either Left (Right . decodeHints)
-                              <$> resolvePresence stRes ownerEd pairCapability now (dhtSendRPC tpRes))
+                          (lookUntil (Right (Just pairHints)) (either Left (Right . decodeHints)
+                              <$> resolvePresence stRes ownerEd pairCapability now (dhtSendRPC tpRes)))
                   -- A forger who holds the card can write its slot (same
                   -- capability, a later timestamp); the reader refuses that
                   -- record at the pin.  A node the forgery has not reached
@@ -343,17 +353,17 @@ testDHTLeg = do
                   mRelays <- bounded "publish addresses and a relay" (threadDelay 300000
                       >> publishCardReach stPub ownerSecret token ownerX withRelays (now + 10) (dhtSendRPC tpPub))
                   g0 <- assertEq "the record with the relay was handed to a successor" "stored" (handed mRelays)
-                  threadDelay 300000
                   g <- assertEq "the holder finds the addresses and the relay" (Just (Right withRelays))
-                      =<< bounded "resolve with the card (relays)" (resolveCardReach stRes card now (dhtSendRPC tpRes))
+                      =<< bounded "resolve with the card (relays)"
+                          (lookUntil (Right withRelays) (resolveCardReach stRes card now (dhtSendRPC tpRes)))
                   mAlone <- bounded "publish relays alone" (threadDelay 300000
                       >> publishCardReach stPub ownerSecret token ownerX [ViaRelay relay] (now + 20)
                           (dhtSendRPC tpPub))
                   h0 <- assertEq "the record of relays alone was handed to a successor" "stored" (handed mAlone)
-                  threadDelay 300000
                   h <- assertEq "a record of relays alone is found" (Just (Right [ViaRelay relay]))
                       =<< bounded "resolve with the card (relay alone)"
-                          (resolveCardReach stRes card now (dhtSendRPC tpRes))
+                          (lookUntil (Right [ViaRelay relay])
+                              (resolveCardReach stRes card now (dhtSendRPC tpRes)))
                   i0 <- bounded "publish an empty record"
                       (publishCardReach stPub ownerSecret token ownerX [] now (dhtSendRPC tpPub))
                   i <- assertEq "an empty record is refused"

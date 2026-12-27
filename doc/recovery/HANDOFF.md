@@ -75,6 +75,10 @@ Last updated: 2026-12-27.
   passed when repeated, and the suite alone passed 30 of 30. The cause is not proven. The weakness it pointed to is
   fixed (threat A111): a lookup judged only the closest node's value; now the newest that opens is used (`lookup-newest`).
   The suite now also says when a publication was not handed over, so a repeat would name its reason.
+  **Likely cause, found 2026-12-27:** the test looked 0.3 s after publishing; under load the new record had not arrived and
+  the one before it, the forged one, was still the newest. The same wait failed again in the strict run on 2089cbc8 (load
+  over 20 on 5 cores). The suite now looks until the record is there, for at most ten seconds; it and `erase` passed
+  five times each after the correction.
 - **`card-reach` failed once more, another check (strict, 2026-12-26):** "a forged record gives nothing" found something.
   The test did not say what. Since A111 a lookup uses the newest genuine record, so while a node still holds the owner's
   record, finding the owner's own addresses is right; the old test counted that as a failure. It now requires that the
@@ -136,7 +140,7 @@ Last updated: 2026-12-27.
 
 ## 3. Next, in order
 
-0. **In progress since 2026-12-25: the interface round (D25-01 to D25-57, L22-28 to L22-31)**, after the owner's own test on the
+0. **In progress since 2026-12-25: the interface round (D25-01 to D25-63, L22-28 to L22-31)**, after the owner's own test on the
    old build 544894a6. One coding agent at a time, in this order: drawing, drag, scrolling, dialog titles (**done, on
    `main`**); selection by letter, word and line, copy, cut and paste, links (**done, on `main`**: `./uv test`, strict
    profile, build and the fast checks pass; lab scenarios and a real terminal follow at the end of the round); emoji
@@ -161,8 +165,9 @@ Last updated: 2026-12-27.
    card list, payload version 10 (**on `main`**, no screen and no reader yet: 16 suites, complexity, format, lint, license and
    MVP reachability passed; `./uv build` passed on fe861da3; after it a used card got its own state after a reset, D25-54:
    suites `cards`, `identity-store`, `lock-workflow`, the fast checks, the full `./uv test` and the strict profile passed on
-   5f125dd4; `./uv build` runs again with 10b), 10b (**on `main`**: 30 affected suites, the fast checks, the Go tests and `./uv build` (2089cbc8) passed; **open: the full
-   `./uv test`, the strict profile, lab scenarios**; the limit of 8 waiting requests per card holds for the general card
+   5f125dd4; `./uv build` runs again with 10b), 10b (**on `main`**: 30 affected suites, the fast checks, the Go tests `./uv build` and the full `./uv test` (2089cbc8) passed; **the strict profile
+   failed** in two tests, `erase` and `card-reach`, both races of the tests under high load, corrected; **open: the strict
+   profile again, lab scenarios**; the limit of 8 waiting requests per card holds for the general card
    too), **next** 10c one use, then 10d the screens; in 10b every reader of the
    card token uses the list of live cards (at most 8, also when the clock was set back). Both were reviewed (local:
    `build/test-tmp/interface-round/review-design.md`, `review-security.md`; threat rows from A112;
@@ -186,6 +191,12 @@ part still gets its affected suites and the fast checks); the adversarial review
 only, the cards are reviewed after 10d; a second agent drafts the terminal test image, the new lab steps and the
 documentation in `build/test-tmp/interface-round/prep/`, never in the tree; the lab scenarios run before the new
 candidate, not only on it. The computer is shared: other people's processes and files are left alone.
+
+**Adversarial review, first half (2026-12-27, read at 37d13bd0, nothing fixed yet):** no critical finding, five major ones, each
+checked in the code by the lead: a copied message carries hidden control characters; Ctrl+L discards an open "Contact
+Identity Changed" warning; an unfinished escape sequence (Alt+[) stops the timed erase; a second running copy writes an old
+passphrase or a deleted identity back; passphrases outside Latin letters are cut to one byte per character (older than this
+round). Fixes follow 10d: part R in `build/test-tmp/interface-round/ui-round.md`, reports in `adv/` beside it (local).
 
 Known small faults are in [TODO.txt](../TODO.txt).
 
