@@ -168,7 +168,8 @@ Last updated: 2026-12-27.
    5f125dd4; `./uv build` runs again with 10b), 10b (**on `main`**: 30 affected suites, the fast checks, the Go tests `./uv build` and the full `./uv test` (2089cbc8) passed; **the strict profile
    failed** in two tests, `erase` and `card-reach`, both races of the tests under high load, corrected; **open: the strict
    profile again, lab scenarios**; the limit of 8 waiting requests per card holds for the general card
-   too), **next** 10c one use, then 10d the screens; in 10b every reader of the
+   too), 10c one use (built 2026-12-27: the acceptance and
+  the used card are one store write; suite `card-once`), then 10d the screens (on hold, see below); in 10b every reader of the
    card token uses the list of live cards (at most 8, also when the clock was set back). Both were reviewed (local:
    `build/test-tmp/interface-round/review-design.md`, `review-security.md`; threat rows from A112;
    settled in L22-29, work order parts P9 and P10 in `ui-round.md` in the same place). The
@@ -201,6 +202,14 @@ round). Fixes follow 10d: part R in `build/test-tmp/interface-round/ui-round.md`
 **On hold since 2026-12-27 (owner: "plan before changes"):** after 10c nothing new is built until the owner approves
 [SIMPLE-START.md](SIMPLE-START.md), a draft plan for a much simpler start (one screen, one invitation link, direct
 connections). It would replace 10d and move the candidate. The fixes of part R stay needed in every case.
+10c is in: 18 affected suites (`card-once` after a correction of the test), complexity, format, lint, license and
+mvp-reachability passed. **Not run on it:** `./uv build`, the full `./uv test`, the strict profile (failed on 2089cbc8 in two
+tests, since corrected) and the lab. Open in every variant: show "used" and "tried again"; cancelling a card closes its
+waiting requests (D25-57) and calls `nudgeRelayRuntime`; the address learned from the DHT is not refreshed while no card is
+live though a used one is kept; a request sent again by the same person may count as "somebody else tried" (check).
+**Talked over with the owner, not decided:** all internet traffic through relays the users provide, one chosen by each side;
+no hole punching (would change D25-65); "Find people nearby" as an option; the state of the own connection shown, not a
+network size; Tor as a later option. SIMPLE-START.md does not say this yet.
 
 Known small faults are in [TODO.txt](../TODO.txt).
 

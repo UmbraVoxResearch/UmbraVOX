@@ -3,9 +3,15 @@
 -- ("UmbraVox.Identity.LiveCards"): knock entries, relay slots and reach
 -- records.  Cards are read at every use, so a card that ended takes effect
 -- at the next knock, publication or slot round.
+--
+-- A one-use card is used up by the acceptance of a request that came with
+-- it, never by a decline, a block or an expiry.
 module UmbraVox.App.CardUse
     ( liveCardsNow
     , requestCard
+    , cardUseFor
+    , closeSpentRequests
+    , orPairKnock
     , cardScanTokens
     , cardScanEntries
     , cardParks
@@ -14,24 +20,30 @@ module UmbraVox.App.CardUse
     , publishCardRecords
     ) where
 
-import Control.Exception (SomeException, displayException, try)
-import Control.Monad (replicateM)
+import Control.Exception (SomeException, displayException, throwIO, try)
+import Control.Monad (replicateM, when)
 import Data.ByteString (ByteString)
+import qualified Data.ByteString as BS
 import Data.IORef (atomicModifyIORef', readIORef)
 import Data.List (find, sort)
+import qualified Data.Map.Strict as Map
 import Data.Maybe (catMaybes)
 import Data.Word (Word64)
 
-import UmbraVox.App.Config (AppConfig(..), RequestPolicy(..))
+import UmbraVox.App.Config (AppConfig(..), PendingRequest(..), RequestPolicy(..))
+import UmbraVox.App.RequestClose (closeRequestsWhere)
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.Crypto.Random (randomBytes)
-import UmbraVox.Identity.Cards (cardTokenLen, maxLiveCards)
+import UmbraVox.Identity.Card (currentCardMinute)
+import UmbraVox.Identity.Cards (CardKind(..), cardTokenLen, maxLiveCards)
 import UmbraVox.Identity.LiveCards
+import UmbraVox.Identity.Store (CardUse(..), identityStoreNoteCardTried)
 import UmbraVox.Network.CardReach (cardReachCapability, publishCardReach)
 import UmbraVox.Network.DHT (DHTState(..))
 import UmbraVox.Network.DHT.Lookup (SendRPC)
 import UmbraVox.Network.DHT.Stem (publicationHold, publishHoldText)
 import UmbraVox.Network.PresenceHint (PresenceHint)
+import UmbraVox.Protocol.Handshake (KnockTarget(..), closedUnanswered)
 import UmbraVox.Protocol.Knock (CardName(..), KnockEntry, cardKnockEntry)
 
 -- | The live cards of the unlocked store; none without one.
@@ -42,6 +54,52 @@ liveCardsNow cfg = readIORef (cfgIdentityStore cfg) >>= maybe (pure []) identity
 requestCard :: AppConfig -> Maybe CardName -> IO (Maybe LiveCard)
 requestCard _ Nothing = pure Nothing
 requestCard cfg (Just name) = find ((== name) . CardName . lcToken) <$> liveCardsNow cfg
+
+-- | The token of a request's card when accepting it uses the card up.
+oneUseToken :: Maybe LiveCard -> Maybe ByteString
+oneUseToken (Just c) | lcKind c == Just CardOneUse = Just (lcToken c)
+oneUseToken _ = Nothing
+
+sameCard :: ByteString -> PendingRequest -> Bool
+sameCard token r = fmap lcToken (prCard r) == Just token
+
+-- | What accepting a request with this card has to use up.  The request
+-- itself has left the table already, so any left on the card is another's.
+cardUseFor :: AppConfig -> Maybe LiveCard -> IO (Maybe CardUse)
+cardUseFor cfg card = case oneUseToken card of
+    Nothing -> pure Nothing
+    Just token -> do
+        now <- currentCardMinute
+        again <- any (sameCard token) . Map.elems <$> readIORef (cfgRequests cfg)
+        pure (Just (CardUse token now again))
+
+-- | Close, saying nothing, the requests waiting on this card if it is a
+-- one-use card that is no longer live, and note on a used one that somebody
+-- else tried it.  'True' when the card is no longer live.
+closeSpentRequests :: AppConfig -> Maybe LiveCard -> IO Bool
+closeSpentRequests cfg card = case oneUseToken card of
+    Nothing -> pure False
+    Just token -> do
+        spent <- all ((/= token) . lcToken) <$> liveCardsNow cfg
+        when spent $ do
+            closed <- closeRequestsWhere cfg (sameCard token)
+            when (closed > 0) $ noteTried cfg token
+        pure spent
+
+noteTried :: AppConfig -> ByteString -> IO ()
+noteTried cfg token = readIORef (cfgIdentityStore cfg) >>= mapM_ (\store ->
+    identityStoreNoteCardTried store token
+        >>= either (\_ -> logEvent cfg "request.card_note_failed" []) pure)
+
+-- | Dial with a card's knock.  A requester who already waits and gets no
+-- answer tries the pair knock: the card may have been used by our own
+-- request, and the notice of that lost.
+orPairKnock :: Bool -> KnockTarget -> (KnockTarget -> IO a) -> IO a
+orPairKnock again target dial = try (dial target) >>= either retry pure
+  where
+    retry e
+        | again && closedUnanswered e = dial target { ktCardToken = BS.empty }
+        | otherwise = throwIO e
 
 -- | The tokens a knock scan derives keys for: always 'maxLiveCards', the
 -- cards' and random ones in the places left.
@@ -59,12 +117,14 @@ cardScanEntries xSelf cards = do
     derived <- mapM (`cardKnockEntry` xSelf) =<< cardScanTokens cards
     pure (catMaybes (take (length cards) derived))
 
--- | The relay slot (token, slot capability) of every live card, when the
--- user takes card requests.
+-- | The relay slot (token, slot capability) of every card served
+-- ('UmbraVox.Identity.LiveCards.servedCardsAt'), when the user takes card
+-- requests.
 cardParks :: AppConfig -> ByteString -> IO [(ByteString, ByteString)]
 cardParks cfg xSelf = do
     policy <- readIORef (cfgRequestPolicy cfg)
-    cards <- if policy == RequestsCard then liveCardsNow cfg else pure []
+    mStore <- readIORef (cfgIdentityStore cfg)
+    cards <- if policy == RequestsCard then maybe (pure []) identityStoreServedCards mStore else pure []
     catMaybes <$> mapM park cards
   where
     park c = fmap ((,) (lcToken c)) <$> cardReachCapability (lcToken c) xSelf

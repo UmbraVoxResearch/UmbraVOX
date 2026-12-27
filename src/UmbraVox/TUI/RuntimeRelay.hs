@@ -36,6 +36,7 @@ module UmbraVox.TUI.RuntimeRelay
     , joinViaRelays
     , joinViaRelaysNoting
     , joinCardViaRelays
+    , joinCardViaRelaysAs
     , recordRelayOffers
     , applyRelaySetting
     , applyContactRelayPort
@@ -73,8 +74,7 @@ import UmbraVox.App.Shutdown
 import UmbraVox.App.Switches (maxConfiguredRelays, storeRelays, withSaveNote)
 import UmbraVox.Crypto.ConstantTime (constantEq)
 import UmbraVox.Identity.Card (ContactCard(..))
-import UmbraVox.App.CardUse (cardParks, cardScanEntries, liveCardsNow)
-import UmbraVox.Identity.LiveCards (LiveCard(..))
+import UmbraVox.App.CardUse (cardParks)
 import UmbraVox.Crypto.Random (randomBytes)
 import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
@@ -91,10 +91,10 @@ import UmbraVox.Network.LiveRelay.Server
 import UmbraVox.Network.PresenceHint (PresenceHint(..))
 import UmbraVox.Network.TransportClass (AnyTransport, anyClose)
 import UmbraVox.Chat.Session (ChatSession)
-import UmbraVox.App.KnockKeys (contactKnockEntry, knockPolicyFor, knockTargetFor)
+import UmbraVox.App.KnockKeys (cardSlotEntries, contactKnockEntry, knockPolicyFor, knockTargetFor)
 import UmbraVox.Protocol.Handshake
     ( InboundPeer(..), KnockPolicy(..), KnockTarget(..), handshakeInitiatorPinned
-    , handshakeInitiatorTo, handshakeResponderWith, untrustedRefusal )
+    , closedUnanswered, handshakeInitiatorTo, handshakeResponderWith, untrustedRefusal )
 import UmbraVox.TUI.Draft (announceSession)
 import UmbraVox.TUI.Actions.Session (addSessionSince, sendRelayNotice)
 import UmbraVox.TUI.Requests (registerRequestSince)
@@ -513,8 +513,10 @@ acceptContactRelayed st g ik c t = do
         void (try (anyClose t) :: IO (Either SomeException ()))
 
 -- | A card's slot (A5, 2026-12-19): the responder handshake under the
--- knock of that slot's card alone, while it is live (a circuit that joined
--- the slot of a card ended since is refused), then the listener's own
+-- knock of that slot's card alone, while it is live; for a used card under
+-- the pair knock of the contact still to confirm
+-- ('UmbraVox.App.KnockKeys.cardSlotEntries'; a circuit that joined the slot
+-- of a card ended since is refused), then the listener's own
 -- decision on the peer that knocked
 -- ('UmbraVox.Network.Listener.inboundDecision', taken after message 3 and
 -- before the PQXDH work): a blocked key is refused, a contact becomes a
@@ -527,8 +529,7 @@ acceptCardRelayed st g ik token t = do
         cbs = tuiCallbacksSince g st
     -- Only this card's knock opens its slot: once the card ended, the
     -- circuit meets no entry and is refused before a byte is sent.
-    own <- filter ((== token) . lcToken) <$> liveCardsNow cfg
-    entries <- cardScanEntries (ikX25519Public ik) own
+    entries <- cardSlotEntries cfg ik token
     policy0 <- knockPolicyFor cfg ik True
     let policy = policy0 { kpEntries = pure entries }
     peerRef <- newIORef Nothing
@@ -601,7 +602,15 @@ joinViaRelaysNoting note st g ik fp cap relays = do
 -- the session.  Fails with the reasons of every relay tried.
 joinCardViaRelays :: AppState -> Int -> IdentityKey -> ContactCard -> Fingerprint -> [RelayEntry]
                   -> (SomeException -> IO ()) -> IO (Either String (String, SessionId))
-joinCardViaRelays st g ik card fp relays note = do
+joinCardViaRelays = joinCardViaRelaysAs False
+
+-- | 'joinCardViaRelays' for a requester who already waits (@again@): when
+-- the card's knock gets no answer, the slot is joined once more with the
+-- pair knock ('orPairKnock' on the direct path).
+joinCardViaRelaysAs
+    :: Bool -> AppState -> Int -> IdentityKey -> ContactCard -> Fingerprint -> [RelayEntry]
+    -> (SomeException -> IO ()) -> IO (Either String (String, SessionId))
+joinCardViaRelaysAs again st g ik card fp relays note = do
     let cfg = asConfig st
         Fingerprint fpb = fp
         target = KnockTarget { ktFingerprint = fp, ktX25519 = ccX25519Public card
@@ -610,13 +619,38 @@ joinCardViaRelays st g ik card fp relays note = do
     case mCap of
         Nothing -> pure (Left "bad contact card")
         Just cap -> do
-            r <- joinSlot cfg cap relays (noting note (\t -> handshakeInitiatorTo t ik target))
+            let join tg seen = joinSlot cfg cap relays (noting seen (\t -> handshakeInitiatorTo t ik tg))
+            unanswered <- newIORef False
+            first <- join target (\e -> when (closedUnanswered e) (writeIORef unanswered True) >> note e)
+            silent <- readIORef unanswered
+            r <- if again && silent
+                then joinOnceParked pairParkTries (join target { ktCardToken = BS.empty }) note
+                else pure first
             case r of
                 Left why -> pure (Left why)
                 Right (t, session, lbl) -> do
                     refuseStale cfg g t
                     sid <- addSessionSince g cfg t session lbl (Just fpb)
                     pure (Right (lbl, sid))
+
+-- | A join that meets a slot just used may find it not parked again yet:
+-- try again, a bounded number of times, while no handshake was reached.
+joinOnceParked
+    :: Int -> ((SomeException -> IO ()) -> IO (Either String a)) -> (SomeException -> IO ())
+    -> IO (Either String a)
+joinOnceParked tries join note = do
+    reached <- newIORef False
+    r <- join (\e -> writeIORef reached True >> note e)
+    met <- readIORef reached
+    case r of
+        Left _ | not met && tries > 1 -> do
+            threadDelay pairParkWaitUs
+            joinOnceParked (tries - 1) join note
+        _ -> pure r
+
+pairParkTries, pairParkWaitUs :: Int
+pairParkTries = 20
+pairParkWaitUs = 500000
 
 -- | A handshake whose failure is also told to @note@.
 noting :: (SomeException -> IO ()) -> (AnyTransport -> IO ChatSession) -> AnyTransport -> IO ChatSession

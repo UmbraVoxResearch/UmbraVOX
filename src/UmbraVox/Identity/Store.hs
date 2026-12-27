@@ -122,6 +122,10 @@ module UmbraVox.Identity.Store
     , identityStoreAdoptContactName
     , NameRefusal(..)
     , identityStoreAcceptContact
+    , identityStoreAcceptRequest
+    , CardUse(..)
+    , unconfirmedContact
+    , identityStoreNoteCardTried
     , identityStoreAddPending
     , identityStoreSetContactRelays
     , identityStoreSetContactEndpoints
@@ -191,8 +195,8 @@ import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import UmbraVox.Identity.BootstrapStore
     ( BootstrapState, decodeBootstrap, emptyBootstrap, encodeBootstrap )
 import UmbraVox.Identity.Cards
-    ( CardRefusal(..), NewCard(..), OwnCard(..), addCard, cancelAllCards, cancelCard, cardTokenLen
-    , cardsValid, decodeCards, deleteCard, encodeCards, freshCardToken )
+    ( CardRefusal(..), NewCard(..), OwnCard(..), addCardKeeping, cancelAllCards, cancelCard, cardAwaits
+    , cardTokenLen, cardsValid, decodeCards, deleteCard, encodeCards, freshCardToken, noteCardTried, useCard )
 import UmbraVox.Identity.Relationship (ContactState(..))
 import qualified Data.Map.Strict as Map
 import Data.Word (Word8, Word16, Word32)
@@ -1376,7 +1380,10 @@ identityStoreNewCard store now new = withMVar (isLock store) $ \() -> do
             case drawn of
                 Left e -> pure (Left e)
                 Right Nothing -> pure (Left (StoreWriteFailed "no new card token"))
-                Right (Just token) -> saveNewCard store old (addCard now general token new old)
+                Right (Just token) -> do
+                    waits <- map scFingerprint . filter unconfirmedContact <$> readIORef (isContacts store)
+                    let keep = maybe False (`elem` waits) . cardAwaits now
+                    saveNewCard store old (addCardKeeping keep now general token new old)
 
 -- | Under 'isLock': save the list that ends in the new card.
 saveNewCard
@@ -1393,6 +1400,10 @@ identityStoreCancelCard store = changeCards store . cancelCard
 -- | Forget a card, live or ended, and save.
 identityStoreDeleteCard :: IdentityStore -> ByteString -> IO (Either StoreError ())
 identityStoreDeleteCard store = changeCards store . deleteCard
+
+-- | Somebody else tried a used card; saved.
+identityStoreNoteCardTried :: IdentityStore -> ByteString -> IO (Either StoreError ())
+identityStoreNoteCardTried store = changeCards store . (\token -> Right . noteCardTried token)
 
 changeCards
     :: IdentityStore -> ([OwnCard] -> Either CardRefusal [OwnCard]) -> IO (Either StoreError ())
@@ -1457,7 +1468,26 @@ identityStoreAddPending store c =
 -- or address is another identity and never replaces this one.  A blocked
 -- identity is refused, checked under the store lock.
 identityStoreAcceptContact :: IdentityStore -> StoredContact -> IO (Either StoreError ())
-identityStoreAcceptContact store c0 = do
+identityStoreAcceptContact store = identityStoreAcceptRequest store Nothing
+
+-- | The one-use card an accepted request came with.
+data CardUse = CardUse
+    { cuToken :: !ByteString
+    , cuNow   :: !Word32  -- ^ Unix minutes
+    , cuAgain :: !Bool    -- ^ somebody else was waiting on it
+    }
+
+-- | An accepted contact whose own acceptance has not reached us: they have
+-- not issued us a capability yet.
+unconfirmedContact :: StoredContact -> Bool
+unconfirmedContact c = storedAccepted c && BS.null (scCapability c)
+
+-- | 'identityStoreAcceptContact' that uses up the request's one-use card in
+-- the same write: both are saved or neither.  Refused, contact and all,
+-- when the card is no longer live.
+identityStoreAcceptRequest
+    :: IdentityStore -> Maybe CardUse -> StoredContact -> IO (Either StoreError ())
+identityStoreAcceptRequest store use c0 = do
     let c = c0 { scState = ContactAccepted, scVerified = False, scCardToken = BS.empty }
     v <- validateContact c
     case v of
@@ -1465,9 +1495,17 @@ identityStoreAcceptContact store c0 = do
         Right () -> withMVar (isLock store) $ \() -> do
             (blocked, _) <- readIORef (isExtras store)
             old <- readIORef (isContacts store)
-            case acceptInto blocked c old of
+            cards <- readIORef (isCards store)
+            case (,) <$> acceptInto blocked c old <*> spendCard use (scFingerprint c) cards of
                 Left e -> pure (Left e)
-                Right new -> replaceContacts store old new
+                Right (new, spent) -> commit store
+                    (writeIORef (isContacts store) new >> writeIORef (isCards store) spent)
+                    (writeIORef (isContacts store) old >> writeIORef (isCards store) cards)
+
+spendCard :: Maybe CardUse -> Fingerprint -> [OwnCard] -> Either StoreError [OwnCard]
+spendCard Nothing _ cards = Right cards
+spendCard (Just u) by cards =
+    either (Left . StoreCardRefused) Right (useCard (cuNow u) (cuToken u) by (cuAgain u) cards)
 
 acceptInto :: [BlockedKey] -> StoredContact -> [StoredContact] -> Either StoreError [StoredContact]
 acceptInto blocked c contacts

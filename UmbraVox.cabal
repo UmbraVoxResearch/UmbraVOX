@@ -851,6 +851,7 @@ test-suite umbravox-test
     Test.Identity.Card
     Test.Identity.Cards
     Test.App.CardUse
+    Test.App.CardOneUse
     Test.Identity.Link
     Test.Identity.Store
     Test.Protocol.Group

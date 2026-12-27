@@ -36,9 +36,10 @@ import UmbraVox.App.Shutdown (closeRequestSession, closeRequestsWhere, networkEp
 import UmbraVox.Chat.Session (ChatSession)
 import UmbraVox.Identity.Pin (Fingerprint(..), identityFingerprint)
 import qualified UmbraVox.Identity.Pin as Pin
-import UmbraVox.App.Startup (acceptPersistentContact, adoptContactName, syncContactsFromStore)
+import UmbraVox.App.CardUse (cardUseFor, closeSpentRequests)
+import UmbraVox.App.Startup (acceptPersistentRequest, adoptContactName, syncContactsFromStore)
 import UmbraVox.Identity.Store
-    (BlockedKey(..), ContactState(..), StoredContact(..), identityStoreBlock)
+    (BlockedKey(..), ContactState(..), StoreError(..), StoredContact(..), identityStoreBlock)
 import UmbraVox.Network.TransportClass (AnyTransport)
 import UmbraVox.App.Delivery (release)
 import UmbraVox.TUI.Actions.Session
@@ -92,9 +93,12 @@ acceptRequestShown cfg shown sid = do
         (Nothing, _) -> pure (Left "no such request (it may have expired or left)")
         (Just r, Nothing) -> closeRequestSession r >> pure (Left "malformed identity: the request was closed")
         (Just r, Just fp) -> do
-            added <- acceptPersistentContact cfg (unverifiedContact fp r)
+            use <- cardUseFor cfg (prCard r)
+            added <- acceptPersistentRequest cfg use (unverifiedContact fp r)
+            -- Used up, or found dead: the others waiting on it are closed.
+            _ <- closeSpentRequests cfg (prCard r)
             case added of
-                Left e -> closeRequestSession r >> pure (Left ("could not store the contact: " ++ show e))
+                Left e -> closeRequestSession r >> pure (Left (notAccepted e))
                 Right () -> do
                     let Fingerprint fpb = fp
                     atomicModifyIORef' (cfgSessionPeers cfg) (\m -> (Map.insert sid fpb m, ()))
@@ -121,6 +125,11 @@ acceptRequestShown cfg shown sid = do
         logEvent cfg "request.accepted" [("session_id", show sid)]
         -- Nothing is sent until their app confirms (L22-21).
         pure (Right (waitingFor (Pin.shortFingerprint fp)))
+
+notAccepted :: StoreError -> String
+notAccepted (StoreCardRefused _) =
+    "the one-use card of this request is used, cancelled or expired: not accepted, the request was closed"
+notAccepted e = "could not store the contact: " ++ show e
 
 -- | The contact an accepted request becomes: no name, no endpoint, no
 -- capability or relay, accepted, not verified.

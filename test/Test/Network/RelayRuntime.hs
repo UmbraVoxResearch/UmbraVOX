@@ -9,6 +9,7 @@ module Test.Network.RelayRuntime (runTests) where
 
 import Control.Concurrent (threadDelay)
 import Control.Exception (SomeException, catch, finally, try)
+import Control.Monad (unless)
 import qualified Data.ByteString as BS
 import Data.IORef (modifyIORef', readIORef, writeIORef)
 import Data.List (isInfixOf)
@@ -19,7 +20,8 @@ import System.FilePath ((</>))
 import Test.TUI.Sim.Util (mkTestState)
 import Test.Util (assertEq, getProjectTmpDir, strToBS, withLoopback)
 import UmbraVox.App.Shutdown (isStaleWork)
-import UmbraVox.Identity.Card (ContactCard(..), currentCardMinute, parseContactCardURI)
+import UmbraVox.Identity.Card
+    (CardDates(..), ContactCard(..), contactCardURI, currentCardMinute, parseContactCardURI, signContactCard)
 import UmbraVox.App.Startup (addPersistentContact, markPersistentContactVerified)
 import UmbraVox.Crypto.SecureBytes (fromByteString, toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
@@ -41,9 +43,9 @@ import UmbraVox.Protocol.Handshake (genIdentity)
 import UmbraVox.Runtime.RelayNode
 import UmbraVox.TUI.ContactCard (contactCardURIFor)
 import UmbraVox.TUI.Requests (acceptRequest, blockRequest, closeAllRequests)
-import UmbraVox.TUI.RuntimeNetwork (connectWithCard)
+import UmbraVox.TUI.RuntimeNetwork (connectToContact, connectWithCard)
 import UmbraVox.TUI.RuntimeRelay
-import Control.Concurrent (forkIO)
+import Control.Concurrent (forkIO, killThread)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Data.Bits ((.&.))
 import Data.Maybe (isJust)
@@ -72,7 +74,8 @@ runTests = withLoopback $ do
     g <- testCardSlot
     h <- testStaleRelayWork
     j <- testPersonalSlot
-    pure (a && b && c && d && e && f && f2 && g && h && i && j)
+    k <- testUsedCardSlot
+    pure (a && b && c && d && e && f && f2 && g && h && i && j && k)
 
 -- | A contact verified while the relay runtime runs is parked for at once,
 -- not at the loop's next 60 s round (the reconcile nudge).
@@ -744,3 +747,78 @@ answerFirst ix act cfg = do
     case drop ix sids of
         (sid : _) -> either ("Request: " ++) id <$> act cfg sid
         [] -> pure "no such request"
+
+-- | A used card keeps its slot, inside the 16, until the contact confirms.
+-- The slot takes that contact's pair knock only: the notice of the
+-- acceptance is lost here, and the requester gets through by sending again.
+testUsedCardSlot :: IO Bool
+testUsedCardSlot = do
+    alice <- genIdentity
+    bob <- genIdentity
+    carol <- genIdentity
+    mBob <- withStore "used-bob" bob
+    mAlice <- withStore "used-alice" alice
+    mCarol <- withStore "used-carol" carol
+    mBobFp <- fingerprintOf bob
+    ident <- genNodeIdentity
+    rs <- newRelayServer ident RelayPublic defaultRelayLimits
+    started <- startRelayService rs 19712
+    case (mBob, mAlice, mCarol, mBobFp, started) of
+        (Just bobSt, Just aliceSt, Just carolSt, Just bobFp, Right svc) -> do
+            let entry = RelayEntry "127.0.0.1" 19712 (niPublic ident)
+                bobCfg = asConfig bobSt
+                parkedFull = waitFor 60000 ((== 16) . fst <$> relayCounts rs)
+            Just store <- readIORef (cfgIdentityStore bobCfg)
+            now <- currentCardMinute
+            own <- identityStoreNewCard store now (NewCard "label" CardOneUse 7)
+                >>= either (ioError . userError . show) pure
+            sec <- toByteString (ikEd25519Secret bob)
+            mCard <- signContactCard sec (ikX25519Public bob) (ocToken own) (CardDates now (now + 1440))
+                Nothing []
+            writeIORef (cfgRequestPolicy bobCfg) RequestsCard
+            mapM_ (\st -> writeIORef (cfgRelayEntries (asConfig st)) [entry]) [bobSt, aliceSt, carolSt]
+            ensureRelayRuntime bobSt bob
+            let stop = do
+                    _ <- stopRelayRuntime bobCfg
+                    mapM_ closeSessions [bobSt, aliceSt, carolSt]
+                    _ <- closeAllRequests bobCfg
+                    stopRelayService svc
+                    threadDelay 100000
+            (`finally` stop) $ case (mCard, mCard >>= contactCardURI) of
+                (Just card, Just uri) -> do
+                    slot <- cardReachCapability (ocToken own) (ikX25519Public bob)
+                    let slotHeld = any ((== slot) . Just . snd) . Map.keys <$> readIORef (cfgRelayParked bobCfg)
+                        stranger = do
+                            g <- readIORef (cfgLockGeneration (asConfig carolSt))
+                            joinCardViaRelaysAs True carolSt g carol card bobFp [entry] (\_ -> pure ())
+                    parked <- parkedFull
+                    connectWithCard aliceSt [] uri
+                    arrived <- waitFor 60000 ((== 1) . Map.size <$> readIORef (cfgRequests bobCfg))
+                    -- What is sent to Alice from here on is never read.
+                    sent <- waitFor 60000 (any (isJust . siRecvTid) . Map.elems
+                        <$> readIORef (cfgSessions (asConfig aliceSt)))
+                    infos <- Map.elems <$> readIORef (cfgSessions (asConfig aliceSt))
+                    mapM_ (mapM_ killThread . siRecvTid) infos
+                    _ <- answerFirst 0 acceptRequest bobCfg
+                    closeSessions aliceSt
+                    writeIORef (cfgSessions (asConfig aliceSt)) Map.empty
+                    closeSessions bobSt
+                    -- Asked of the store, not of the workers: those still
+                    -- hold the slot until their next round either way.
+                    kept <- map fst <$> cardParks bobCfg (ikX25519Public bob)
+                    refused <- stranger
+                    -- The stranger used the reservation up.
+                    reparked <- parkedFull
+                    connectToContact aliceSt bobFp
+                    accepted <- waitForStoredContact aliceSt bob ((== ContactAccepted) . scState) 60000
+                    said <- readIORef (asStatusMsg aliceSt)
+                    unless (isJust accepted) $ putStrLn ("  requester's status: " ++ said)
+                    givenUp <- waitFor 60000 (not <$> slotHeld)
+                    stillFull <- parkedFull
+                    assertEq "used card: slot kept in 16; stranger refused; sent again gets in; slot given up"
+                        (True, True, True, True, True, True, True)
+                        ( parked, arrived && sent, kept == [ocToken own] && reparked
+                        , either (const True) (const False) refused
+                        , isJust accepted, givenUp, stillFull )
+                _ -> assertEq "setup (card)" True False
+        _ -> assertEq "setup (stores, fingerprint, relay on 19712)" True False

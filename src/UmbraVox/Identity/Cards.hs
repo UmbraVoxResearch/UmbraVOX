@@ -28,9 +28,14 @@ module UmbraVox.Identity.Cards
       -- * Rules
     , validCardLabel
     , cardEnded
+    , cardAccepted
+    , cardAwaits
+    , useCard
+    , noteCardTried
     , cardsValid
     , freshCardToken
     , addCard
+    , addCardKeeping
     , cancelCard
     , cancelAllCards
     , deleteCard
@@ -128,6 +133,36 @@ cardValid c =
     stateValid _ = True
     usedValid (Fingerprint fp) = ocKind c == CardOneUse && BS.length fp == 32
 
+-- | A card a knock or an acceptance may still use: not ended, and its expiry
+-- not impossibly far ahead (the dates rule of the general card).
+cardAccepted :: Word32 -> OwnCard -> Bool
+cardAccepted now c =
+    not (cardEnded now c)
+        && ocUntil c <= now + cardMaxLifetimeMinutes + cardClockToleranceMinutes
+
+-- | Who used the card, while a used card may still have to answer them: it
+-- has not expired.  'Nothing' for every other state, a card used before a
+-- reset too, since answering for it would tie the new identity to the old
+-- card.
+cardAwaits :: Word32 -> OwnCard -> Maybe Fingerprint
+cardAwaits now c = case ocState c of
+    CardUsed by _ _ | cardAccepted now c { ocState = CardLive } -> Just by
+    _ -> Nothing
+
+-- | A one-use card used by @by@; refused unless it is still live.
+useCard :: Word32 -> ByteString -> Fingerprint -> Bool -> [OwnCard] -> Either CardRefusal [OwnCard]
+useCard now token by again cards = do
+    card <- findCard token cards
+    refuseUnless CardNotLive (ocKind card == CardOneUse && cardAccepted now card)
+    pure [ if ocToken c == token then c { ocState = CardUsed by now again } else c | c <- cards ]
+
+-- | Somebody else tried the used card.
+noteCardTried :: ByteString -> [OwnCard] -> [OwnCard]
+noteCardTried token = map (\c -> if ocToken c == token then c { ocState = tried (ocState c) } else c)
+  where
+    tried (CardUsed by at _) = CardUsed by at True
+    tried s = s
+
 -- | A list the rules above could have made, beside the general card's token
 -- (empty when there is none).
 cardsValid :: ByteString -> [OwnCard] -> Bool
@@ -157,13 +192,19 @@ freshCardToken source taken = go (8 :: Int)
 -- | A new live card at the end of the list.  A full list loses its oldest
 -- ended record.
 addCard :: Word32 -> ByteString -> ByteString -> NewCard -> [OwnCard] -> Either CardRefusal [OwnCard]
-addCard now general token new cards = do
+addCard = addCardKeeping (const False)
+
+-- | 'addCard' that never drops an ended record @keep@ holds on to.
+addCardKeeping
+    :: (OwnCard -> Bool)
+    -> Word32 -> ByteString -> ByteString -> NewCard -> [OwnCard] -> Either CardRefusal [OwnCard]
+addCardKeeping keep now general token new cards = do
     refuseUnless CardBadLabel (validCardLabel (ncLabel new))
     refuseUnless CardBadLifetime (ncDays new `elem` cardLifetimeChoices)
     refuseUnless CardBadToken
         (BS.length token == cardTokenLen && token /= general && token `notElem` map ocToken cards)
     refuseUnless CardTooManyLive (length (filter (not . cardEnded now) cards) < maxLivePersonal)
-    room <- makeRoom now cards
+    room <- makeRoom (\c -> cardEnded now c && not (keep c)) cards
     pure (room ++ [card])
   where
     card = OwnCard token (ncLabel new) (ncKind new) now
@@ -173,10 +214,10 @@ refuseUnless :: CardRefusal -> Bool -> Either CardRefusal ()
 refuseUnless why ok = if ok then Right () else Left why
 
 -- | The list with room for one more record.
-makeRoom :: Word32 -> [OwnCard] -> Either CardRefusal [OwnCard]
-makeRoom now cards
+makeRoom :: (OwnCard -> Bool) -> [OwnCard] -> Either CardRefusal [OwnCard]
+makeRoom droppable cards
     | length cards < maxCardRecords = Right cards
-    | otherwise = case break (cardEnded now) cards of
+    | otherwise = case break droppable cards of
         (before, _ : after) -> Right (before ++ after)
         _ -> Left CardListFull
 

@@ -5,7 +5,7 @@ module UmbraVox.Protocol.Handshake
     , handshakeProbe
     , handshakeResponderWith, handshakeResponderOpen
     , KnockPolicy(..), openKnockPolicy, KnockTarget(..), KnockKind(..), InboundPeer(..)
-    , knockRefused, noReplyWithoutKnock, untrustedRefusal
+    , knockRefused, noReplyWithoutKnock, closedUnanswered, untrustedRefusal
     , NearbyGate(..), handshakeInitiatorNearby
     , genIdentity, genSignedPreKey, genPQPreKey
     , serializeBundle, deserializeBundle
@@ -335,8 +335,7 @@ initiatorV3Keys t ik mPin mTarget mNearby = do
     -- A connection closed without a reply is what a peer does to a knock
     -- it does not know: say so when we sent none.
     msg2 <- recvFrameOr t maxReplySize "the responder's reply"
-        (if isNothing mTarget && isNothing mNearby then noReplyWithoutKnock
-         else "handshake: connection closed before the responder's reply")
+        (if isNothing mTarget && isNothing mNearby then noReplyWithoutKnock else noReplyToKnock)
     (opened, result) <- openReply ik eSec msg1 msg2 mPin
     let MLKEMCiphertext ctBS = pqxdhPQCiphertext result
     cert <- identityCert ik
@@ -466,6 +465,16 @@ handshakeResponderOpen t bobIK trustCheck = do
 noReplyWithoutKnock :: String
 noReplyWithoutKnock =
     "handshake: no reply (the peer answers only its contacts: connect to a contact by fingerprint)"
+
+-- | A knock that got no reply.
+noReplyToKnock :: String
+noReplyToKnock = "handshake: connection closed before the responder's reply"
+
+-- | Whether a dial failed because its knock got no reply.
+closedUnanswered :: SomeException -> Bool
+closedUnanswered e = case fromException e of
+    Just ioErr -> isUserError ioErr && ioeGetErrorString ioErr == noReplyToKnock
+    Nothing -> False
 
 -- | Shown when a first message carries no knock of a contact.
 knockRefused :: String

@@ -53,7 +53,7 @@ import UmbraVox.Protocol.ControlPayload
     , decodeDeliveryAck, encodeDeliveryAck, isDeliveryAck, decodeNameNotice, encodeNameNotice, isNameNotice )
 import GHC.Clock (getMonotonicTimeNSec)
 import UmbraVox.App.Delivery
-import UmbraVox.App.Startup (acceptPersistentContact, adoptContactName)
+import UmbraVox.App.Startup (acceptPersistentContact, adoptContactName, nudgeRelayRuntime)
 import qualified UmbraVox.Chat.Contacts as Contacts
 import UmbraVox.Chat.Contacts (contactState)
 import UmbraVox.Crypto.Signal.DoubleRatchet (RatchetError(..), RatchetState(..))
@@ -615,6 +615,8 @@ confirmContact :: AppConfig -> IdentityStore -> SessionId -> IORef [HistoryEntry
                -> BS.ByteString -> IO Bool
 confirmContact cfg store sid histRef fp cap = do
     r <- identityStoreSetContactCapability store fp cap
+    -- A used card kept for this contact has its slot given up now.
+    nudgeRelayRuntime cfg
     logEvent cfg "relationship.capability.received"
         [("session_id", show sid), ("saved", either show (const "yes") r)]
     case r of

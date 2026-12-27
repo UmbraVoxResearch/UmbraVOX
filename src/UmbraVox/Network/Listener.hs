@@ -62,7 +62,7 @@ import UmbraVox.Network.RateLimit
 import UmbraVox.Network.LiveRelay.Places (addressKey)
 import UmbraVox.Network.TransportClass (AnyTransport, anyClose, anyInfo, anyRefuse)
 import UmbraVox.Chat.Session (ChatSession)
-import UmbraVox.App.CardUse (requestCard)
+import UmbraVox.App.CardUse (closeSpentRequests, requestCard)
 import UmbraVox.App.KnockKeys (knockPolicyForStop)
 import UmbraVox.Identity.LiveCards (LiveCard, cardQueueFull)
 import UmbraVox.App.Nearby (gaveLine, nearbyAllowed, nearbyGate, nearbyOpen, releaseNearby)
@@ -328,7 +328,9 @@ registerCardRequest cfg cbs at session p card = do
             -- handshake ran (A8).  The ten minutes running out closes nothing.
             open <- nearbyAllowed cfg
             unless open $ void (closeRequestsWhere cfg prByNearby)
-            lcOnStatus cbs requestNotice
+            -- A one-use card used while the handshake ran: closed as well.
+            spent <- closeSpentRequests cfg card
+            unless spent $ lcOnStatus cbs requestNotice
 
 -- | Register an authenticated inbound session.
 registerInbound

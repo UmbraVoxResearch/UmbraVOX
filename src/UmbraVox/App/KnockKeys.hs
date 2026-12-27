@@ -6,20 +6,23 @@ module UmbraVox.App.KnockKeys
     , contactKnockEntry
     , knockPolicyFor
     , knockPolicyForStop
+    , cardSlotEntries
     , knockTargetFor
     , knockTargetOf
     , knockTargetAt, addressOwners, isBlockedFingerprint
     ) where
 
+import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import Data.IORef (atomicModifyIORef', readIORef)
 import qualified Data.Map.Strict as Map
-import Data.Maybe (catMaybes)
+import Data.Maybe (catMaybes, maybeToList)
 
 import UmbraVox.App.CardUse (cardScanEntries, liveCardsNow)
 import UmbraVox.App.Config (AppConfig(..), ReachMode(..))
 import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
+import UmbraVox.Identity.LiveCards (LiveCard(..), identityStoreAwaitedContact)
 import UmbraVox.Identity.Pin (Fingerprint(..), InvEndpoint(..), deriveInvitationCapability, identityFingerprint)
 import UmbraVox.Identity.Store
     ( BlockedKey(..), StoredContact(..), identityStoreAcceptedContacts, identityStoreBlocked
@@ -86,6 +89,20 @@ knockPolicyForStop cfg ik stop = do
         else base
   where
     cardEntries = liveCardsNow cfg >>= cardScanEntries (ikX25519Public ik)
+
+-- | What the relay slot of the card with @token@ takes: the card's knock
+-- while the card is live; after it was used, only the pair knock of the
+-- contact that used it and has not confirmed; else nothing.
+cardSlotEntries :: AppConfig -> IdentityKey -> ByteString -> IO [KnockEntry]
+cardSlotEntries cfg ik token = do
+    live <- filter ((== token) . lcToken) <$> liveCardsNow cfg
+    entries <- cardScanEntries (ikX25519Public ik) live
+    mStore <- readIORef (cfgIdentityStore cfg)
+    awaited <- case mStore of
+        Just store | null live -> identityStoreAwaitedContact store token
+        _ -> pure Nothing
+    pair <- mapM (contactKnockEntry cfg ik) (maybeToList awaited)
+    pure (entries ++ catMaybes pair)
 
 -- | The knock target of a contact: its X25519 key, and the capability it
 -- issued to us as the salt when we hold one.

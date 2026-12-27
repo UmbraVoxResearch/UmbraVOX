@@ -24,7 +24,9 @@ module UmbraVox.App.Startup
     , addPendingContact
     , adoptContactName
     , acceptPersistentContact
+    , acceptPersistentRequest
     , syncContactsFromStore
+    , nudgeRelayRuntime
     , removePersistentContact
     , markPersistentContactVerified
     , applyPersistenceAnswer
@@ -100,7 +102,7 @@ import qualified UmbraVox.Chat.Contacts as Contacts
 import UmbraVox.Identity.Store
     ( IdentityStore, StoredContact(..), StoreError(..), ContactState(..), NameRefusal(..), identityStoreAdoptContactName
     , createIdentityStore, identityStoreAddContact, identityStoreContacts
-    , identityStoreAcceptContact, identityStoreAddPending
+    , CardUse, identityStoreAcceptRequest, identityStoreAddPending
     , identityStoreWithContacts
     , identityStoreIdentity, identityStoreMarkVerified
     , identityStoreRemoveContact, unlockIdentityStore )
@@ -831,8 +833,13 @@ contactChange cfg onStore inMemory = do
 -- accepted, unverified-unless-already-verified contact; refused when
 -- blocked.  See 'identityStoreAcceptContact'.
 acceptPersistentContact :: AppConfig -> StoredContact -> IO (Either StoreError ())
-acceptPersistentContact cfg c =
-    contactChange cfg (`identityStoreAcceptContact` c) (upsertAccepted (toContact c))
+acceptPersistentContact cfg = acceptPersistentRequest cfg Nothing
+
+-- | 'acceptPersistentContact' for a request that uses up a one-use card
+-- ('identityStoreAcceptRequest').
+acceptPersistentRequest :: AppConfig -> Maybe CardUse -> StoredContact -> IO (Either StoreError ())
+acceptPersistentRequest cfg use c =
+    contactChange cfg (\store -> identityStoreAcceptRequest store use c) (upsertAccepted (toContact c))
   where
     upsertAccepted new cl = case Contacts.lookupContact (contactFingerprint new) cl of
         Just old -> contactListFromList (old { contactState = ContactAccepted }

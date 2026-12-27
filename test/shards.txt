@@ -142,6 +142,7 @@ identity-pin
 identity-store
 cards
 card-live
+card-once
 contact-card
 chat-session
 chat-message

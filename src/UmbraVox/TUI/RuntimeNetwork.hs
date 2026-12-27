@@ -78,8 +78,8 @@ import UmbraVox.App.Shutdown (dhtGeneration, withDHTLock)
 import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Chat.Session (ChatSession)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
-import UmbraVox.App.CardUse (ReachTokens, publishCardRecords, reachTokens)
-import UmbraVox.Identity.LiveCards (LiveCard(..), identityStoreLiveCards)
+import UmbraVox.App.CardUse (ReachTokens, orPairKnock, publishCardRecords, reachTokens)
+import UmbraVox.Identity.LiveCards (LiveCard(..), identityStoreLiveCards, identityStoreServedCards)
 import UmbraVox.Identity.BootstrapStore (emptyBootstrap)
 import UmbraVox.Network.BootstrapPeers (effectiveNodes, joinSources, listedSpecs, systemResolver)
 import UmbraVox.Identity.Pin
@@ -135,7 +135,7 @@ import UmbraVox.Protocol.Handshake (handshakeProbe)
 import UmbraVox.TUI.ContactCard (cardDateRefusal, cardStoredContact, usableCard)
 import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
 import UmbraVox.TUI.RuntimeRelay
-    ( joinCardViaRelays, joinViaRelaysNoting, publishThroughRelays, relayHints, tuiCallbacks
+    ( joinCardViaRelaysAs, joinViaRelaysNoting, publishThroughRelays, relayHints, tuiCallbacks
     , tuiCallbacksSince )
 import UmbraVox.TUI.RuntimeLan (restartLan)
 import UmbraVox.TUI.Types
@@ -392,14 +392,16 @@ dialCardChecked st asked card fp = do
                 Left why | why /= StoreDuplicateContact -> emitStatusIfCurrent st g
                     ("Contact card not stored (" ++ show why ++ "): nothing was sent")
                 _ -> do
+                    -- The identity was stored before: our request waits.
+                    let again = stored == Left StoreDuplicateContact
                     mismatches <- newMismatchLog
                     let known = nub (publishedFor card (fromMaybe [] cached) ++ ccEndpoints card)
                     if mode == Penumbra
-                        then cardViaRelays st asked card fp g configured mismatches
+                        then cardViaRelays st again asked card fp g configured mismatches
                         else do
                             unless (null known) $ emitStatus st
                                 ("Connecting with a contact card to " ++ shortFingerprint fp ++ "...")
-                            cardRoutes st asked card fp g mismatches cached known
+                            cardRoutes st again asked card fp g mismatches cached known
 
 -- | The addresses a card reach record adds to a card.  A published address
 -- that is local is used only if the user ticked the same one in the card.
@@ -408,13 +410,13 @@ publishedFor card hints =
     ccEndpoints (usableCard (ccEndpoints card) card { ccEndpoints = directEndpoints hints })
 
 -- | The routes of a card request that is not relay-only.
-cardRoutes :: AppState -> Maybe Int -> ContactCard -> Fingerprint -> Int -> MismatchLog
+cardRoutes :: AppState -> Bool -> Maybe Int -> ContactCard -> Fingerprint -> Int -> MismatchLog
            -> Maybe [PresenceHint] -> [InvEndpoint] -> IO ()
-cardRoutes st asked card fp g mismatches cached known = do
+cardRoutes st again asked card fp g mismatches cached known = do
     let cfg = asConfig st
         key = cardLookupKey card
     deadline <- knownPassDeadline
-    first <- cardDirect st asked card fp g mismatches (Just deadline) known
+    first <- cardDirect st again asked card fp g mismatches (Just deadline) known
     case first of
         Nothing -> pure ()
         Just (knownErr, waiting) -> do
@@ -429,7 +431,7 @@ cardRoutes st asked card fp g mismatches cached known = do
             let new = publishedFor card (answeredHints mReach) \\ known
             unless (null new) $ emitStatus st
                 ("Connecting with a contact card to " ++ shortFingerprint fp ++ " at its published address...")
-            second <- cardDirect st asked card fp g mismatches Nothing (new ++ waiting)
+            second <- cardDirect st again asked card fp g mismatches Nothing (new ++ waiting)
             case second of
                 Nothing -> pure ()
                 Just (newErr, _) -> do
@@ -442,7 +444,7 @@ cardRoutes st asked card fp g mismatches cached known = do
                         ([], True) -> emitStatusIfCurrent st g (noCardAddressStatus mReach)
                         ([], False) -> dialFailed st g fp mismatches
                             ("Failed: " ++ fromMaybe "no address answered" (newErr <|> knownErr) ++ notLooked mReach)
-                        _ -> cardViaRelays st asked card fp g relays mismatches
+                        _ -> cardViaRelays st again asked card fp g relays mismatches
 
 -- | The status of a request sent with a card: session @sid@ to the card's
 -- identity through @via@.
@@ -466,9 +468,9 @@ requireNotBlocked cfg fp = do
 -- session wins.  'Nothing' when the dial is over (a session, or a lock);
 -- else the last error, if any address was tried, and the addresses not
 -- tried because @deadline@ passed.
-cardDirect :: AppState -> Maybe Int -> ContactCard -> Fingerprint -> Int -> MismatchLog
+cardDirect :: AppState -> Bool -> Maybe Int -> ContactCard -> Fingerprint -> Int -> MismatchLog
            -> Maybe Word64 -> [InvEndpoint] -> IO (Maybe (Maybe String, [InvEndpoint]))
-cardDirect st asked card fp g mismatches deadline = go Nothing
+cardDirect st again asked card fp g mismatches deadline = go Nothing
   where
     cfg = asConfig st
     target = KnockTarget { ktFingerprint = fp, ktX25519 = ccX25519Public card
@@ -477,12 +479,13 @@ cardDirect st asked card fp g mismatches deadline = go Nothing
     open = requireDialOpen cfg fp g
     attempt (InvEndpoint name p) = try $ do
         h <- guardedCardHost open publicDialHost name
-        withDirectDial cfg open h (connectWithProvider runtimeProvider h (fromIntegral p)) $ \at -> do
-            ik <- getOrCreateIdentity cfg
-            session <- boundedHandshake (handshakeInitiatorTo at ik target)
-            sid <- addSessionSince g cfg at session (transportPeerLabel (anyInfo at)) (Just fpb)
-            sendCardName cfg sid
-            pure (sid, transportPeerLabel (anyInfo at))
+        orPairKnock again target $ \tg ->
+            withDirectDial cfg open h (connectWithProvider runtimeProvider h (fromIntegral p)) $ \at -> do
+                ik <- getOrCreateIdentity cfg
+                session <- boundedHandshake (handshakeInitiatorTo at ik tg)
+                sid <- addSessionSince g cfg at session (transportPeerLabel (anyInfo at)) (Just fpb)
+                sendCardName cfg sid
+                pure (sid, transportPeerLabel (anyInfo at))
     go lastErr [] = pure (Just (lastErr, []))
     go lastErr (e : es) = do
         late <- pastDeadline deadline
@@ -530,8 +533,9 @@ dialOpen cfg fp g = do
 -- | A card request through a relay (A5): the card's slot is joined at
 -- @relays@ with the card's knock, pinned to the card's keys; the peer sees
 -- a request.  Nothing of a dial that spans a lock is shown (WF-09).
-cardViaRelays :: AppState -> Maybe Int -> ContactCard -> Fingerprint -> Int -> [RelayEntry] -> MismatchLog -> IO ()
-cardViaRelays st asked card fp g relays mismatches = do
+cardViaRelays
+    :: AppState -> Bool -> Maybe Int -> ContactCard -> Fingerprint -> Int -> [RelayEntry] -> MismatchLog -> IO ()
+cardViaRelays st again asked card fp g relays mismatches = do
     let cfg = asConfig st
     emitStatus st ("Connecting with a contact card to " ++ shortFingerprint fp ++ " through a relay...")
     ik <- getOrCreateIdentity cfg
@@ -539,7 +543,7 @@ cardViaRelays st asked card fp g relays mismatches = do
     r <- try (do
         requireNotBlocked cfg fp
         usable <- recordRelayRoutes (dialOpen cfg fp g) publicDialHost configured relays
-        joinCardViaRelays st g ik card fp usable (noteMismatch cfg mismatches "a relay"))
+        joinCardViaRelaysAs again st g ik card fp usable (noteMismatch cfg mismatches "a relay"))
     case r of
         Right (Right (lbl, sid)) -> do
             sendCardName cfg sid
@@ -993,7 +997,7 @@ cardReachInputsUsing relaysOf cfg = do
         [] -> case mStore of
             Nothing -> pure (Left "no unlocked identity store")
             Just store -> do
-                cards <- identityStoreLiveCards store
+                cards <- identityStoreServedCards store
                 case cards of
                     [] -> pure (Left "no contact card made yet")
                     (card : _) -> do
