@@ -140,7 +140,7 @@ Last updated: 2026-12-27.
 
 ## 3. Next, in order
 
-0. **In progress since 2026-12-25: the interface round (D25-01 to D25-63, L22-28 to L22-31)**, after the owner's own test on the
+0. **In progress since 2026-12-25: the interface round (D25-01 to D25-68, L22-28 to L22-31)**, after the owner's own test on the
    old build 544894a6. One coding agent at a time, in this order: drawing, drag, scrolling, dialog titles (**done, on
    `main`**); selection by letter, word and line, copy, cut and paste, links (**done, on `main`**: `./uv test`, strict
    profile, build and the fast checks pass; lab scenarios and a real terminal follow at the end of the round); emoji
@@ -197,6 +197,10 @@ checked in the code by the lead: a copied message carries hidden control charact
 Identity Changed" warning; an unfinished escape sequence (Alt+[) stops the timed erase; a second running copy writes an old
 passphrase or a deleted identity back; passphrases outside Latin letters are cut to one byte per character (older than this
 round). Fixes follow 10d: part R in `build/test-tmp/interface-round/ui-round.md`, reports in `adv/` beside it (local).
+
+**On hold since 2026-12-27 (owner: "plan before changes"):** after 10c nothing new is built until the owner approves
+[SIMPLE-START.md](SIMPLE-START.md), a draft plan for a much simpler start (one screen, one invitation link, direct
+connections). It would replace 10d and move the candidate. The fixes of part R stay needed in every case.
 
 Known small faults are in [TODO.txt](../TODO.txt).
 

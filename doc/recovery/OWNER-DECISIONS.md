@@ -195,6 +195,11 @@ The owner tried the app (an old build, 544894a6) and answered prompted questions
 | D25-61 | A second start with the same identity does not run and says that UmbraVOX is already running. |
 | D25-62 | After a full lock, a timed erase and Delete everything the clipboard is cleared if something was copied in UmbraVOX. |
 | D25-63 | Delete everything goes on when the disk is too full for its marker, and says that a cut-off cannot be finished later. |
+| D25-64 | Simple start: the first start is one screen, with the name filled in and the passphrase made or typed and confirmed there. |
+| D25-65 | Direct connections through UDP hole punching are part of the MVP; a relay is the last resort. |
+| D25-66 | A message to somebody offline waits in the sender's app and is sent when both are online. No server keeps it. |
+| D25-67 | Invitation links for one person and for several both have "Ask me first": off at the start for one person, on for several; switching it off for several warns and needs a limit. |
+| D25-68 | Simplicity comes first: the plan [SIMPLE-START.md](SIMPLE-START.md) is approved by the owner before any of it is built. |
 
 ## Owner amendment — simplified production MVP and every-build distributables (APPROVED 2026-12-18)
 
