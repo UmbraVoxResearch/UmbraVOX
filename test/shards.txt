@@ -197,7 +197,7 @@ tui-sim-shortcuts
 tui-sim-workflows
 
 # Adversarial, fuzz, Unicode, MC/DC and audit suites
-[security] scope=mvp deadline=1200
+[security] scope=mvp deadline=2700
 security
 fuzz
 fuzz-inputs

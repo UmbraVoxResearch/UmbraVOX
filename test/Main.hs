@@ -476,7 +476,7 @@ runSuiteGroup title suites = do
 runNamed :: Suite -> IO Bool
 runNamed suite = do
     putStrLn $ "[suite] " ++ suiteName suite
-    limitS <- suiteTimeoutSecs
+    limitS <- suiteTimeoutSecs (suiteName suite)
     ok <- if limitS <= 0
         then suiteAction suite
         else runBounded limitS suite
@@ -535,12 +535,14 @@ reportStuckThreads tid = do
 -- fast, clearly-marked failure instead of stalling until the VM's systemd
 -- TimeoutStartSec (~1h) trips with no diagnostic output. Override with
 -- UMBRAVOX_SUITE_TIMEOUT (seconds); 0 disables the limit.
-suiteTimeoutSecs :: IO Int
-suiteTimeoutSecs = do
+-- The suite "fuzz" computes for minutes and gets three times as long: on a
+-- loaded computer it went over 600 s without being stuck.
+suiteTimeoutSecs :: String -> IO Int
+suiteTimeoutSecs name = do
     mval <- lookupEnv "UMBRAVOX_SUITE_TIMEOUT"
     pure $ case mval >>= readMaybe of
         Just n  -> n
-        Nothing -> 600
+        Nothing -> if name == "fuzz" then 1800 else 600
 
 coreSuites :: [Suite]
 coreSuites =
