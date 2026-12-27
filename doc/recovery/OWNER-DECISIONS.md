@@ -202,6 +202,21 @@ The owner tried the app (an old build, 544894a6) and answered prompted questions
 | D25-68 | Simplicity comes first: the plan [SIMPLE-START.md](SIMPLE-START.md) is approved by the owner before any of it is built. |
 | D25-69 | Principle: people must be able to connect when every central server is gone. The network hosts and supports itself; no server, list or operator is needed for it to go on. |
 | D25-70 | Direction (details still under discussion): every reachable app helps by default, as a meeting point and as a relay of last resort for everyone, with firm limits, contacts' relays first, a sentence on the start screen, and one switch: Help everyone, Contacts only, Off. When approved with the plan it replaces the default of D22-06. |
+| D25-71 | The model: everything over the internet goes through relays the users provide, one chosen by each side; no direct internet connections and no hole punching (replaces D25-65); finding people nearby is an option, off at first. |
+| D25-72 | Privacy measures that are always on, in the MVP: one size for short messages, a small random delay, the two relays in different networks where possible, a separate changing meeting point for each contact, decoys. |
+| D25-73 | One switch "More privacy", off at first, is part of the MVP too: steady cover traffic and hidden online status. |
+| D25-74 | Relays are found automatically and can also be chosen by the user. |
+| D25-75 | If none of the chosen relays can be reached, the app always asks before it uses others; until then it waits. |
+| D25-76 | Tor is not built in: a SOCKS5 proxy can be set instead (Advanced). With it everything goes through it or waits; no port opening, no helping, no nearby discovery. |
+| D25-77 | The plan [SIMPLE-START.md](SIMPLE-START.md) is approved (its first order is replaced by D25-82). |
+| D25-78 | After a review by several experts: a relay named in a link never becomes the own relay by itself; nobody is their own relay by itself; "Invite directly", with the address shown, only when no helper can be reached. |
+| D25-79 | No built-in list. The project page or repository gives a code to scan or enter for the first entry, for people nobody else supplies one. |
+| D25-80 | Anybody can set up entry points and give out codes for them, also for countries that block the main ones. |
+| D25-81 | Everybody should help if they can. Built as: nothing on the first day; one message when the computer can help, set to "Help everyone". Replaces the timing in D25-70. |
+| D25-82 | Order: two trials, a usable simple start with one relay, two relays, helping, remaining screens, more privacy. The owner runs the first helper alone at first; others join before the release. |
+| D25-83 | Entering an entry code shows one sentence: its helpers will see the internet address; only use a code from a source you trust. No question. |
+| D25-84 | While one helper carries a chat, a small mark is shown; the sentence that it can see who is talking is on the Connection page. |
+| D25-85 | The owner authorizes building until complete, after two more reviews and an explanation of all flows ([HOW-IT-COMMUNICATES.md](HOW-IT-COMMUNICATES.md)). |
 
 ## Owner amendment — simplified production MVP and every-build distributables (APPROVED 2026-12-18)
 

@@ -140,7 +140,7 @@ Last updated: 2026-12-27.
 
 ## 3. Next, in order
 
-0. **In progress since 2026-12-25: the interface round (D25-01 to D25-70, L22-28 to L22-31)**, after the owner's own test on the
+0. **In progress since 2026-12-25: the interface round (D25-01 to D25-85, L22-28 to L22-31)**, after the owner's own test on the
    old build 544894a6. One coding agent at a time, in this order: drawing, drag, scrolling, dialog titles (**done, on
    `main`**); selection by letter, word and line, copy, cut and paste, links (**done, on `main`**: `./uv test`, strict
    profile, build and the fast checks pass; lab scenarios and a real terminal follow at the end of the round); emoji
@@ -169,7 +169,7 @@ Last updated: 2026-12-27.
    failed** in two tests, `erase` and `card-reach`, both races of the tests under high load, corrected; **open: the strict
    profile again, lab scenarios**; the limit of 8 waiting requests per card holds for the general card
    too), 10c one use (built 2026-12-27: the acceptance and
-  the used card are one store write; suite `card-once`), then 10d the screens (on hold, see below); in 10b every reader of the
+  the used card are one store write; suite `card-once`), then 10d the screens (replaced by the simple start, see below); in 10b every reader of the
    card token uses the list of live cards (at most 8, also when the clock was set back). Both were reviewed (local:
    `build/test-tmp/interface-round/review-design.md`, `review-security.md`; threat rows from A112;
    settled in L22-29, work order parts P9 and P10 in `ui-round.md` in the same place). The
@@ -199,17 +199,30 @@ Identity Changed" warning; an unfinished escape sequence (Alt+[) stops the timed
 passphrase or a deleted identity back; passphrases outside Latin letters are cut to one byte per character (older than this
 round). Fixes follow 10d: part R in `build/test-tmp/interface-round/ui-round.md`, reports in `adv/` beside it (local).
 
-**On hold since 2026-12-27 (owner: "plan before changes"):** after 10c nothing new is built until the owner approves
-[SIMPLE-START.md](SIMPLE-START.md), a draft plan for a much simpler start (one screen, one invitation link, direct
-connections). It would replace 10d and move the candidate. The fixes of part R stay needed in every case.
-10c is in: 18 affected suites (`card-once` after a correction of the test), complexity, format, lint, license and
-mvp-reachability passed. **Not run on it:** `./uv build`, the full `./uv test`, the strict profile (failed on 2089cbc8 in two
-tests, since corrected) and the lab. Open in every variant: show "used" and "tried again"; cancelling a card closes its
-waiting requests (D25-57) and calls `nudgeRelayRuntime`; the address learned from the DHT is not refreshed while no card is
-live though a used one is kept; a request sent again by the same person may count as "somebody else tried" (check).
-**Talked over with the owner, not decided:** all internet traffic through relays the users provide, one chosen by each side;
-no hole punching (would change D25-65); "Find people nearby" as an option; the state of the own connection shown, not a
-network size; Tor as a later option. SIMPLE-START.md does not say this yet.
+**Now: the simple start (D25-64 to D25-85; approved and authorized by the owner, 2026-12-27).** Plan
+[SIMPLE-START.md](SIMPLE-START.md), relays [TWO-RELAYS.md](TWO-RELAYS.md) (section 0 wins), work order of the first version
+[STEP-1.md](STEP-1.md). It replaces 10d and moves the candidate. State of its parts:
+
+| Part | State |
+|---|---|
+| A1, A2 relay protocol 2, relay side | drafted and reviewed, **not compiled** |
+| A3 app side: parking and joining moved to `App/` | client half drafted and reviewed; the rest being drafted |
+| B1 entry code, choice of the own relay, store payload 11 | drafted and reviewed, **not compiled** |
+| C1 card version 3, decision to accept at once | drafted and reviewed, **not compiled**, not wired in |
+| B2, C2, D, E, F | open |
+
+The drafts are local, in `build/test-tmp/step1/{a1,a3,b1}/` with a `wiring.md` each; if they are missing, STEP-1.md is enough to
+write them again. They break each other's callers and go in together. Between the parts come the fixes of part R above. A fault of
+the present relay code found in the review goes away with A1: closing a connection waits behind a send that a stalled peer blocks,
+so Lock or Quit can hang.
+
+**Checks of 13df76ef (10c):** `./uv build` and 12 of 13 shards of the full `./uv test` passed; `security` failed because suite `fuzz` went
+over its 600 s. It was slow, not stuck: ML-KEM took 418 s against 208 s in an earlier run, at load 14 to 24, with the code
+unchanged. The suite now has 1800 s and its shard 2700 s; no test was reduced. **Not run on it:** the shard again, the strict profile
+(it failed on 2089cbc8 in two tests, since corrected), the lab.
+Open of 10c: show "used" and "tried again"; cancelling a card closes its waiting requests (D25-57) and calls
+`nudgeRelayRuntime`; the address learned from the DHT is not refreshed while no card is live though a used one is kept; a request
+sent again by the same person may count as "somebody else tried" (check).
 
 Known small faults are in [TODO.txt](../TODO.txt).
 
