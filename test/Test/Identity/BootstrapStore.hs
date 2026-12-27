@@ -235,8 +235,8 @@ testBadFiles path identity = do
     good <- open v9
     a <- assertEq "the built file opens" Nothing good
     b <- open corrupt >>= assertEq "a corrupt section is refused" (Just (StoreCorrupted "malformed payload"))
-    c <- open (BS.cons 10 (BS.drop 1 v9))
-        >>= assertEq "a version 10 store is refused" (Just (StoreUnsupportedVersion 10))
+    c <- open (BS.cons 11 (BS.drop 1 v9))
+        >>= assertEq "a version 11 store is refused" (Just (StoreUnsupportedVersion 11))
     pure (a && b && c)
 
 -- | A signed list the present rules refuse: a valid one with a host swapped

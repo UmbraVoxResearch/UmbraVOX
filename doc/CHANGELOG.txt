@@ -1,4 +1,9 @@
 Interface round (2026-12-25; UNRELEASED)
+- The identity store has a new format, ready for contact cards made for one
+  person. A store saved by this version cannot be opened by an older one; the
+  older one refuses it and leaves it as it is.
+- Reset identity also makes your contact card's secret new. The old card named
+  your old keys and no longer reached you.
 - Delete everything: after the full lock, press D. It removes your identity,
   contacts and the program's files in its data folder, after a y/N question and
   your passphrase. It is not a secure erasure. Preferences, "Lock screen", can

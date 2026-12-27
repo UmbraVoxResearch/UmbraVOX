@@ -266,7 +266,8 @@ openResetDialog st = do
 
 -- | Reset the identity (the Reset dialog's confirmed action, review R06):
 -- a new key pair replaces the old one in memory and in the identity store
--- (the contacts, the DHT secret, the settings and the blocked list stay);
+-- (the contacts, the DHT secret, the settings and the blocked list stay, the
+-- cards end);
 -- every conversation is closed and removed (its ratchet keys zeroed; Private
 -- Notes too), the listener and the relays move to the new identity,
 -- the DHT node restarts under it.  A store write failure changes nothing.

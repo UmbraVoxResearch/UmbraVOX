@@ -17,11 +17,9 @@ import Data.Word (Word32)
 
 import UmbraVox.Identity.Card
     (CardDates(..), cardClockToleranceMinutes, cardMaxLifetimeMinutes, currentCardMinute)
+import UmbraVox.Identity.Cards (cardLifetimeChoices)
 import UmbraVox.Identity.Store
     (IdentityStore, cardTokenLen, identityStoreCardToken, identityStoreSetSetting, identityStoreSetting)
-
-cardLifetimeChoices :: [Int]
-cardLifetimeChoices = [1, 7, 14, 30, 90]
 
 cardDefaultLifetimeDays :: Int
 cardDefaultLifetimeDays = 14

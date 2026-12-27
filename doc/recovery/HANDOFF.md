@@ -157,7 +157,10 @@ Last updated: 2026-12-27.
    the full `./uv test` passed on ca4f3b14, 13 of 13 shards; strict profile and build run again
    with 9c), 9c delete everything (**on `main`**: suites `erase`, `cover`, `lock-workflow`, the fast checks and the Go tests
    passed on this code; `./uv build`, the full `./uv test` (13 of 13 shards) and the strict profile passed on 9b90b98b;
-   **open: no lab scenario has run**); **in progress**: cards for one person (P10), first the stored card list (10a). Both were reviewed (local:
+   **open: no lab scenario has run**); **in progress**: cards for one person (P10): 10a the stored
+   card list, payload version 10 (**on `main`**, no screen and no reader yet: 16 suites, complexity, format, lint, license and
+   MVP reachability passed; **open: `./uv build`, the full `./uv test`, the strict profile**), **next** 10b every reader of the
+   card token uses the list of live cards (at most 8, also when the clock was set back). Both were reviewed (local:
    `build/test-tmp/interface-round/review-design.md`, `review-security.md`; threat rows from A112;
    settled in L22-29, work order parts P9 and P10 in `ui-round.md` in the same place). The
    architecture is decided (D25-21, D25-22; reviews `review-arch-structure.md`, `review-arch-security.md` in the same

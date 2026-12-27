@@ -140,6 +140,7 @@ erase
 start-flow
 identity-pin
 identity-store
+cards
 contact-card
 chat-session
 chat-message

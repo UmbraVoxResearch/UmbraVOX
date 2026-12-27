@@ -139,6 +139,7 @@ library
       UmbraVox.Identity.Card
       UmbraVox.Identity.CardAddress
       UmbraVox.Identity.CardLease
+      UmbraVox.Identity.Cards
       UmbraVox.Identity.Link
       UmbraVox.Identity.Passphrase
       UmbraVox.Identity.Pin
@@ -846,6 +847,7 @@ test-suite umbravox-test
     Test.Network.BootstrapEffect
     Test.TUI.Bootstrap
     Test.Identity.Card
+    Test.Identity.Cards
     Test.Identity.Link
     Test.Identity.Store
     Test.Protocol.Group
