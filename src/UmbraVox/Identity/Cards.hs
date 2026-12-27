@@ -11,7 +11,8 @@
 -- > count (1) || per card: token (16) || labelLen (1) || label || kind (1)
 -- > || made (4) || until (4) || state (1) [ || usedBy (32) || usedAt (4) || triedAgain (1) ]
 --
--- The part in brackets follows a used card only.
+-- State: 0 live, 1 used, 2 cancelled, 3 used before a reset.  The part in
+-- brackets follows a used card (1 or 3) only.
 module UmbraVox.Identity.Cards
     ( OwnCard(..)
     , CardKind(..)
@@ -57,6 +58,9 @@ data CardState
     -- | The contact accepted with it, when, and whether somebody else was
     -- waiting on it.
     | CardUsed !Fingerprint !Word32 !Bool
+    -- | Used under an identity that a reset has replaced: kept as history.
+    -- The card names the old keys, so nothing may answer for it again.
+    | CardUsedBefore !Fingerprint !Word32 !Bool
     | CardCancelled
     deriving stock (Eq, Show)
 
@@ -119,8 +123,10 @@ cardValid c =
         && ocUntil c - ocMade c <= cardMaxLifetimeMinutes
         && stateValid (ocState c)
   where
-    stateValid (CardUsed (Fingerprint fp) _ _) = ocKind c == CardOneUse && BS.length fp == 32
+    stateValid (CardUsed by _ _) = usedValid by
+    stateValid (CardUsedBefore by _ _) = usedValid by
     stateValid _ = True
+    usedValid (Fingerprint fp) = ocKind c == CardOneUse && BS.length fp == 32
 
 -- | A list the rules above could have made, beside the general card's token
 -- (empty when there is none).
@@ -184,9 +190,14 @@ cancelCard token cards = do
     refuseUnless CardNotLive (ocState card == CardLive)
     pure [ if ocToken c == token then c { ocState = CardCancelled } else c | c <- cards ]
 
--- | Every card cancelled, used ones too (Reset identity).
+-- | Every card ended for good (Reset identity).  A used one still says who
+-- used it and when.
 cancelAllCards :: [OwnCard] -> [OwnCard]
-cancelAllCards = map (\c -> c { ocState = CardCancelled })
+cancelAllCards = map (\c -> c { ocState = ended (ocState c) })
+  where
+    ended (CardUsed by at again) = CardUsedBefore by at again
+    ended s@(CardUsedBefore _ _ _) = s
+    ended _ = CardCancelled
 
 -- | Forget a card: its token and its label.
 deleteCard :: ByteString -> [OwnCard] -> Either CardRefusal [OwnCard]
@@ -214,9 +225,12 @@ encodeCard c =
 
 encodeState :: CardState -> ByteString
 encodeState CardLive = BS.singleton 0
-encodeState (CardUsed (Fingerprint by) at again) =
-    BS.singleton 1 <> by <> be32 at <> BS.singleton (if again then 1 else 0)
+encodeState (CardUsed by at again) = BS.singleton 1 <> encodeUsed by at again
 encodeState CardCancelled = BS.singleton 2
+encodeState (CardUsedBefore by at again) = BS.singleton 3 <> encodeUsed by at again
+
+encodeUsed :: Fingerprint -> Word32 -> Bool -> ByteString
+encodeUsed (Fingerprint by) at again = by <> be32 at <> BS.singleton (if again then 1 else 0)
 
 be32 :: Word32 -> ByteString
 be32 w = BS.pack [ fromIntegral (w `div` d) | d <- [16777216, 65536, 256, 1] ]
@@ -258,18 +272,20 @@ decodeKind _ = Nothing
 decodeState :: ByteString -> Maybe (CardState, ByteString)
 decodeState bs = BS.uncons bs >>= \(tag, rest) -> case tag of
     0 -> Just (CardLive, rest)
-    1 -> decodeUsed rest
+    1 -> decodeUsed CardUsed rest
     2 -> Just (CardCancelled, rest)
+    3 -> decodeUsed CardUsedBefore rest
     _ -> Nothing
 
-decodeUsed :: ByteString -> Maybe (CardState, ByteString)
-decodeUsed bs = do
+decodeUsed
+    :: (Fingerprint -> Word32 -> Bool -> CardState) -> ByteString -> Maybe (CardState, ByteString)
+decodeUsed state bs = do
     (by, r1) <- takeExact 32 bs
     fp <- fingerprintFromBytes by
     (at, r2) <- takeWord32 r1
     (again, r3) <- BS.uncons r2
     guard (again <= 1)
-    pure (CardUsed fp at (again == 1), r3)
+    pure (state fp at (again == 1), r3)
 
 takeExact :: Int -> ByteString -> Maybe (ByteString, ByteString)
 takeExact n bs

@@ -1147,7 +1147,8 @@ identityStoreRelease store = withMVar (isLock store) $ \_ -> do
 -- re-authentication and an irreversible confirmation come first, in the
 -- interface).  The contacts, the DHT node secret, the settings and the
 -- blocked list stay.  The cards name the old keys: every personal card is
--- cancelled and the general card's token, if there is one, is made new.
+-- ended (a used one still says who used it) and the general card's token, if
+-- there is one, is made new.
 -- Nothing tells the contacts: the
 -- old identity no longer reaches us, and they need a new card and verify
 -- again.  The caller uses the returned

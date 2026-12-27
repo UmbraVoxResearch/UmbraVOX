@@ -185,6 +185,9 @@ The owner tried the app (an old build, 544894a6) and answered prompted questions
 | D25-51 | When the interface round is complete, a full adversarial review of it, and its findings are fixed, before the new candidate is checked. |
 | D25-52 | At the same point a full review of the interface and its use (every screen, dialog and task), with fixes. Plain faults are fixed; choices go to the owner in a table (D25-13). |
 | D25-53 | The interface is also tested in real terminals: in a VM with a virtual display (Xvfb) and xdotool, in GNOME Terminal and others, with real mouse, keyboard and clipboard; and on the bare Linux console without a desktop. |
+| D25-54 | After Reset identity a used personal card still says who used it and when; unused ones read "cancelled". |
+| D25-55 | Two personal cards may have the same label; the list also shows when each was made. |
+| D25-56 | A card label is helped while typing: it stops at 32, spaces at the ends are removed, and a character that is not allowed is named at once. |
 
 ## Owner amendment — simplified production MVP and every-build distributables (APPROVED 2026-12-18)
 

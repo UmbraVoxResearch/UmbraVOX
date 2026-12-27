@@ -80,7 +80,8 @@ cancelled c = c { ocState = CardCancelled }
 fullList :: Fingerprint -> [OwnCard]
 fullList who =
     [ cardAt n 1000 | n <- [1 .. 7] ]
-        ++ [ (cardAt n 1000) { ocKind = CardOneUse, ocState = CardUsed who 1200 (even n) } | n <- [8 .. 19] ]
+        ++ [ (cardAt n 1000) { ocKind = CardOneUse, ocState = CardUsed who 1200 (even n) } | n <- [8 .. 15] ]
+        ++ [ (cardAt n 1000) { ocKind = CardOneUse, ocState = CardUsedBefore who 1200 (even n) } | n <- [16 .. 19] ]
         ++ [ cancelled (cardAt n 1000) { ocLabel = replicate cardLabelMax 'x' } | n <- [20 .. 32] ]
 
 -- | An envelope around @payload@, as the store writes it.
@@ -198,8 +199,8 @@ testAddRules = do
     h <- assertEq "cancel: a live card only"
         (Right [cancelled (cardAt 1 1000), used], Left CardNotLive, Left CardUnknown)
         (cancelCard (tok 1) list, cancelCard (tok 2) list, cancelCard (tok 3) list)
-    i <- assertEq "delete forgets the card; reset cancels every card"
-        (Right [used], Left CardUnknown, [CardCancelled, CardCancelled])
+    i <- assertEq "delete forgets the card; reset ends every card, a used one stays named"
+        (Right [used], Left CardUnknown, [CardCancelled, CardUsedBefore who 1100 False])
         (deleteCard (tok 1) list, deleteCard (tok 3) list, map ocState (cancelAllCards list))
     pure (and [a, b, c, d, e, f, g, h, i])
 
@@ -286,8 +287,9 @@ testRefusedLists = do
         [ refused [ok { ocLabel = l }] | l <- ["", replicate 33 'x', "a\n", "x "] ]
     e <- assertEq "a repeated token, and the general card's" (True, True)
         (refused [ok, ok { ocLabel = "b" }], refused [ok { ocToken = general }])
-    f <- assertEq "a used reusable card, expiry not after making, over 90 days" [True, True, True]
+    f <- assertEq "a used reusable card (twice), expiry not after making, over 90 days" [True, True, True, True]
         [ refused [ok { ocState = CardUsed who 1100 False }]
+        , refused [ok { ocState = CardUsedBefore who 1100 False }]
         , refused [ok { ocUntil = 1000 }], refused [ok { ocUntil = 1001 + 90 * day }] ]
     let whole = encodeCards [ok { ocKind = CardOneUse, ocState = CardUsed who 1100 True }, cardAt 2 1000]
         prefixes = [ BS.take n whole | n <- [0 .. BS.length whole - 1] ]
@@ -298,7 +300,7 @@ testRefusedLists = do
         usedOne = encodeCards [ok { ocKind = CardOneUse, ocState = CardUsed who 1100 True }]
     h <- assertEq "unknown kind, unknown state, tried again neither yes nor no" [True, True, True]
         [ decodeCards general s == Nothing
-        | s <- [put 24 2 one, put 33 3 one, put (BS.length usedOne - 1) 2 usedOne] ]
+        | s <- [put 24 2 one, put 33 4 one, put (BS.length usedOne - 1) 2 usedOne] ]
     pure (and [a, b, c, d, e, f, g, h])
 
 testRefusedFile :: FilePath -> IdentityKey -> IO Bool
@@ -366,7 +368,8 @@ testReset path identity = do
     states <- map ocState <$> identityStoreCards again
     memory <- map ocState <$> identityStoreCards store'
     liveAfter <- identityStoreLiveCardToken again
-    b <- assertEq "reset cancels every card" ([CardCancelled, CardCancelled], [CardCancelled, CardCancelled])
+    b <- assertEq "reset ends every card; the used one still says who and when"
+        ([CardCancelled, CardUsedBefore who now False], [CardCancelled, CardUsedBefore who now False])
         (states, memory)
     c <- assertEq "and makes the general token new, not yet accepted" (True, cardTokenLen, BS.empty)
         (token /= general, BS.length token, liveAfter)

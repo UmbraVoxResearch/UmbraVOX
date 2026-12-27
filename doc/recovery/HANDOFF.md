@@ -136,7 +136,7 @@ Last updated: 2026-12-27.
 
 ## 3. Next, in order
 
-0. **In progress since 2026-12-25: the interface round (D25-01 to D25-50, L22-28 to L22-31)**, after the owner's own test on the
+0. **In progress since 2026-12-25: the interface round (D25-01 to D25-56, L22-28 to L22-31)**, after the owner's own test on the
    old build 544894a6. One coding agent at a time, in this order: drawing, drag, scrolling, dialog titles (**done, on
    `main`**); selection by letter, word and line, copy, cut and paste, links (**done, on `main`**: `./uv test`, strict
    profile, build and the fast checks pass; lab scenarios and a real terminal follow at the end of the round); emoji
@@ -159,7 +159,9 @@ Last updated: 2026-12-27.
    passed on this code; `./uv build`, the full `./uv test` (13 of 13 shards) and the strict profile passed on 9b90b98b;
    **open: no lab scenario has run**); **in progress**: cards for one person (P10): 10a the stored
    card list, payload version 10 (**on `main`**, no screen and no reader yet: 16 suites, complexity, format, lint, license and
-   MVP reachability passed; **open: `./uv build`, the full `./uv test`, the strict profile**), **next** 10b every reader of the
+   MVP reachability passed; `./uv build` passed on fe861da3; after it a used card got its own state after a reset, D25-54:
+   suites `cards`, `identity-store`, `lock-workflow` and the fast checks passed; **open on this code: `./uv build`, the
+   full `./uv test`, the strict profile**), **next** 10b every reader of the
    card token uses the list of live cards (at most 8, also when the clock was set back). Both were reviewed (local:
    `build/test-tmp/interface-round/review-design.md`, `review-security.md`; threat rows from A112;
    settled in L22-29, work order parts P9 and P10 in `ui-round.md` in the same place). The
