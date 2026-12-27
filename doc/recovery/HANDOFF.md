@@ -181,6 +181,12 @@ Last updated: 2026-12-27.
    nodes in different networks; an independent build on another machine with the same digest (UAT-32); the builder seed;
    sign and publish. Before the full release: the study with people.
 
+How the rest runs (owner, 2026-12-27): the full `./uv test` and the strict profile run once for 10c and 10d together (each
+part still gets its affected suites and the fast checks); the adversarial review of the finished parts starts now, read
+only, the cards are reviewed after 10d; a second agent drafts the terminal test image, the new lab steps and the
+documentation in `build/test-tmp/interface-round/prep/`, never in the tree; the lab scenarios run before the new
+candidate, not only on it. The computer is shared: other people's processes and files are left alone.
+
 Known small faults are in [TODO.txt](../TODO.txt).
 
 ## 4. Recipes
