@@ -259,6 +259,7 @@ newDefaultAppConfig = do
         <*> newKnockState                -- cfgKnock: start minute, replay cache, keys
         <*> newIORef Map.empty           -- cfgDirectDials: none in flight
         <*> newIORef []                  -- cfgRelayDecoys: made when first needed
+        <*> newIORef []                  -- cfgReachFillers: likewise
         <*> newIORef Map.empty           -- cfgRequests: no contact request pending
         <*> newIORef False               -- cfgLocked: unlocked (WF-09)
         <*> newIORef 0                   -- cfgLockGeneration: no lock yet

@@ -275,6 +275,8 @@ data InboundPeer = InboundPeer
     { ipX25519  :: !ByteString
     , ipEd25519 :: !ByteString
     , ipKnock   :: !KnockKind
+    , ipCard    :: !(Maybe CardName)
+      -- ^ the card of a card knock
     } deriving stock (Eq, Show)
 
 -- | Unpinned initiator (a typed address): a random knock.
@@ -490,7 +492,8 @@ handshakeResponderWith t bobIK policy trustCheck = do
                 Nothing -> pure Nothing
                 Just e -> do
                     let cache = if isCardEntry e then kpCardReplay policy else kpReplay policy
-                    fresh <- replayFresh cache now (kmMinute km) (kmEphemeral km)
+                    let bucket = maybe BS.empty (\(CardName name) -> name) (entryCard e)
+                    fresh <- replayFreshFor cache bucket now (kmMinute km) (kmEphemeral km)
                     pure (if fresh then Just e else Nothing)
     nearby <- if isNothing matched && minuteAcceptable (kpStartMinute policy) now (kmMinute km)
         then nearbyMatch policy now km
@@ -521,7 +524,8 @@ handshakeResponderWith t bobIK policy trustCheck = do
                , not (constantEq xI (keX25519 e) && constantEq edI (keEd25519 e)) ->
             fail "handshake: the identity differs from the contact that knocked"
         _ -> pure ()
-    trusted <- trustCheck (InboundPeer xI edI (if nearby then KnockedNearby else knockKindOf matched))
+    trusted <- trustCheck (InboundPeer xI edI (if nearby then KnockedNearby else knockKindOf matched)
+        (matched >>= entryCard))
     unless trusted $ fail untrustedRefusal
     spkSecretBS <- toByteString (kpSecret spk)
     shared <- orFail "PQXDH: DH returned all-zero (low-order point rejected)"

@@ -139,7 +139,7 @@ addRequest p ik address = do
     now <- round <$> getPOSIXTime
     modifyIORef' (cfgRequests cfg) $ Map.insert sid PendingRequest
         { prX25519 = ikX25519Public ik, prEd25519 = ikEd25519Public ik, prAddress = address
-        , prSince = now, prByCard = True, prByNearby = False, prClaimedName = Nothing
+        , prSince = now, prByCard = True, prByNearby = False, prCard = Nothing, prClaimedName = Nothing
         , prSession = si }
     pure sid
 
@@ -468,7 +468,7 @@ offerRequest cfg ik = do
         =<< initChatSession (BS.replicate 32 1) (BS.replicate 32 2) (BS.replicate 32 9)
     r <- try (addRequestSession cfg (AnyTransport near) session "peer" $ \si -> PendingRequest
         { prX25519 = ikX25519Public ik, prEd25519 = ikEd25519Public ik, prAddress = "192.0.2.1"
-        , prSince = 0, prByCard = True, prByNearby = False, prClaimedName = Nothing
+        , prSince = 0, prByCard = True, prByNearby = False, prCard = Nothing, prClaimedName = Nothing
         , prSession = si })
     pure (either (\(_ :: SomeException) -> False) (const True) r)
 

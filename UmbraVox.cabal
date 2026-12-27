@@ -140,6 +140,7 @@ library
       UmbraVox.Identity.CardAddress
       UmbraVox.Identity.CardLease
       UmbraVox.Identity.Cards
+      UmbraVox.Identity.LiveCards
       UmbraVox.Identity.Link
       UmbraVox.Identity.Passphrase
       UmbraVox.Identity.Pin
@@ -292,6 +293,7 @@ library
       UmbraVox.Protocol.Handshake
       UmbraVox.Protocol.Knock
       UmbraVox.App.KnockKeys
+      UmbraVox.App.CardUse
       UmbraVox.App.LanConsent
       UmbraVox.App.Nearby
       UmbraVox.App.Connectivity
@@ -848,6 +850,7 @@ test-suite umbravox-test
     Test.TUI.Bootstrap
     Test.Identity.Card
     Test.Identity.Cards
+    Test.App.CardUse
     Test.Identity.Link
     Test.Identity.Store
     Test.Protocol.Group

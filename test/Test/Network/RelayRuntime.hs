@@ -19,14 +19,17 @@ import System.FilePath ((</>))
 import Test.TUI.Sim.Util (mkTestState)
 import Test.Util (assertEq, getProjectTmpDir, strToBS, withLoopback)
 import UmbraVox.App.Shutdown (isStaleWork)
-import UmbraVox.Identity.Card (parseContactCardURI)
+import UmbraVox.Identity.Card (ContactCard(..), currentCardMinute, parseContactCardURI)
 import UmbraVox.App.Startup (addPersistentContact, markPersistentContactVerified)
 import UmbraVox.Crypto.SecureBytes (fromByteString, toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Identity.Pin (Fingerprint, InvEndpoint(..), deriveInvitationCapability, identityFingerprint)
 import UmbraVox.Identity.Store
-    ( ContactState(..), StoredContact(..), createIdentityStore, identityStoreCardToken
-    , identityStoreContacts )
+    ( ContactState(..), StoredContact(..), createIdentityStore, identityStoreCancelCard
+    , identityStoreCardToken, identityStoreContacts, identityStoreNewCard )
+import UmbraVox.App.CardUse (cardParks)
+import UmbraVox.Identity.Cards (CardKind(..), NewCard(..), OwnCard(..))
+import UmbraVox.Identity.LiveCards (LiveCard(..))
 import UmbraVox.Network.CardReach (cardReachCapability)
 import UmbraVox.Network.DHT.Transport (DHTNodeIdentity(..), genNodeIdentity)
 import UmbraVox.Network.LiveRelay.Client
@@ -68,7 +71,8 @@ runTests = withLoopback $ do
         , map (`parkRetryDelayUs` 255) [0, 100] )
     g <- testCardSlot
     h <- testStaleRelayWork
-    pure (a && b && c && d && e && f && f2 && g && h && i)
+    j <- testPersonalSlot
+    pure (a && b && c && d && e && f && f2 && g && h && i && j)
 
 -- | A contact verified while the relay runtime runs is parked for at once,
 -- not at the loop's next 60 s round (the reconcile nudge).
@@ -552,6 +556,70 @@ testCardSlot = do
         _ <- closeAllRequests (asConfig bobSt)
         stopRelayService svc
         threadDelay 100000
+
+-- | A personal card parks a slot of its own inside the padded count; a
+-- circuit that knocks with it is a request naming it; once cancelled a decoy
+-- takes its place and nobody reaches it.
+testPersonalSlot :: IO Bool
+testPersonalSlot = do
+    bob <- genIdentity
+    carol <- genIdentity
+    mBob <- withStore "slot-bob" bob
+    mCarol <- withStore "slot-carol" carol
+    mBobFp <- fingerprintOf bob
+    ident <- genNodeIdentity
+    rs <- newRelayServer ident RelayPublic defaultRelayLimits
+    started <- startRelayService rs 19479
+    case (mBob, mCarol, mBobFp, started) of
+        (Just bobSt, Just carolSt, Just bobFp, Right svc) -> do
+            let entry = RelayEntry "127.0.0.1" 19479 (niPublic ident)
+                bobCfg = asConfig bobSt
+                carolCfg = asConfig carolSt
+                parkedFull = waitFor 10000 ((== 16) . fst <$> relayCounts rs)
+            Just store <- readIORef (cfgIdentityStore bobCfg)
+            uriOrErr <- contactCardURIFor bobSt store False
+            mGeneral <- either (const (pure Nothing)) (parseContactCardURI . fst) uriOrErr
+            now <- currentCardMinute
+            own <- identityStoreNewCard store now (NewCard "label" CardReusable 7)
+                >>= either (ioError . userError . show) pure
+            writeIORef (cfgRequestPolicy bobCfg) RequestsCard
+            mapM_ (\c -> writeIORef (cfgRelayEntries c) [entry]) [bobCfg, carolCfg]
+            ensureRelayRuntime bobSt bob
+            let stop = do
+                    _ <- stopRelayRuntime bobCfg
+                    mapM_ closeSessions [bobSt, carolSt]
+                    _ <- closeAllRequests bobCfg
+                    stopRelayService svc
+                    threadDelay 100000
+            (`finally` stop) $ case mGeneral of
+                Just general -> do
+                    let personal = general { ccToken = ocToken own }
+                        join = do
+                            g <- readIORef (cfgLockGeneration carolCfg)
+                            joinCardViaRelays carolSt g carol personal bobFp [entry] (\_ -> pure ())
+                    slots <- length <$> cardParks bobCfg (ikX25519Public bob)
+                    parked <- parkedFull
+                    first <- join
+                    arrived <- waitFor 10000 ((== 1) . Map.size <$> readIORef (cfgRequests bobCfg))
+                    named <- map (fmap lcToken . prCard) . Map.elems <$> readIORef (cfgRequests bobCfg)
+                    _ <- closeAllRequests bobCfg
+                    closeSessions carolSt
+                    _ <- identityStoreCancelCard store (ocToken own) >>= either (ioError . userError . show) pure
+                    cardSlot <- cardReachCapability (ocToken own) (ikX25519Public bob)
+                    let slotHeld = any ((== cardSlot) . Just . snd) . Map.keys <$> readIORef (cfgRelayParked bobCfg)
+                    before <- slotHeld
+                    nudgeRelayRuntime bobCfg
+                    -- The round ran once the card's own worker is gone.
+                    replaced <- waitFor 10000 (not <$> slotHeld)
+                    stillFull <- parkedFull
+                    second <- join
+                    assertEq "one slot per live card inside 16; its knock names it; cancelled: still 16, unreachable"
+                        (2, True, True, True, [Just (ocToken own)], (True, True), True, True)
+                        (slots, parked, isRight first, arrived, named, (before, replaced), stillFull, isLeft second)
+                Nothing -> assertEq "setup (card)" True False
+        _ -> assertEq "setup (stores, fingerprint, relay on 19479)" True False
+  where
+    isLeft = either (const True) (const False)
 
 -- | An identity reset moves the lock generation after it replaced the
 -- identity.  Work that holds the identity from before registers nothing:

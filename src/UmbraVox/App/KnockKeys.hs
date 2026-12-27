@@ -16,10 +16,10 @@ import Data.IORef (atomicModifyIORef', readIORef)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (catMaybes)
 
+import UmbraVox.App.CardUse (cardScanEntries, liveCardsNow)
 import UmbraVox.App.Config (AppConfig(..), ReachMode(..))
 import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
-import UmbraVox.Identity.CardLease (identityStoreLiveCardToken)
 import UmbraVox.Identity.Pin (Fingerprint(..), InvEndpoint(..), deriveInvitationCapability, identityFingerprint)
 import UmbraVox.Identity.Store
     ( BlockedKey(..), StoredContact(..), identityStoreAcceptedContacts, identityStoreBlocked
@@ -77,7 +77,7 @@ knockPolicyFor cfg ik required = pure KnockPolicy
 -- | The responder's policy for a reach mode (owner decision 2026-12-18,
 -- CONTACT-CARD.md section 2; MVP-S08): a knock is required in every
 -- setting, so a stranger without one is closed before a byte is sent;
--- with requests set to card our current card is one more entry (Twilight).
+-- with requests set to card every live card is one more entry (Twilight).
 knockPolicyForStop :: AppConfig -> IdentityKey -> ReachMode -> IO KnockPolicy
 knockPolicyForStop cfg ik stop = do
     base <- knockPolicyFor cfg ik True
@@ -85,10 +85,7 @@ knockPolicyForStop cfg ik stop = do
         then base { kpEntries = (++) <$> kpEntries base <*> cardEntries }
         else base
   where
-    cardEntries = do
-        mStore <- readIORef (cfgIdentityStore cfg)
-        token <- maybe (pure BS.empty) identityStoreLiveCardToken mStore
-        if BS.null token then pure [] else maybe [] pure <$> cardKnockEntry token (ikX25519Public ik)
+    cardEntries = liveCardsNow cfg >>= cardScanEntries (ikX25519Public ik)
 
 -- | The knock target of a contact: its X25519 key, and the capability it
 -- issued to us as the salt when we hold one.

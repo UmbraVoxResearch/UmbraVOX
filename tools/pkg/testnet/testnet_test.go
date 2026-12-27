@@ -630,7 +630,7 @@ func TestNetworkTextsMatchSource(t *testing.T) {
 	lacks(t, "src/UmbraVox/TUI/RuntimeRelay.hs", `" relay(s) configured and applied"`,
 		`mapM_ (sendRelayNotice (asConfig st)) peers`)
 	lacks(t, "src/UmbraVox/TUI/Actions/Session.hs", `"relay.notice.received"`)
-	lacks(t, "src/UmbraVox/TUI/RuntimeNetwork.hs", `logEvent cfg "presence.card.announce"`,
+	lacks(t, "src/UmbraVox/App/CardUse.hs", `logEvent cfg "presence.card.announce"`,
 		`logEvent cfg "presence.card.not_stored"`)
 	lacks(t, "src/UmbraVox/App/RuntimeLog.hs", `renderField (key, value) = key ++ "=" ++ quoteValue`,
 		`, "reason"     --`)

@@ -29,12 +29,16 @@ module UmbraVox.Protocol.Knock
     , newReplayCache
     , replayCacheMax
     , replayFresh
+    , replayFreshFor
     , replaySize
       -- * Responder scan (R5)
     , KnockEntry(..)
     , isCardEntry
+    , CardName(..)
+    , entryCard
     , cardKnockEntry
     , scanKnock
+    , scanKnockCounted
       -- * Per-process state
     , KnockState(..)
     , newKnockState
@@ -53,6 +57,7 @@ import UmbraVox.Crypto.ConstantTime (constantEq)
 import qualified UmbraVox.Crypto.Generated.FFI.HKDF as HKDFFFI
 import qualified UmbraVox.Crypto.Generated.FFI.HMAC as HMACFFI
 import qualified UmbraVox.Crypto.Generated.FFI.X25519 as X25519FFI
+import UmbraVox.Identity.Cards (maxLiveCards)
 
 ------------------------------------------------------------------------
 -- First message
@@ -164,13 +169,16 @@ minuteAcceptable start now m =
 -- Replay cache (R3)
 ------------------------------------------------------------------------
 
--- | Ephemeral keys of accepted knocks with their minute.
-newtype ReplayCache = ReplayCache (IORef (Map.Map ByteString Word32))
+-- | Ephemeral keys of accepted knocks with their minute, each in a bucket:
+-- one per card, so that one card's holder cannot use up another's room, and
+-- the empty one for the rest.
+newtype ReplayCache = ReplayCache (IORef (Map.Map (ByteString, ByteString) Word32))
 
 newReplayCache :: IO ReplayCache
 newReplayCache = ReplayCache <$> newIORef Map.empty
 
--- | At most this many accepted knocks are remembered; a full cache refuses.
+-- | At most this many accepted knocks are remembered in one bucket; a full
+-- bucket refuses.
 replayCacheMax :: Int
 replayCacheMax = 4096
 
@@ -178,11 +186,17 @@ replayCacheMax = 4096
 -- on.  'False' when it was seen, or when the cache is full after dropping
 -- what has left the window (fail closed).
 replayFresh :: ReplayCache -> Word32 -> Word32 -> ByteString -> IO Bool
-replayFresh (ReplayCache ref) now minute ephemeral = atomicModifyIORef' ref $ \m ->
+replayFresh cache = replayFreshFor cache BS.empty
+
+-- | 'replayFresh' in the bucket @bucket@.
+replayFreshFor :: ReplayCache -> ByteString -> Word32 -> Word32 -> ByteString -> IO Bool
+replayFreshFor (ReplayCache ref) bucket now minute ephemeral = atomicModifyIORef' ref $ \m ->
     let live = Map.filter (\t -> t + knockWindowMinutes >= now) m
-    in if Map.member ephemeral live || Map.size live >= replayCacheMax
+        key = (bucket, ephemeral)
+        used = Map.size (Map.filterWithKey (\(b, _) _ -> b == bucket) live)
+    in if Map.member key live || used >= replayCacheMax
         then (live, False)
-        else (Map.insert ephemeral minute live, True)
+        else (Map.insert key minute live, True)
 
 -- | How many knocks are remembered.
 replaySize :: ReplayCache -> IO Int
@@ -194,8 +208,9 @@ replaySize (ReplayCache ref) = Map.size <$> readIORef ref
 
 -- | A contact as the responder knows it: its identity keys and its knock
 -- keys (one or two: empty salt, and the capability we issued to it).  The
--- entry of our current contact card has empty identity keys and the card
--- knock key: whoever knocks with it is not known yet ('isCardEntry').
+-- entry of a contact card of ours has no X25519 key, the card's token in
+-- the place of the Ed25519 key ('entryCard') and the card knock key: whoever
+-- knocks with it is not known yet ('isCardEntry').
 data KnockEntry = KnockEntry
     { keX25519  :: !ByteString
     , keEd25519 :: !ByteString
@@ -206,26 +221,49 @@ data KnockEntry = KnockEntry
 isCardEntry :: KnockEntry -> Bool
 isCardEntry e = BS.null (keX25519 e)
 
--- | The entry of a contact card: our current token, under our key.
+-- | A card's token, naming the card a knock came with.  It is a secret: it
+-- is never shown.
+newtype CardName = CardName ByteString
+    deriving stock (Eq)
+
+instance Show CardName where
+    show _ = "CardName"
+
+-- | The card of an entry; 'Nothing' for a contact's.
+entryCard :: KnockEntry -> Maybe CardName
+entryCard e = if isCardEntry e then Just (CardName (keEd25519 e)) else Nothing
+
+-- | The entry of a contact card: one of our tokens, under our key.
 -- 'Nothing' without a token.
 cardKnockEntry :: ByteString -> ByteString -> IO (Maybe KnockEntry)
 cardKnockEntry token xSelf =
-    fmap (\k -> KnockEntry { keX25519 = BS.empty, keEd25519 = BS.empty, keKeys = [k] })
+    fmap (\k -> KnockEntry { keX25519 = BS.empty, keEd25519 = token, keKeys = [k] })
         <$> cardKnockKey token xSelf
 
--- | The contact whose knock this is, if any.  Every key of every entry is
--- computed and compared ('constantEq'), with no early exit: constant work
--- in the number of contacts (not proved constant time).
+-- | The contact or card whose knock this is, if any.  Every key of every
+-- entry is computed and compared ('constantEq'), with no early exit, and at
+-- least 'maxLiveCards' card comparisons are made however many card entries
+-- there are: constant work in the number of contacts and cards (not proved
+-- constant time).
 scanKnock :: [KnockEntry] -> ByteString -> KnockMsg -> IO (Maybe KnockEntry)
-scanKnock entries xSelf m = do
-    hits <- mapM (\e -> do
-        oks <- mapM (\k -> do
-            expected <- knockMac k (keX25519 e) xSelf (kmMinute m) (kmEphemeral m)
-            pure (constantEq expected (kmKnock m))) (keKeys e)
-        pure (or oks)) entries
-    pure (case [ e | (e, True) <- zip entries hits ] of
-        (e : _) -> Just e
-        [] -> Nothing)
+scanKnock entries xSelf m = fst <$> scanKnockCounted entries xSelf m
+
+-- | 'scanKnock', also telling how many card comparisons were made.
+scanKnockCounted
+    :: [KnockEntry] -> ByteString -> KnockMsg -> IO (Maybe KnockEntry, Int)
+scanKnockCounted entries xSelf m = do
+    hits <- mapM (\e -> or <$> mapM (knockMatches (keX25519 e) xSelf m) (keKeys e)) entries
+    let cards = length (filter isCardEntry entries)
+    padding <- mapM (const (knockMatches BS.empty xSelf m (BS.replicate 32 0))) [cards + 1 .. maxLiveCards]
+    pure ( case [ e | (e, True) <- zip entries hits ] of
+             (e : _) -> Just e
+             [] -> Nothing
+         , cards + length padding )
+
+knockMatches :: ByteString -> ByteString -> KnockMsg -> ByteString -> IO Bool
+knockMatches xInitiator xSelf m k = do
+    expected <- knockMac k xInitiator xSelf (kmMinute m) (kmEphemeral m)
+    pure (constantEq expected (kmKnock m))
 
 ------------------------------------------------------------------------
 -- Per-process state

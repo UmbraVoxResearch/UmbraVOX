@@ -29,6 +29,7 @@ import UmbraVox.Chat.Contacts (ContactList)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey)
 import UmbraVox.Identity.Store (IdentityStore, StoredContact)
 import UmbraVox.Protocol.Knock (KnockState)
+import UmbraVox.Identity.LiveCards (LiveCard)
 import UmbraVox.Identity.Pin (Fingerprint, InvEndpoint(..))
 import UmbraVox.Network.Rendezvous.Client (RendezvousTarget(..))
 import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..))
@@ -113,6 +114,8 @@ data PendingRequest = PendingRequest
       -- ^ came with our contact card's knock
     , prByNearby :: !Bool
       -- ^ came from a nearby user (our announced ID)
+    , prCard :: !(Maybe LiveCard)
+      -- ^ the card it came with, as it was then; never written anywhere
     , prClaimedName :: !(Maybe String)
       -- ^ the display name the requester sent (L22-22): a claim, the first
       -- one wins, never logged
@@ -278,6 +281,9 @@ data AppConfig = AppConfig
     , cfgRelayDecoys         :: IORef [StoredContact]
       -- ^ Decoy slots (random capabilities, this run only) that pad the
       -- reservations at each relay (privacy review 2026-12-17, F9).
+    , cfgReachFillers        :: IORef [ByteString]
+      -- ^ Random tokens (this run only) that make up the card reach records
+      -- to their fixed count ('UmbraVox.App.CardUse.reachTokens').
     , cfgRequests            :: IORef (Map SessionId PendingRequest)
       -- ^ Pending contact requests, at most 'maxPendingRequests'.
     , cfgLocked              :: IORef Bool

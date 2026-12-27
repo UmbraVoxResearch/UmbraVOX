@@ -62,7 +62,9 @@ import UmbraVox.Network.RateLimit
 import UmbraVox.Network.LiveRelay.Places (addressKey)
 import UmbraVox.Network.TransportClass (AnyTransport, anyClose, anyInfo, anyRefuse)
 import UmbraVox.Chat.Session (ChatSession)
+import UmbraVox.App.CardUse (requestCard)
 import UmbraVox.App.KnockKeys (knockPolicyForStop)
+import UmbraVox.Identity.LiveCards (LiveCard, cardQueueFull)
 import UmbraVox.App.Nearby (gaveLine, nearbyAllowed, nearbyGate, nearbyOpen, releaseNearby)
 import UmbraVox.App.RequestClose (closeRequestsWhere)
 import UmbraVox.Protocol.Handshake
@@ -299,11 +301,21 @@ requestNotice = "New request: F4, Contact Requests"
 -- Requests for the user to accept, decline or block.
 registerRequestInbound :: AppConfig -> ListenerCallbacks -> AnyTransport -> ChatSession -> InboundPeer -> IO ()
 registerRequestInbound cfg cbs at session p = do
+    card <- requestCard cfg (ipCard p)
+    -- A card that ended while the handshake ran: closed, nothing said.
+    if ipKnock p == KnockedWithCard && isNothing card
+        then anyClose at `catch` \(_ :: SomeException) -> pure ()
+        else registerCardRequest cfg cbs at session p card
+
+registerCardRequest
+    :: AppConfig -> ListenerCallbacks -> AnyTransport -> ChatSession -> InboundPeer -> Maybe LiveCard -> IO ()
+registerCardRequest cfg cbs at session p card = do
     now <- (round <$> getPOSIXTime) :: IO Int
     let addr = anyInfo at
         mk si = PendingRequest
             { prX25519 = ipX25519 p, prEd25519 = ipEd25519 p, prAddress = addr, prSince = now
             , prByCard = ipKnock p == KnockedWithCard, prByNearby = ipKnock p == KnockedNearby
+            , prCard = card
             , prClaimedName = Nothing
             , prSession = si }
     r <- try (lcAddRequest cbs cfg at session addr mk)
@@ -398,11 +410,11 @@ inboundDecision cfg cbs peer = do
     else if blocked then RefuseInbound <$ refuseBlocked cfg cbs (ipX25519 peer)
     else if known then pure AcceptSession
     else case policy of
-        RequestsCard | ipKnock peer == KnockedWithCard -> requestDecision cfg cbs peer
+        RequestsCard | ipKnock peer == KnockedWithCard -> cardDecision cfg cbs peer
         -- A nearby request: the ten-minute switch, not the request setting.
         _ | ipKnock peer == KnockedNearby -> do
             open <- nearbyOpen cfg
-            if open then requestDecision cfg cbs peer else pure RefuseInbound
+            if open then requestDecision cfg cbs Nothing peer else pure RefuseInbound
         _ -> boolDecision <$> contactsOnly cfg cbs (show mode) (ipX25519 peer)
 
 -- | What the listener does with an authenticated initiator.
@@ -416,12 +428,20 @@ data InboundDecision = RefuseInbound | AcceptSession | AcceptRequest !InboundPee
 boolDecision :: Bool -> InboundDecision
 boolDecision ok = if ok then AcceptSession else RefuseInbound
 
--- | A request, unless the table is full or this key already waits.
-requestDecision :: AppConfig -> ListenerCallbacks -> InboundPeer -> IO InboundDecision
-requestDecision cfg cbs peer = do
+-- | A card holder's request; refused when its card ended since the knock.
+cardDecision :: AppConfig -> ListenerCallbacks -> InboundPeer -> IO InboundDecision
+cardDecision cfg cbs peer = requestCard cfg (ipCard peer)
+    >>= maybe (pure RefuseInbound) (\card -> requestDecision cfg cbs (Just card) peer)
+
+-- | A request, unless the table or its card's share is full or this key
+-- already waits.
+requestDecision :: AppConfig -> ListenerCallbacks -> Maybe LiveCard -> InboundPeer -> IO InboundDecision
+requestDecision cfg cbs card peer = do
     pending <- readIORef (cfgRequests cfg)
     let waiting = any ((== ipX25519 peer) . prX25519) (Map.elems pending)
-    if Map.size pending >= maxPendingRequests || waiting
+        full = Map.size pending >= maxPendingRequests
+            || cardQueueFull card (map prCard (Map.elems pending))
+    if full || waiting
         then do
             logEvent cfg "listener.request_refused" [("reason", if waiting then "pending" else "limit")]
             lcOnStatus cbs ("Refused a contact request from " ++ take 8 (fingerprint (ipX25519 peer))

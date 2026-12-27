@@ -161,7 +161,9 @@ Last updated: 2026-12-27.
    card list, payload version 10 (**on `main`**, no screen and no reader yet: 16 suites, complexity, format, lint, license and
    MVP reachability passed; `./uv build` passed on fe861da3; after it a used card got its own state after a reset, D25-54:
    suites `cards`, `identity-store`, `lock-workflow`, the fast checks, the full `./uv test` and the strict profile passed on
-   5f125dd4; `./uv build` runs again with 10b), **now** 10b (written, not yet tested, uncommitted) every reader of the
+   5f125dd4; `./uv build` runs again with 10b), 10b (**on `main`**: 30 affected suites, the fast checks and the Go tests passed; **open: `./uv build`, the full
+   `./uv test`, the strict profile, lab scenarios**; the limit of 8 waiting requests per card holds for the general card
+   too), **next** 10c one use, then 10d the screens; in 10b every reader of the
    card token uses the list of live cards (at most 8, also when the clock was set back). Both were reviewed (local:
    `build/test-tmp/interface-round/review-design.md`, `review-security.md`; threat rows from A112;
    settled in L22-29, work order parts P9 and P10 in `ui-round.md` in the same place). The

@@ -193,6 +193,7 @@ import qualified Test.Identity.Card as IdentityCard
 import qualified Test.Identity.Link as IdentityLink
 import qualified Test.Identity.Store as IdentityStore
 import qualified Test.Identity.Cards as IdentityCards
+import qualified Test.App.CardUse as AppCardUse
 import qualified Test.BuildProfile as BuildProfile
 import qualified Test.Security as Security
 import qualified Test.App.RuntimeLog as AppRuntimeLog
@@ -650,6 +651,7 @@ coreSuites =
     , Suite "identity-pin" IdentityPin.runTests
     , Suite "identity-store" IdentityStore.runTests
     , Suite "cards" IdentityCards.runTests
+    , Suite "card-live" AppCardUse.runTests
     , Suite "contact-card" IdentityCard.runTests
     , Suite "uri-link" IdentityLink.runTests
     , Suite "bootstrap-manifest" IdentityBootstrap.runTests
@@ -846,6 +848,7 @@ secureMVPSuites =
     , Suite "identity-pin" IdentityPin.runTests
     , Suite "identity-store" IdentityStore.runTests
     , Suite "cards" IdentityCards.runTests
+    , Suite "card-live" AppCardUse.runTests
     , Suite "contact-card" IdentityCard.runTests
     , Suite "uri-link" IdentityLink.runTests
     , Suite "bootstrap-manifest" IdentityBootstrap.runTests
@@ -910,6 +913,7 @@ coreChatSuites =
     , Suite "identity-pin" IdentityPin.runTests
     , Suite "identity-store" IdentityStore.runTests
     , Suite "cards" IdentityCards.runTests
+    , Suite "card-live" AppCardUse.runTests
     , Suite "contact-card" IdentityCard.runTests
     , Suite "uri-link" IdentityLink.runTests
     , Suite "bootstrap-manifest" IdentityBootstrap.runTests

@@ -351,7 +351,8 @@ testDuplicateRequest = do
     let ask = do
             t <- recorder sent
             try (addRequestSession cfg t cs "peer"
-                    (\si -> PendingRequest (BS.replicate 32 7) (BS.replicate 32 8) "peer" 0 False False Nothing si))
+                    (\si -> PendingRequest (BS.replicate 32 7) (BS.replicate 32 8)
+                        "peer" 0 False False Nothing Nothing si))
     results <- together [ask, ask]
     waiting <- Map.size <$> readIORef (cfgRequests cfg)
     assertEq "race: one request of one identity, the other refused" (1, 1)
@@ -512,7 +513,7 @@ testResetClosesRequests = do
     closed <- newIORef False
     quiet <- newEmptyMVar
     _ <- addRequestSession cfg (AnyTransport (Closer closed quiet)) cs "peer"
-            (\si -> PendingRequest (BS.replicate 32 7) (BS.replicate 32 8) "peer" 0 False False Nothing si)
+            (\si -> PendingRequest (BS.replicate 32 7) (BS.replicate 32 8) "peer" 0 False False Nothing Nothing si)
     resetIdentityKey st
     n <- Map.size <$> readIORef (cfgRequests cfg)
     wasClosed <- readIORef closed

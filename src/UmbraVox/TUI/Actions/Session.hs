@@ -26,6 +26,7 @@ import Data.Word (Word64)
 import Data.List (isPrefixOf)
 import Data.Maybe (fromMaybe, isJust, isNothing)
 import UmbraVox.App.Defaults (maxFrameSize, maxHeldPerRequest, maxPendingRequests)
+import UmbraVox.Identity.LiveCards (cardQueueFull)
 import UmbraVox.Chat.Wire (headerSize, paddedSize, senderIdSize, tagSize)
 import UmbraVox.App.Relays (offCallerIfLookup, usableRelays)
 import UmbraVox.App.RuntimeLog (logEvent)
@@ -221,12 +222,16 @@ addRequestSince g cfg t session peerName mkRequest = do
     pure sid
 
 -- | Check and insert a request in one step: one per identity, at most
--- 'maxPendingRequests', and none replaced.  'Just' the reason when refused.
+-- 'maxPendingRequests' in all and a card's share of them
+-- ('UmbraVox.Identity.LiveCards.cardWaitingMax'), and none replaced.  'Just'
+-- the reason when refused.
 admitRequest :: SessionId -> PendingRequest -> Map.Map SessionId PendingRequest
              -> (Map.Map SessionId PendingRequest, Maybe (String, String))
 admitRequest sid r m
     | any ((== prX25519 r) . prX25519) (Map.elems m) =
         (m, Just ("pending", "Refused a contact request (one already waits)"))
+    | cardQueueFull (prCard r) (map prCard (Map.elems m)) =
+        (m, Just ("limit", "too many contact requests pending with one card"))
     | Map.size m >= maxPendingRequests =
         (m, Just ("limit", "too many contact requests pending (" ++ show maxPendingRequests ++ ")"))
     | Map.member sid m = (m, Just ("number", "Refused a contact request (session number in use)"))

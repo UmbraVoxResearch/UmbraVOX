@@ -727,7 +727,7 @@ testHeldRequest = do
     case (mA, mB) of
         (Just aSession, Just bSession) -> do
             _ <- addRequestSession (asConfig bob) (AnyTransport lb) bSession "alice"
-                (PendingRequest (BS.replicate 32 7) (BS.replicate 32 8) "alice" 0 False False Nothing)
+                (PendingRequest (BS.replicate 32 7) (BS.replicate 32 8) "alice" 0 False False Nothing Nothing)
             _ <- addSessionFor (asConfig alice) (AnyTransport la) aSession "bob" Nothing
             writeIORef (asSelected alice) 0
             writeIORef (asInputBuf alice) "hello"

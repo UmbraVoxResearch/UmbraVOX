@@ -59,7 +59,7 @@ import Data.Char (isSpace)
 import qualified Data.ByteString as BS
 import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (intercalate, isInfixOf)
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, listToMaybe)
 import qualified Data.Map.Strict as Map
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word64, Word8)
@@ -73,7 +73,8 @@ import UmbraVox.App.Shutdown
 import UmbraVox.App.Switches (maxConfiguredRelays, storeRelays, withSaveNote)
 import UmbraVox.Crypto.ConstantTime (constantEq)
 import UmbraVox.Identity.Card (ContactCard(..))
-import UmbraVox.Identity.CardLease (identityStoreLiveCardToken)
+import UmbraVox.App.CardUse (cardParks, cardScanEntries, liveCardsNow)
+import UmbraVox.Identity.LiveCards (LiveCard(..))
 import UmbraVox.Crypto.Random (randomBytes)
 import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
@@ -94,7 +95,6 @@ import UmbraVox.App.KnockKeys (contactKnockEntry, knockPolicyFor, knockTargetFor
 import UmbraVox.Protocol.Handshake
     ( InboundPeer(..), KnockPolicy(..), KnockTarget(..), handshakeInitiatorPinned
     , handshakeInitiatorTo, handshakeResponderWith, untrustedRefusal )
-import UmbraVox.Protocol.Knock (cardKnockEntry)
 import UmbraVox.TUI.Draft (announceSession)
 import UmbraVox.TUI.Actions.Session (addSessionSince, sendRelayNotice)
 import UmbraVox.TUI.Requests (registerRequestSince)
@@ -339,25 +339,15 @@ slotCapability :: ParkSlot -> ByteString
 slotCapability (ParkContact c) = scCapability c
 slotCapability (ParkCard _ cap) = cap
 
--- | The card's slot, parked when the user takes card requests and made a
--- card: the card's token and the capability every holder of the card
--- derives ('UmbraVox.Network.CardReach.cardReachCapability').  'Nothing'
--- otherwise (the user's setting, not an event).  Offline, locked and
--- direct-only park nowhere, as for contacts ('reconcile').
+-- | The first of the card slots ('UmbraVox.App.CardUse.cardParks': one per
+-- live card when the user takes card requests, the general card's first).
+-- 'Nothing' with none (the user's setting, not an event).  Offline, locked
+-- and direct-only park nowhere, as for contacts ('reconcile').
 cardParkInputs :: AppConfig -> IdentityKey -> IO (Maybe (ByteString, ByteString))
-cardParkInputs cfg ik = do
-    policy <- readIORef (cfgRequestPolicy cfg)
-    mStore <- readIORef (cfgIdentityStore cfg)
-    case mStore of
-        Just store | policy == RequestsCard -> do
-            token <- identityStoreLiveCardToken store
-            if BS.null token then pure Nothing else do
-                mCap <- cardReachCapability token (ikX25519Public ik)
-                pure ((,) token <$> mCap)
-        _ -> pure Nothing
+cardParkInputs cfg ik = listToMaybe <$> cardParks cfg (ikX25519Public ik)
 
 -- | One reconciliation: a worker for every (relay, slot), where a slot is
--- a verified contact's or the card's; none for anything else.
+-- a verified contact's or a live card's; none for anything else.
 reconcile :: AppState -> Int -> IdentityKey -> IO ()
 reconcile st g ik = do
     let cfg = asConfig st
@@ -389,9 +379,8 @@ reconcile st g ik = do
     -- tells nothing; it parks only at relays the user configured (never
     -- one a contact offered: that contact would see card holders join it,
     -- and we park there with our identity key).
-    mCard <- cardParkInputs cfg ik
-    let cardSlots = maybe [] (\(token, cap) -> [ParkCard token cap]) mCard
-        real = [ c | c <- contacts, storedAccepted c, BS.length (scCapability c) == 32 ]
+    cardSlots <- map (uncurry ParkCard) <$> cardParks cfg (ikX25519Public ik)
+    let real = [ c | c <- contacts, storedAccepted c, BS.length (scCapability c) == 32 ]
         nReal = length real
         nCard = length cardSlots
         padded = paddedSlotCount (nReal + nCard)
@@ -523,25 +512,25 @@ acceptContactRelayed st g ik c t = do
         emitStatus st (relayRefusedStatus why)
         void (try (anyClose t) :: IO (Either SomeException ()))
 
--- | The card's slot (A5, 2026-12-19): the responder handshake under the
--- current card's knock alone (a circuit that joined the slot of a card
--- replaced since is refused), then the listener's own decision on the
--- peer that knocked ('UmbraVox.Network.Listener.inboundDecision', taken
--- after message 3 and before the PQXDH work): a blocked key is refused, a
--- contact becomes a session, anything else is a request when requests
--- are set to card, and refused otherwise.  Registered as the listener
--- registers it, with its callbacks; nothing registers across a lock.
+-- | A card's slot (A5, 2026-12-19): the responder handshake under the
+-- knock of that slot's card alone, while it is live (a circuit that joined
+-- the slot of a card ended since is refused), then the listener's own
+-- decision on the peer that knocked
+-- ('UmbraVox.Network.Listener.inboundDecision', taken after message 3 and
+-- before the PQXDH work): a blocked key is refused, a contact becomes a
+-- session, anything else is a request when requests are set to card, and
+-- refused otherwise.  Registered as the listener registers it, with its
+-- callbacks; nothing registers across a lock.
 acceptCardRelayed :: AppState -> Int -> IdentityKey -> ByteString -> AnyTransport -> IO ()
 acceptCardRelayed st g ik token t = do
     let cfg = asConfig st
         cbs = tuiCallbacksSince g st
-    current <- readIORef (cfgIdentityStore cfg) >>= maybe (pure BS.empty) identityStoreLiveCardToken
-    -- Only the current card's knock opens the slot: a circuit that joined
-    -- the slot of a card replaced since meets no entry and is refused
-    -- before a byte is sent.
-    entry <- if token == current then cardKnockEntry token (ikX25519Public ik) else pure Nothing
+    -- Only this card's knock opens its slot: once the card ended, the
+    -- circuit meets no entry and is refused before a byte is sent.
+    own <- filter ((== token) . lcToken) <$> liveCardsNow cfg
+    entries <- cardScanEntries (ikX25519Public ik) own
     policy0 <- knockPolicyFor cfg ik True
-    let policy = policy0 { kpEntries = pure (maybe [] pure entry) }
+    let policy = policy0 { kpEntries = pure entries }
     peerRef <- newIORef Nothing
     decisionRef <- newIORef RefuseInbound
     r <- timeout relayHandshakeTimeoutUs $ try $ handshakeResponderWith t ik policy $ \p -> do

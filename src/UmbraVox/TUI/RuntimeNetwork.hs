@@ -56,7 +56,7 @@ import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Data.List (intercalate, nub, stripPrefix, (\\))
 import UmbraVox.App.Defaults (inboundHandshakeTimeoutUs)
-import Data.Maybe (fromMaybe, isJust, isNothing)
+import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe)
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word64)
 import GHC.Clock (getMonotonicTimeNSec)
@@ -78,7 +78,8 @@ import UmbraVox.App.Shutdown (dhtGeneration, withDHTLock)
 import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Chat.Session (ChatSession)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
-import UmbraVox.Identity.CardLease (identityStoreLiveCardToken)
+import UmbraVox.App.CardUse (ReachTokens, publishCardRecords, reachTokens)
+import UmbraVox.Identity.LiveCards (LiveCard(..), identityStoreLiveCards)
 import UmbraVox.Identity.BootstrapStore (emptyBootstrap)
 import UmbraVox.Network.BootstrapPeers (effectiveNodes, joinSources, listedSpecs, systemResolver)
 import UmbraVox.Identity.Pin
@@ -91,13 +92,12 @@ import UmbraVox.Identity.Store
     , identityStoreBootstrap, identityStoreContacts, identityStoreDHTSecret, identityStoreIdentity
     , identityStoreSetDHTSecret, lookupContact, storedAccepted )
 import UmbraVox.Network.AddressLearn (LearnInputs(..), learnAddress, observersOf)
-import UmbraVox.Network.CardReach (publishCardReach)
 import UmbraVox.Network.DHT (DHTState(..))
 import qualified UmbraVox.Network.DHT as DHTCore (listAnnouncedRelays)
 import UmbraVox.Network.DHT.RelayAnnounce (AnnounceEntry(..))
 import UmbraVox.Network.DHT.DNSBootstrap (lookupBootstrapSpecs)
 import UmbraVox.Network.DHT.Stem
-    ( beginPublishRound, publicationHold, publishHoldText, setDeclaredAddresses, setRelayFallback, stemCounts
+    ( beginPublishRound, publishHoldText, setDeclaredAddresses, setRelayFallback, stemCounts
     , takeHoldChange )
 import UmbraVox.Network.DHT.Service
     ( DHTService(..), DHTServiceConfig(..), defaultDHTServiceConfig, serviceNodeSpec )
@@ -949,7 +949,8 @@ reportPublication app g dht =
 -- ('UmbraVox.Network.CardReach').
 data CardReachInputs = CardReachInputs
     { criSecret    :: !ByteString     -- ^ our Ed25519 secret seed
-    , criToken     :: !ByteString     -- ^ the current card's token (16 bytes)
+    , criToken     :: !ByteString     -- ^ the first live card's token (16 bytes)
+    , criRecords   :: !ReachTokens    -- ^ one record each ('reachTokens')
     , criX25519    :: !ByteString     -- ^ our X25519 identity public key
     , criEndpoints :: ![InvEndpoint]  -- ^ the advertised addresses
     , criRelays    :: ![RelayEntry]   -- ^ the relays the card's slot is parked at
@@ -958,7 +959,7 @@ data CardReachInputs = CardReachInputs
 -- | Whether and what to publish for card holders.  'Left' the reason
 -- unless every consent is given: online, unlocked (store open, not
 -- locked), relay-only off (nothing goes to the DHT), requests set to card
--- (a holder would be refused otherwise), a card made (its token) and an
+-- (a holder would be refused otherwise), a live card and an
 -- address (advertised, or learned from the DHT: WF-08) or a relay
 -- configured.  The relays are those the
 -- card's slot is parked at (the user's configured ones, unless the path is
@@ -992,15 +993,16 @@ cardReachInputsUsing relaysOf cfg = do
         [] -> case mStore of
             Nothing -> pure (Left "no unlocked identity store")
             Just store -> do
-                token <- identityStoreLiveCardToken store
-                if BS.null token
-                    then pure (Left "no contact card made yet")
-                    else do
+                cards <- identityStoreLiveCards store
+                case cards of
+                    [] -> pure (Left "no contact card made yet")
+                    (card : _) -> do
                         let ik = identityStoreIdentity store
                         secret <- toByteString (ikEd25519Secret ik)
+                        records <- reachTokens cfg cards
                         pure (Right CardReachInputs
-                            { criSecret = secret, criToken = token, criX25519 = ikX25519Public ik
-                            , criEndpoints = endpoints, criRelays = relays })
+                            { criSecret = secret, criToken = lcToken card, criRecords = records
+                            , criX25519 = ikX25519Public ik, criEndpoints = endpoints, criRelays = relays })
 
 -- | One card reach publication round: 'True' when a record was stored at
 -- at least one peer.  A refusal ('cardReachInputs') stores nothing and
@@ -1014,25 +1016,10 @@ publishCardReachRound cfg st transport = do
         Right inputs -> do
             now <- floor <$> getPOSIXTime :: IO Word64
             let hints = map DirectHint (criEndpoints inputs) ++ map ViaRelay (criRelays inputs)
-            er <- try (publishCardReach st (criSecret inputs) (criToken inputs) (criX25519 inputs)
-                    hints now (dhtSendRPC transport))
-            case er of
-                Left (e :: SomeException) -> failed (displayException e)
-                Right (Left e) -> failed (show e)
-                Right (Right 0) -> do
-                    hold <- publicationHold (dhStem st)
-                    logEvent cfg "presence.card.not_stored"
-                        [("reason", maybe "not sent" publishHoldText hold)]
-                    pure False
-                Right (Right n) -> do
-                    logEvent cfg "presence.card.announce"
-                        [ ("endpoints", show (length (criEndpoints inputs)))
-                        , ("relays", show (length (criRelays inputs))), ("peers", show n) ]
-                    pure True
-  where
-    failed why = do
-        logEvent cfg "presence.card.failed" [("reason", why)]
-        pure False
+            publishCardRecords cfg st (dhtSendRPC transport) (criSecret inputs) (criX25519 inputs)
+                hints now (criRecords inputs)
+                [ ("endpoints", show (length (criEndpoints inputs)))
+                , ("relays", show (length (criRelays inputs))) ]
 
 -- | Forget the learned address ('cfgLearnedEndpoint'): the listener
 -- restarted, the DHT stopped.  Nothing publishes it until a round
@@ -1068,8 +1055,9 @@ learnCardReachAddress cfg st transport = do
         [] -> case mStore of
             Nothing -> pure (Left "no unlocked identity store")
             Just store -> do
-                token <- identityStoreLiveCardToken store
-                if BS.null token then pure (Left "no contact card made yet") else do
+                cards <- identityStoreLiveCards store
+                let token = maybe BS.empty lcToken (listToMaybe cards)
+                if null cards then pure (Left "no contact card made yet") else do
                     allowLoop <- isLoopbackAllowed
                     port <- readIORef (cfgListenPort cfg)
                     observers <- observersOf st

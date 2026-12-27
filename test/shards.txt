@@ -141,6 +141,7 @@ start-flow
 identity-pin
 identity-store
 cards
+card-live
 contact-card
 chat-session
 chat-message

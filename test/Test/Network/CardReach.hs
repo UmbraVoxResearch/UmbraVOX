@@ -22,6 +22,8 @@ import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
 import qualified Network.Socket as NS
 import Data.Time.Clock.POSIX (getPOSIXTime)
+import Data.List (nub)
+import Data.Maybe (isJust)
 import Data.Word (Word64, Word8)
 import System.Exit (ExitCode(..), exitWith)
 import System.IO (hSetBuffering, stdout, BufferMode(..))
@@ -31,12 +33,16 @@ import Test.TUI.Sim.Util (addTestContact, mkTestState)
 import Test.Network.StemNet (stemNetNodes, withStemNet)
 import Test.Util (assertEq)
 import qualified UmbraVox.Crypto.Generated.FFI.Ed25519Extended as Ed25519FFI
+import UmbraVox.App.CardUse (ReachTokens(..))
 import UmbraVox.App.Defaults (connectTimeoutUs)
+import UmbraVox.Crypto.SecureBytes (toByteString)
+import UmbraVox.Identity.Cards (CardKind(..), NewCard(..), OwnCard(..))
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
-import UmbraVox.Identity.Card (CardDates(..), ContactCard(..), signContactCard)
+import UmbraVox.Identity.Card (CardDates(..), ContactCard(..), currentCardMinute, signContactCard)
 import UmbraVox.Identity.Pin (InvEndpoint(..))
 import UmbraVox.Identity.CardLease (issueCardDates)
-import UmbraVox.Identity.Store (identityStoreSetCardToken)
+import UmbraVox.Identity.Store
+    (identityStoreCancelCard, identityStoreNewCard, identityStoreSetCardToken)
 import UmbraVox.Network.AddressLearn
     ( LearnInputs(..), askObservedAddress, learnAddress, publicObservedHost )
 import UmbraVox.Network.CardReach
@@ -111,8 +117,84 @@ runTests = do
         , testDHTLeg
         , testLearnPolicy
         , testInputs
+        , testPersonalRecords
         ]
     pure (and results)
+
+-- | One record while only the general card is live, else always eight made
+-- alike, the fillers the same from round to round; every one is a record a
+-- holder of its token reads, with the same hints.
+testPersonalRecords :: IO Bool
+testPersonalRecords = do
+    st <- mkTestState
+    ik <- genIdentity
+    other <- genIdentity
+    writeIORef (cfgIdentity (asConfig st)) (Just ik)
+    _ <- addTestContact st other
+    let cfg = asConfig st
+        hints = InvEndpoint "198.51.100.9" 7854
+    writeIORef (cfgRequestPolicy cfg) RequestsCard
+    writeIORef (cfgAdvertisedEndpoints cfg) [hints]
+    Just store <- readIORef (cfgIdentityStore cfg)
+    _ <- identityStoreSetCardToken store token
+    _ <- issueCardDates store token 14 >>= either (ioError . userError) pure
+    let records = either (const []) (reachTokenList . criRecords) <$> cardReachInputs cfg
+    alone <- records
+    a <- assertEq "only the general card: one record, its own" [token] alone
+    now <- currentCardMinute
+    let new = identityStoreNewCard store now (NewCard "label" CardReusable 7)
+            >>= either (ioError . userError . show) pure
+    one <- new
+    two <- new
+    eight <- records
+    again <- records
+    b <- assertEq "with personal cards: eight records, the same next round, the live cards among them"
+        (8, True, True, 8)
+        (length eight, eight == again, all (`elem` eight) [token, ocToken one, ocToken two], length (nub eight))
+    _ <- identityStoreCancelCard store (ocToken one) >>= either (ioError . userError . show) pure
+    after <- records
+    c <- assertEq "a cancelled card is left out; still eight" (8, False)
+        (length after, ocToken one `elem` after)
+    d <- publishedAlike cfg (ikX25519Public ik) after ik hints
+    pure (a && b && c && d)
+
+-- | One round over a real service: every token's record is stored and reads
+-- the same.
+publishedAlike :: AppConfig -> BS.ByteString -> [BS.ByteString] -> IdentityKey -> InvEndpoint -> IO Bool
+publishedAlike cfg x tokens ik ep = do
+    let dtc = defaultDHTTransportConfig { dtcTimeoutUs = 3 * 1000000 }
+        svcCfg = (defaultDHTServiceConfig dhtPort3) { dscTransport = dtc }
+    seed <- toByteString (ikEd25519Secret ik)
+    ed <- Ed25519FFI.ed25519PublicKey seed
+    r <- startDHTService svcCfg Nothing
+    case r of
+        Left why -> putStrLn ("  FAIL: DHT service did not start: " ++ why) >> pure False
+        Right dsv -> do
+            ran <- withStemNet dsv (19476, 19477) svcCfg $ \services -> do
+                (stPub, tpPub) <- newClient services
+                (stRes, tpRes) <- newClient services
+                (`finally` (closeDHTTransport tpPub >> closeDHTTransport tpRes)) $ do
+                    stored <- bounded "publish eight records" (publishCardReachRound cfg stPub tpPub)
+                    now <- floor <$> getPOSIXTime :: IO Word64
+                    let readBack t = do
+                            card <- cardOf seed x t
+                            fmap (either (const Nothing) Just) (resolveCardReach stRes card now (dhtSendRPC tpRes))
+                        -- Stores are sent without an answer: ask until all
+                        -- are there, up to a limit.
+                        readAll :: Int -> IO [Maybe [PresenceHint]]
+                        readAll tries = do
+                            found8 <- mapM readBack tokens
+                            if all isJust found8 || tries <= 0 then pure found8
+                                else threadDelay 100000 >> readAll (tries - 1)
+                    got <- readAll 100
+                    assertEq "all eight are stored and read back alike"
+                        (Just True, replicate 8 (Just [DirectHint ep]), BS.length ed)
+                        (stored, got, 32)
+            stopDHTService dsv
+            pure (ran == Just True)
+
+dhtPort3 :: Int
+dhtPort3 = 19475
 
 -- | A card of @seed@ (whose X25519 key is @xPub@) with no address (the
 -- case of review R03).
