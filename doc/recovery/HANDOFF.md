@@ -165,7 +165,7 @@ Last updated: 2026-12-27.
    after the MVP (D25-23).
    Doubled notes were only in the old build (fixed in 0a75c19f). Afterwards a full adversarial review of the whole
    round (everything since 36d8bcdc: lock and delete, passphrases, dialogs, input, clipboard and links, cards, store
-   format) and the fixes of its findings (D25-51), then a new candidate and all its checks;
+   format) and a full UI/UX review of every screen and task, with the fixes of both (D25-51, D25-52), then a new candidate and all its checks;
    36d8bcdc stays the last fully checked commit until then.
 1. Nothing is left to build or test for the candidate. Any change of the program makes a new one: then every check in the
    table of UAT-REGISTER.md runs again on one commit.

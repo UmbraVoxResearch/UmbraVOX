@@ -183,6 +183,7 @@ The owner tried the app (an old build, 544894a6) and answered prompted questions
 | D25-49 | The lock screen settings are on the Security tab of Preferences. |
 | D25-50 | A start that finds an unfinished "Delete everything" finishes it, says what was removed and what was left, and closes. The start after that is a new first start. |
 | D25-51 | When the interface round is complete, a full adversarial review of it, and its findings are fixed, before the new candidate is checked. |
+| D25-52 | At the same point a full review of the interface and its use (every screen, dialog and task), with fixes. Plain faults are fixed; choices go to the owner in a table (D25-13). |
 
 ## Owner amendment — simplified production MVP and every-build distributables (APPROVED 2026-12-18)
 
