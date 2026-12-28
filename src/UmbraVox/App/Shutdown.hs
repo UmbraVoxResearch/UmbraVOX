@@ -45,6 +45,7 @@ module UmbraVox.App.Shutdown
     , DirectDialAborted(..)
     , abortDirectDials
     , stopRelayRuntime
+    , killAll
     , stopMDNSRuntime
     , stopPresenceRuntime
     , networkEpoch
@@ -58,10 +59,11 @@ module UmbraVox.App.Shutdown
     , registerSession
     ) where
 
-import Control.Concurrent.MVar (withMVar)
-import Control.Concurrent (killThread, myThreadId, throwTo)
-import Control.Exception (Exception, SomeException, catch, fromException, throwIO)
-import Control.Monad (forM_, unless, when)
+import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar, withMVar)
+import Control.Concurrent (ThreadId, forkIO, killThread, myThreadId, throwTo)
+import Control.Exception (Exception, SomeException, catch, finally, fromException, throwIO)
+import System.Timeout (timeout)
+import Control.Monad (forM_, unless, void, when)
 import Data.IORef (atomicModifyIORef', readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe, isJust)
@@ -279,10 +281,22 @@ stopRelayRuntime cfg = do
     mLoop <- atomicModifyIORef' (cfgRelayThread cfg) (\t -> (Nothing, t))
     mapM_ (killThread . fst) mLoop
     workers <- atomicModifyIORef' (cfgRelayParked cfg) (\m -> (Map.empty, m))
-    mapM_ killThread (Map.elems workers)
+    killAll (Map.elems workers)
     mOwn <- atomicModifyIORef' (cfgContactRelay cfg) (\r -> (Nothing, r))
     mapM_ (stopRelayService . fst) mOwn
     pure (isJust mLoop || not (Map.null workers) || isJust mOwn)
+
+-- | Kill all at the same time and wait, at most 3 s in all, until each has
+-- taken it.
+killAll :: [ThreadId] -> IO ()
+killAll tids = do
+    taken <- mapM killOne tids
+    void (timeout (3 * 1000000) (mapM_ takeMVar taken))
+  where
+    killOne tid = do
+        done <- newEmptyMVar
+        _ <- forkIO (killThread tid `finally` putMVar done ())
+        pure done
 
 -- | Stop the mDNS manager thread and forget the peers it found.  The LAN
 -- switch ('cfgWantLAN') and the running flag are the caller's.

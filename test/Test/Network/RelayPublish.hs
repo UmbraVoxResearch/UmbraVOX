@@ -33,9 +33,9 @@ import UmbraVox.Network.DHT.Transport (DHTNodeIdentity(..), genNodeIdentity)
 import UmbraVox.Network.DHT.Types
 import UmbraVox.Network.LiveRelay.Client
 import UmbraVox.Network.LiveRelay.Places (publishSource)
-import UmbraVox.Network.LiveRelay.Protocol
+import UmbraVox.Network.LiveRelay.Protocol hiding (RelayMsg(Pong))
 import UmbraVox.Network.LiveRelay.Server
-import UmbraVox.Network.Noise (noiseHandshakeResponder)
+import UmbraVox.Network.Noise (noiseHandshakeResponderWith)
 import UmbraVox.Network.Transport (accept, closeListener, listenOn)
 import UmbraVox.Network.TransportClass (AnyTransport(..), anyClose)
 import UmbraVox.Runtime.RelayNode
@@ -80,7 +80,7 @@ dhtWith nets = do
 withRelay :: Int -> RelayLimits -> Maybe DHTState -> (RelayEntry -> IO Bool) -> IO Bool
 withRelay port limits mDHT act = do
     ident <- genNodeIdentity
-    rs <- newRelayServer ident RelayPublic limits
+    rs <- newRelayServer ident RelayPublic limits (pure [])
     setRelayDHT rs (pure mDHT)
     r <- startRelayService rs port
     case r of
@@ -197,7 +197,7 @@ testOldRelay = do
     listener <- listenOn 19587
     _ <- forkIO $ do
         tcp <- accept listener
-        _ <- noiseHandshakeResponder (niSecret ident) (niPublic ident) (AnyTransport tcp)
+        _ <- noiseHandshakeResponderWith relayPrologue (niSecret ident) (niPublic ident) (AnyTransport tcp)
         anyClose (AnyTransport tcp)
     r <- timeout (20 * 1000000) (give (RelayEntry "127.0.0.1" 19587 (niPublic ident)) me value)
     closeListener listener
@@ -274,11 +274,11 @@ refusingRelay port during act = do
     listener <- listenOn port
     server <- forkIO $ do
         tcp <- accept listener
-        hs <- noiseHandshakeResponder (niSecret ident) (niPublic ident) (AnyTransport tcp)
+        hs <- noiseHandshakeResponderWith relayPrologue (niSecret ident) (niPublic ident) (AnyTransport tcp)
         case hs of
             Just (ns, peer) -> do
                 ch <- newChannel (AnyTransport tcp) ns peer
-                _ <- recvMsg ch
+                _ <- recvFirstMsg ch
                 during
                 _ <- sendMsg ch (Refused RefuseUnavailable)
                 closeChannel ch

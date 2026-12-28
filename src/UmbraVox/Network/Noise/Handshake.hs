@@ -11,6 +11,9 @@ module UmbraVox.Network.Noise.Handshake
   ( noiseHandshakeInitiator
   , noiseHandshakeInitiatorWhy
   , noiseHandshakeResponder
+  -- * With another prologue than the default
+  , noiseHandshakeInitiatorWhyWith
+  , noiseHandshakeResponderWith
   -- * Helpers (exported for testing)
   , hkdfCK
   , splitKeys
@@ -70,7 +73,14 @@ noiseHandshakeInitiator iStaticSec iStaticPub rStaticPub trustCheck transport =
 noiseHandshakeInitiatorWhy
     :: ByteString -> ByteString -> ByteString -> (ByteString -> IO Bool) -> AnyTransport
     -> IO (Either String NoiseState)
-noiseHandshakeInitiatorWhy iStaticSec iStaticPub rStaticPub trustCheck transport = do
+noiseHandshakeInitiatorWhy = noiseHandshakeInitiatorWhyWith prologue
+
+-- | 'noiseHandshakeInitiatorWhy' with the given prologue; both sides must
+-- name the same one.
+noiseHandshakeInitiatorWhyWith
+    :: ByteString -> ByteString -> ByteString -> ByteString -> (ByteString -> IO Bool) -> AnyTransport
+    -> IO (Either String NoiseState)
+noiseHandshakeInitiatorWhyWith context iStaticSec iStaticPub rStaticPub trustCheck transport = do
     -- M7.1.3 Identity binding: Both parties' static keys are bound into the
     -- handshake hash early, per the Noise IK pattern:
     --   - Responder's static key: mixed into h as a pre-message (h2 below)
@@ -81,7 +91,7 @@ noiseHandshakeInitiatorWhy iStaticSec iStaticPub rStaticPub trustCheck transport
     -- Initialize handshake hash: h = SHA256(protocolName padded to 32)
     let !h0 = initHash
     -- Mix in prologue
-    let !h1 = mixHash h0 prologue
+    let !h1 = mixHash h0 context
     -- Mix in responder's static public key (pre-message: <- s)
     let !h2 = mixHash h1 rStaticPub
     -- Initialize chaining key
@@ -225,10 +235,16 @@ noiseHandshakeResponder
     -> ByteString      -- ^ Our static public key (32 bytes)
     -> AnyTransport    -- ^ Network transport
     -> IO (Maybe (NoiseState, ByteString))
-noiseHandshakeResponder rStaticSec rStaticPub transport = do
+noiseHandshakeResponder = noiseHandshakeResponderWith prologue
+
+-- | 'noiseHandshakeResponder' with the given prologue.
+noiseHandshakeResponderWith
+    :: ByteString -> ByteString -> ByteString -> AnyTransport
+    -> IO (Maybe (NoiseState, ByteString))
+noiseHandshakeResponderWith context rStaticSec rStaticPub transport = do
     -- Initialize handshake hash and chaining key (same as initiator)
     let !h0 = initHash
-    let !h1 = mixHash h0 prologue
+    let !h1 = mixHash h0 context
     -- Mix in our (responder's) static public key (pre-message: <- s)
     let !h2 = mixHash h1 rStaticPub
     let !ck0 = initCK

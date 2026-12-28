@@ -24,7 +24,7 @@
 --
 -- The same capability is the card's relay slot (A5, 2026-12-19): the owner
 -- parks one reservation under it at each relay the user configured
--- ('UmbraVox.TUI.RuntimeRelay'), the record names those relays, and a
+-- ('UmbraVox.App.RelayPark'), the record names those relays, and a
 -- holder joins the slot there and knocks with the card.  Every holder of
 -- the card can compute the slot, so a holder can also park in it: that
 -- only keeps the owner's own reservation from being reached (a denial of

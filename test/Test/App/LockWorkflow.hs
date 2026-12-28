@@ -508,7 +508,7 @@ testLockClosesEverything = withLockStore "closes" $ \alice aliceIk _pass -> do
     -- A relay parking worker and the DHT flag run at the lock.
     workerDone <- newIORef False
     worker <- forkIO (forever (threadDelay 1000000) `finally` writeIORef workerDone True)
-    writeIORef (cfgRelayParked cfg) (Map.singleton (strToBS "worker", strToBS "worker") worker)
+    writeIORef (cfgRelayParked cfg) (Map.singleton (strToBS "worker") worker)
     writeIORef (cfgDHTEnabled cfg) True
     -- A pending request with a session of its own, and a draft on screen.
     sid <- addTestSessionWithHistory cfg "pending peer" ["a message body that must go"]

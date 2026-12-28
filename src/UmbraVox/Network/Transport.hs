@@ -5,6 +5,7 @@ module UmbraVox.Network.Transport
   , TCPListener
   , listen
   , listenOn
+  , listenOnBacklog
   , accept
   , acceptUsing
   , acceptRetrying
@@ -83,17 +84,21 @@ listen port = do
 -- (M40.60: 'getAddrInfo' accepted "99999" and the socket layer silently
 -- bound the wrapped port, so a misconfigured port never failed).
 listenOn :: Int -> IO TCPListener
-listenOn port
+listenOn = listenOnBacklog 16
+
+-- | 'listenOn' with the given queue of connections not yet accepted.
+listenOnBacklog :: Int -> Int -> IO TCPListener
+listenOnBacklog _ port
     | port < 1 || port > 65535 =
         ioError (userError ("unable to bind tcp listener: port out of range: " ++ show port))
-listenOn port = do
+listenOnBacklog backlog port = do
     let hints = NS.defaultHints
           { NS.addrFlags      = [NS.AI_PASSIVE]
           , NS.addrSocketType = NS.Stream
           , NS.addrFamily     = NS.AF_UNSPEC
           }
     addrs <- NS.getAddrInfo (Just hints) Nothing (Just (show port))
-    listeners <- openListeningSockets addrs
+    listeners <- openListeningSockets backlog addrs
     case listeners of
         [] -> ioError (userError ("unable to bind tcp listener on port " ++ show port))
         _ -> TCPListener listeners <$> newTVarIO False
@@ -296,18 +301,18 @@ renderIPv6 host =
     joinColon [x] = x
     joinColon (x:xs) = x ++ ":" ++ joinColon xs
 
-openListeningSockets :: [NS.AddrInfo] -> IO [NS.Socket]
-openListeningSockets = go []
+openListeningSockets :: Int -> [NS.AddrInfo] -> IO [NS.Socket]
+openListeningSockets backlog = go []
   where
     go opened [] = pure (reverse opened)
     go opened (addr:rest) = do
-        mSock <- openListeningSocket addr
+        mSock <- openListeningSocket backlog addr
         case mSock of
             Just sock -> go (sock : opened) rest
             Nothing -> go opened rest
 
-openListeningSocket :: NS.AddrInfo -> IO (Maybe NS.Socket)
-openListeningSocket addr =
+openListeningSocket :: Int -> NS.AddrInfo -> IO (Maybe NS.Socket)
+openListeningSocket backlog addr =
     (do
         sock <- NS.openSocket addr
         when (NS.addrFamily addr == NS.AF_INET6) $
@@ -315,7 +320,7 @@ openListeningSocket addr =
         (do
             NS.setSocketOption sock NS.ReuseAddr 1
             NS.bind sock (NS.addrAddress addr)
-            NS.listen sock 16
+            NS.listen sock backlog
             pure (Just sock)
             ) `onException` NS.close sock
         ) `catch` \(_ :: SomeException) -> pure Nothing

@@ -10,14 +10,24 @@
 -- key, so the relay is authenticated before anything is sent.  Every message
 -- is then one Noise frame (the DHT transport's length-prefixed framing):
 --
--- > RESERVE   0x01 || rid(32)          park this connection under rid
--- > CONNECT   0x02 || rid(32)          join the connection parked under rid
--- > RESERVED  0x81 || BE32 seconds     the reservation holds this long
--- > CONNECTED 0x82                     joined: the circuit is open
--- > INCOMING  0x83                     (to the parked side) joined
--- > REFUSED   0x8F || reason(1)        then the relay closes
+-- The handshake uses 'relayPrologue', and the client's first message is
+-- @version(1) = 2 || message@ ('encodeFirstMessage'); another version is
+-- answered REFUSED version.
+--
+-- > CONNECT   0x02 || rid(32) x 1..3   join the first of these ids that is parked
 -- > PUBLISH   0x03 || record           publish this signed record for me
 -- > PUBLISHED 0x84                     handed to the relay's stem
+-- > PARK      0x06 || n(1) || rid(32) x n   n = 16, 32 .. 240; replaces the list
+-- > PARKED    0x87                     the list holds
+-- > INCOMING  0x83 || rid(32) || token(16)  somebody joined this id
+-- > ACCEPT    0x07 || token(16)        first message of a second connection
+-- > CONNECTED 0x82                     to both sides: the circuit is open
+-- > PING      0x08      PONG 0x88      on the parked connection
+-- > HELPERS   0x09                     ask for other relays
+-- > HELPERS_ARE 0x89 || n(1) || entry x n   n <= 16
+-- >   entry = addrLen(1: 4 or 16) || address || BE16 port || relayKey(32)
+-- >           || announceKey(32, zeros if unknown)
+-- > REFUSED   0x8F || reason(1)        then the relay closes, except for HELPERS
 -- > DATA      0x10 || bytes            circuit data, forwarded as is
 --
 -- The relay forwards DATA between the two sides of a circuit; what they send
@@ -26,10 +36,22 @@ module UmbraVox.Network.LiveRelay.Protocol
     ( -- * Messages
       RelayMsg(..)
     , RefuseReason(..)
+    , HelperEntry(..)
     , encodeRelayMsg
     , decodeRelayMsg
     , ridLen
+    , tokenLen
+    , connectMax
+    , parkStep
+    , parkMax
+    , helpersMax
     , maxDataChunk
+      -- * Protocol version
+    , protocolVersion
+    , relayPrologue
+    , FirstMessage(..)
+    , encodeFirstMessage
+    , decodeFirstMessage
       -- * Rendezvous ids
     , relayEpochSeconds
     , relayEpoch
@@ -45,18 +67,23 @@ module UmbraVox.Network.LiveRelay.Protocol
     , channelPeerKey
     , sendMsg
     , recvMsg
+    , sendFirstMsg
+    , recvFirstMsg
     , shutdownChannel
     , closeChannel
     , trySync
     ) where
 
-import Control.Concurrent.MVar (MVar, modifyMVar, newMVar, withMVar)
-import Control.Exception (SomeAsyncException, SomeException, fromException, throwIO, try)
+import Control.Concurrent.MVar (MVar, modifyMVar, newMVar, putMVar, takeMVar, withMVar)
+import Control.Exception
+    ( SomeAsyncException, SomeException, finally, fromException, mask_, throwIO, try
+    , uninterruptibleMask_ )
 import Control.Monad (void)
 import Data.Bits (shiftL, shiftR, (.|.))
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
-import Data.Word (Word32, Word64)
+import Data.Word (Word8, Word16, Word32, Word64)
+import System.Timeout (timeout)
 
 import qualified UmbraVox.Crypto.Generated.FFI.HKDF as HKDFFFI
 import UmbraVox.Network.DHT.Service (decodeHex, encodeHex, parseHostPort)
@@ -77,24 +104,51 @@ data RefuseReason
     | RefuseNotAllowed   -- ^ this relay does not reserve for this client
     | RefuseUnavailable  -- ^ nothing is parked under that rid
     | RefuseProtocol     -- ^ unexpected message
+    | RefuseVersion      -- ^ the client speaks another protocol version
     deriving stock (Eq, Show, Enum, Bounded)
 
 -- | One relay protocol message.
 data RelayMsg
-    = Reserve !ByteString
-    | Connect !ByteString
-    | Reserved !Word32
+    = Connect ![ByteString] -- ^ 1 to 'connectMax' ids
     | Connected
-    | Incoming
     | Publish !ByteString   -- ^ one encoded record ('SignedRecord')
     | Published
     | Refused !RefuseReason
     | Data !ByteString
+    | Park ![ByteString]    -- ^ the whole list of ids of this connection
+    | Parked
+    | Incoming !ByteString !ByteString -- ^ rid and token
+    | Accept !ByteString    -- ^ token
+    | Ping
+    | Pong
+    | Helpers
+    | HelpersAre ![HelperEntry]
     deriving stock (Eq, Show)
+
+-- | One relay named in HELPERS_ARE.
+data HelperEntry = HelperEntry
+    { heAddress     :: !ByteString         -- ^ 4 or 16 raw address bytes
+    , hePort        :: !Word16             -- ^ not zero
+    , heRelayKey    :: !ByteString         -- ^ 32 bytes
+    , heAnnounceKey :: !(Maybe ByteString) -- ^ 32 bytes; zeros on the wire when unknown
+    } deriving stock (Eq, Show)
 
 -- | Length of a rendezvous id.
 ridLen :: Int
 ridLen = 32
+
+-- | Length of an accept token; of a key in a helper entry.
+tokenLen, helperKeyLen :: Int
+tokenLen = 16
+helperKeyLen = 32
+
+-- | Most ids in one CONNECT; PARK counts are multiples of 'parkStep' up to
+-- 'parkMax'; most entries in HELPERS_ARE.
+connectMax, parkStep, parkMax, helpersMax :: Int
+connectMax = 3
+parkStep = 16
+parkMax = 240
+helpersMax = 16
 
 -- | Largest DATA payload in one frame; larger writes are split.
 maxDataChunk :: Int
@@ -102,15 +156,28 @@ maxDataChunk = 16384
 
 encodeRelayMsg :: RelayMsg -> ByteString
 encodeRelayMsg m = case m of
-    Reserve rid  -> BS.cons 0x01 rid
-    Connect rid  -> BS.cons 0x02 rid
-    Reserved s   -> BS.cons 0x81 (be32 s)
+    Connect ids  -> BS.cons 0x02 (BS.concat ids)
     Connected    -> BS.singleton 0x82
-    Incoming     -> BS.singleton 0x83
     Publish r    -> BS.cons 0x03 r
     Published    -> BS.singleton 0x84
     Refused r    -> BS.pack [0x8F, fromIntegral (fromEnum r)]
     Data bytes   -> BS.cons 0x10 bytes
+    Park ids     -> BS.pack [0x06, fromIntegral (length ids)] <> BS.concat ids
+    Parked       -> BS.singleton 0x87
+    Incoming rid token -> BS.cons 0x83 (rid <> token)
+    Accept token -> BS.cons 0x07 token
+    Ping         -> BS.singleton 0x08
+    Pong         -> BS.singleton 0x88
+    Helpers      -> BS.singleton 0x09
+    HelpersAre es ->
+        BS.pack [0x89, fromIntegral (length es)] <> BS.concat (map encodeHelper es)
+
+encodeHelper :: HelperEntry -> ByteString
+encodeHelper e = BS.concat
+    [ BS.singleton (fromIntegral (BS.length (heAddress e))), heAddress e
+    , BS.pack [fromIntegral (hePort e `shiftR` 8), fromIntegral (hePort e)]
+    , heRelayKey e
+    , maybe (BS.replicate helperKeyLen 0) id (heAnnounceKey e) ]
 
 -- | Strict decoder: exact lengths, known tags and reasons, non-empty DATA
 -- no larger than 'maxDataChunk'.
@@ -118,21 +185,110 @@ decodeRelayMsg :: ByteString -> Maybe RelayMsg
 decodeRelayMsg bs = case BS.uncons bs of
     Nothing -> Nothing
     Just (tag, rest) -> case tag of
-        0x01 | BS.length rest == ridLen -> Just (Reserve rest)
-        0x02 | BS.length rest == ridLen -> Just (Connect rest)
+        0x02 -> Connect <$> decodeConnect rest
+        0x06 -> Park <$> decodePark rest
+        0x87 | BS.null rest -> Just Parked
+        0x83 | BS.length rest == ridLen + tokenLen ->
+            Just (uncurry Incoming (BS.splitAt ridLen rest))
+        0x07 | BS.length rest == tokenLen -> Just (Accept rest)
+        0x08 | BS.null rest -> Just Ping
+        0x88 | BS.null rest -> Just Pong
+        0x09 | BS.null rest -> Just Helpers
+        0x89 -> HelpersAre <$> decodeHelpers rest
         0x03 | not (BS.null rest) && BS.length rest <= recordMaxSize -> Just (Publish rest)
         0x84 | BS.null rest -> Just Published
-        0x81 | BS.length rest == 4 -> Just (Reserved (getBE32 rest))
         0x82 | BS.null rest -> Just Connected
-        0x83 | BS.null rest -> Just Incoming
         0x8F | BS.length rest == 1
              , let r = fromIntegral (BS.head rest) :: Int
              , r <= fromEnum (maxBound :: RefuseReason) -> Just (Refused (toEnum r))
         0x10 | not (BS.null rest) && BS.length rest <= maxDataChunk -> Just (Data rest)
         _ -> Nothing
 
-be32 :: Word32 -> ByteString
-be32 w = BS.pack [fromIntegral (w `shiftR` s) | s <- [24, 16, 8, 0]]
+decodeConnect :: ByteString -> Maybe [ByteString]
+decodeConnect bs
+    | BS.null bs || BS.length bs > connectMax * ridLen = Nothing
+    | BS.length bs `mod` ridLen /= 0 = Nothing
+    | otherwise = Just (splitIds bs)
+
+decodePark :: ByteString -> Maybe [ByteString]
+decodePark bs = case BS.uncons bs of
+    Just (n, ids)
+        | validParkCount (fromIntegral n)
+        , BS.length ids == fromIntegral n * ridLen -> Just (splitIds ids)
+    _ -> Nothing
+
+validParkCount :: Int -> Bool
+validParkCount n = n >= parkStep && n <= parkMax && n `mod` parkStep == 0
+
+splitIds :: ByteString -> [ByteString]
+splitIds bs
+    | BS.null bs = []
+    | otherwise = let (h, t) = BS.splitAt ridLen bs in h : splitIds t
+
+-- | The count, then exactly that many entries and nothing after them.
+decodeHelpers :: ByteString -> Maybe [HelperEntry]
+decodeHelpers bs = case BS.uncons bs of
+    Just (n, rest) | fromIntegral n <= helpersMax -> decodeEntries (fromIntegral n) rest
+    _ -> Nothing
+
+decodeEntries :: Int -> ByteString -> Maybe [HelperEntry]
+decodeEntries 0 bs
+    | BS.null bs = Just []
+    | otherwise = Nothing
+decodeEntries n bs = do
+    (e, rest) <- decodeHelper bs
+    (e :) <$> decodeEntries (n - 1) rest
+
+decodeHelper :: ByteString -> Maybe (HelperEntry, ByteString)
+decodeHelper bs = do
+    (len, afterLen) <- BS.uncons bs
+    let alen = fromIntegral len :: Int
+        need = alen + 2 + 2 * helperKeyLen
+        (body, rest) = BS.splitAt need afterLen
+    if (alen == 4 || alen == 16) && BS.length body == need
+        then (\e -> (e, rest)) <$> helperBody alen body
+        else Nothing
+
+-- | An entry after its address length; the body has the exact length.
+helperBody :: Int -> ByteString -> Maybe HelperEntry
+helperBody alen body
+    | port == 0 = Nothing
+    | otherwise = Just (HelperEntry addr port relayKey known)
+  where
+    (addr, afterAddr) = BS.splitAt alen body
+    (portBytes, keys) = BS.splitAt 2 afterAddr
+    (relayKey, announce) = BS.splitAt helperKeyLen keys
+    port = fromIntegral (getBE32 portBytes) :: Word16
+    known = if BS.all (== 0) announce then Nothing else Just announce
+
+------------------------------------------------------------------------
+-- Protocol version
+------------------------------------------------------------------------
+
+-- | The version byte of the client's first message.
+protocolVersion :: Word8
+protocolVersion = 2
+
+-- | The Noise prologue of relay connections, apart from the DHT's.
+relayPrologue :: ByteString
+relayPrologue = "UmbraVox_relay_v2"
+
+-- | What a client's first message turned out to be.
+data FirstMessage
+    = FirstMessage !RelayMsg
+    | OtherVersion             -- ^ answer REFUSED version
+    | Unreadable
+    deriving stock (Eq, Show)
+
+encodeFirstMessage :: RelayMsg -> ByteString
+encodeFirstMessage = BS.cons protocolVersion . encodeRelayMsg
+
+decodeFirstMessage :: ByteString -> FirstMessage
+decodeFirstMessage bs = case BS.uncons bs of
+    Nothing -> Unreadable
+    Just (v, rest)
+        | v /= protocolVersion -> OtherVersion
+        | otherwise -> maybe Unreadable FirstMessage (decodeRelayMsg rest)
 
 getBE32 :: ByteString -> Word32
 getBE32 = BS.foldl' (\acc b -> (acc `shiftL` 8) .|. fromIntegral b) 0
@@ -223,8 +379,15 @@ channelPeerKey = chPeerKey
 
 -- | Send one message; 'False' when the session or the connection failed.
 sendMsg :: Channel -> RelayMsg -> IO Bool
-sendMsg ch msg = withMVar (chSendLock ch) $ \() -> do
-    mCt <- modifyMVar (chState ch) $ \ns -> pure $ case noiseEncrypt ns (encodeRelayMsg msg) of
+sendMsg ch = sendPlain ch . encodeRelayMsg
+
+-- | 'sendMsg' for the client's first message, with the version byte.
+sendFirstMsg :: Channel -> RelayMsg -> IO Bool
+sendFirstMsg ch = sendPlain ch . encodeFirstMessage
+
+sendPlain :: Channel -> ByteString -> IO Bool
+sendPlain ch plain = withMVar (chSendLock ch) $ \() -> do
+    mCt <- modifyMVar (chState ch) $ \ns -> pure $ case noiseEncrypt ns plain of
         Nothing -> (ns, Nothing)
         Just (ns', ct) -> (ns', Just ct)
     case mCt of
@@ -236,14 +399,21 @@ sendMsg ch msg = withMVar (chSendLock ch) $ \() -> do
 -- | Receive one message; 'Nothing' at end of stream or on any frame that
 -- fails to decrypt or decode (the caller then closes).
 recvMsg :: Channel -> IO (Maybe RelayMsg)
-recvMsg ch = do
+recvMsg ch = (>>= decodeRelayMsg) <$> recvPlain ch
+
+-- | 'recvMsg' for the client's first message; 'Nothing' when no frame
+-- arrives that decrypts.
+recvFirstMsg :: Channel -> IO (Maybe FirstMessage)
+recvFirstMsg ch = fmap decodeFirstMessage <$> recvPlain ch
+
+recvPlain :: Channel -> IO (Maybe ByteString)
+recvPlain ch = do
     r <- trySync (recvFrame (chTransport ch))
     case r of
-        Right (Just frame) -> do
-            mPt <- modifyMVar (chState ch) $ \ns -> pure $ case noiseDecrypt ns frame of
+        Right (Just frame) ->
+            modifyMVar (chState ch) $ \ns -> pure $ case noiseDecrypt ns frame of
                 Nothing -> (ns, Nothing)
                 Just (ns', pt) -> (ns', Just pt)
-            pure (mPt >>= decodeRelayMsg)
         _ -> pure Nothing
 
 -- | End the session for a thread blocked in 'recvMsg' on this channel in
@@ -254,12 +424,27 @@ shutdownChannel :: Channel -> IO ()
 shutdownChannel ch =
     void (try (anyShutdown (chTransport ch)) :: IO (Either SomeException ()))
 
--- | Close the session, once, from the thread that reads it: under the send
--- lock, so a send in progress from another thread has ended before the
--- socket goes (one that starts later finds the socket closed and fails).
+-- | Close the session, once, from the thread that reads it, under the send
+-- lock.  A send in progress gets 'sendGraceUs' to finish.  After that the
+-- peer is taken not to be reading: the connection is shut down, which fails
+-- the send and gives the lock back.  The socket is closed on every path, also
+-- when this thread is stopped while it waits.
 closeChannel :: Channel -> IO ()
-closeChannel ch = withMVar (chSendLock ch) $ \() ->
-    void (try (anyClose (chTransport ch)) :: IO (Either SomeException ()))
+closeChannel ch = mask_ $ do
+    waited <- try (timeout sendGraceUs (takeMVar (chSendLock ch)))
+    case waited of
+        Right (Just ()) -> closeHeld
+        Right Nothing -> cut
+        Left (e :: SomeException) -> cut >> throwIO e
+  where
+    cut = do
+        shutdownChannel ch
+        uninterruptibleMask_ (takeMVar (chSendLock ch))
+        closeHeld
+    closeHeld = void (trySync (anyClose (chTransport ch))) `finally` putMVar (chSendLock ch) ()
+
+sendGraceUs :: Int
+sendGraceUs = 1000000
 
 -- | 'try' for failures of the connection only: an asynchronous exception (the
 -- thread is being stopped, or a 'System.Timeout.timeout' ran out) goes on.

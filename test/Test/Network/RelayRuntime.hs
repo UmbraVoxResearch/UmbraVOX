@@ -17,6 +17,8 @@ import qualified Data.Map.Strict as Map
 import System.Directory (createDirectoryIfMissing, removeFile)
 import System.FilePath ((</>))
 
+import qualified Test.Network.RelayParking as Parking
+import Test.Network.RelayParkUtil (meet, padded, parkAs, parkAt, unparkAt)
 import Test.TUI.Sim.Util (mkTestState)
 import Test.Util (assertEq, getProjectTmpDir, strToBS, withLoopback)
 import UmbraVox.App.Shutdown (isStaleWork)
@@ -46,12 +48,11 @@ import UmbraVox.TUI.ContactCard (contactCardURIFor)
 import UmbraVox.TUI.Requests (acceptRequest, blockRequest, closeAllRequests)
 import UmbraVox.TUI.RuntimeNetwork (connectToContact, connectWithCard)
 import UmbraVox.TUI.RuntimeRelay
-import Control.Concurrent (forkIO, killThread)
-import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
+import Control.Concurrent (killThread)
 import Data.Bits ((.&.))
-import Data.Maybe (isJust)
+import Data.Maybe (catMaybes, isJust)
+import Data.Time.Clock.POSIX (getPOSIXTime)
 import System.Posix.Files (fileMode, getFileStatus, setFileMode)
-import System.Timeout (timeout)
 import UmbraVox.TUI.Types
 import UmbraVox.TUI.Input (handleSettingsDlg)
 
@@ -65,8 +66,8 @@ runTests = withLoopback $ do
     i <- testRelayKeyRotation
     d <- testRelaySettings
     e <- testNudge
-    f <- assertEq "reservations padded to 16 (F9), then steps of 16; none without a contact"
-        [0, 16, 16, 32, 32] (map paddedSlotCount [0, 1, 16, 17, 32])
+    f <- assertEq "ids padded to 16 (F9), then steps of 16, at most 240; none without a contact"
+        [0, 16, 16, 32, 32, 240, 240] (map paddedSlotCount [0, 1, 16, 17, 32, 240, 241])
     -- WF-05: a refused park waits longer each time, to 60 s, spread.
     f2 <- assertEq "park retry: 2 s doubling to 60 s, from half to one and a half times"
         ([1000000, 2000000, 30000000, 30000000], [3000000, 90000000])
@@ -76,7 +77,8 @@ runTests = withLoopback $ do
     h <- testStaleRelayWork
     j <- testPersonalSlot
     k <- testUsedCardSlot
-    pure (a && b && c && d && e && f && f2 && g && h && i && j && k)
+    l <- Parking.runTests
+    pure (a && b && c && d && e && f && f2 && g && h && i && j && k && l)
 
 -- | A contact verified while the relay runtime runs is parked for at once,
 -- not at the loop's next 60 s round (the reconcile nudge).
@@ -87,7 +89,7 @@ testNudge = do
     mBob <- withStore "nudge-bob" bob
     mAliceFp <- fingerprintOf alice
     ident <- genNodeIdentity
-    rs <- newRelayServer ident RelayPublic defaultRelayLimits
+    rs <- newRelayServer ident RelayPublic defaultRelayLimits (pure [])
     started <- startRelayService rs 19447
     case (mBob, mAliceFp, started) of
         (Just bobSt, Just aliceFp, Right svc) -> do
@@ -98,8 +100,8 @@ testNudge = do
                 threadDelay 1000000
                 before <- fst <$> relayCounts rs
                 ok <- addContact bobSt alice aliceFp (BS.replicate 32 5)
-                parked <- waitFor 10000 ((== paddedSlotCount 1) . fst <$> relayCounts rs)
-                assertEq "no reservation without a contact; the padded 16 within 10 s of verifying it"
+                parked <- idsParked rs (paddedSlotCount 1)
+                assertEq "nothing parked without a contact; the padded 16 within 10 s of verifying it"
                     (0, True, True) (before, ok, parked))
                 `finally` (stopRelayRuntime (asConfig bobSt) >> stopRelayService svc >> threadDelay 100000)
         _ -> assertEq "setup (store, fingerprint, relay on 19447)" True False
@@ -147,6 +149,19 @@ waitFor ms cond = do
     ok <- cond
     if ok || ms <= 0 then pure ok else threadDelay 50000 >> waitFor (ms - 50) cond
 
+idsParked :: RelayServer -> Int -> IO Bool
+idsParked rs n = waitFor 10000 ((== n) <$> relayParkedIds rs)
+
+-- | Whether somebody is parked under the slot's id at the relay, found by
+-- joining it; the circuit, if any, is closed at once.
+idParked :: RelayEntry -> Maybe BS.ByteString -> IO Bool
+idParked _ Nothing = pure False
+idParked entry (Just cap) = do
+    now <- floor <$> getPOSIXTime
+    let e = relayEpoch now
+    rids <- catMaybes <$> mapM (deriveRid cap (reKey entry)) [e, e + 1, e - 1]
+    relayJoin entry rids >>= either (const (pure False)) (\t -> anyClose t >> pure True)
+
 closeSessions :: AppState -> IO ()
 closeSessions st = do
     sessions <- readIORef (cfgSessions (asConfig st))
@@ -165,7 +180,7 @@ testParkAndJoin = do
     mAlice <- withStore "alice" alice
     fps <- mapM fingerprintOf [alice, bob, carol]
     ident <- genNodeIdentity
-    rs <- newRelayServer ident RelayPublic defaultRelayLimits
+    rs <- newRelayServer ident RelayPublic defaultRelayLimits (pure [])
     started <- startRelayService rs 19441
     case (mBob, mAlice, fps, started) of
         (Just bobSt, Just aliceSt, [Just aliceFp, Just bobFp, Just carolFp], Right svc) -> do
@@ -178,7 +193,7 @@ testParkAndJoin = do
             ensureRelayRuntime bobSt bob
             (`finally` cleanup bobSt aliceSt svc) $ do
                 putStrLn "  ...: parking"
-                parked <- waitFor 10000 ((== paddedSlotCount 1) . fst <$> relayCounts rs)
+                parked <- idsParked rs (paddedSlotCount 1)
                 hints <- relayHints (asConfig bobSt)
                 putStrLn "  ...: joined"
                 joined <- joinViaRelays aliceSt alice bobFp cap [entry]
@@ -189,12 +204,12 @@ testParkAndJoin = do
                     Right _ -> pure ()
                 bothSessions <- waitFor 10000 ((&&) <$> ((== 1) <$> sessionCount aliceSt)
                                                     <*> ((== 1) <$> sessionCount bobSt))
-                reparked <- waitFor 10000 ((== paddedSlotCount 1) . fst <$> relayCounts rs)
+                reparked <- idsParked rs (paddedSlotCount 1)
                 carolSt' <- mkTestState
                 putStrLn "  ...: carolJoin"
                 carolJoin <- joinViaRelays carolSt' carol bobFp cap [entry]
                 bobStill <- sessionCount bobSt
-                reparked2 <- waitFor 10000 ((== paddedSlotCount 1) . fst <$> relayCounts rs)
+                reparked2 <- idsParked rs (paddedSlotCount 1)
                 putStrLn "  ...: wrongPin"
                 wrongPin <- joinViaRelays aliceSt alice carolFp cap [entry]
                 a <- assertEq "contacts set up" True (okA && okB)
@@ -244,16 +259,15 @@ testRelayForContacts = do
                         a <- assertEq "contacts set up" True ok
                         b <- assertEq "the offer names Carol's relay port" 19442 (rePort offer)
                         stranger <- genNodeIdentity
-                        rStranger <- relayReserve offer (niSecret stranger, niPublic stranger)
-                            (BS.replicate 32 1)
+                        rStranger <- padded [BS.replicate 32 1]
+                            >>= parkAs offer (niSecret stranger, niPublic stranger)
                         c <- assertEq "a stranger may not park at a contacts relay" True
                             (refusedNotAllowed rStranger)
                         bobSecret <- toByteString (ikX25519Secret bob)
-                        rBob <- relayReserve offer (bobSecret, ikX25519Public bob)
-                            (BS.replicate 32 2)
+                        rBob <- padded [BS.replicate 32 2] >>= parkAs offer (bobSecret, ikX25519Public bob)
                         d <- assertEq "a verified contact parks with its identity key" True
                             (either (const False) (const True) rBob)
-                        either (const (pure ())) cancelReservation rBob
+                        either (const (pure ())) unparkAt rBob
                         pure (a && b && c && d)
                     other -> do
                         putStrLn ("  FAIL: expected one relay offer, got " ++ show other)
@@ -287,8 +301,9 @@ testRelayKeyRotation = do
             let keys = (niSecret client, niPublic client)
                 entry k = RelayEntry "127.0.0.1" 19540 (niPublic k)
                 rid = BS.replicate 32 0x52
-            stale <- relayReserve (entry old) keys rid
-            fresh <- relayReserve (entry new) keys rid
+            ids <- padded [rid]
+            stale <- parkAs (entry old) keys ids
+            fresh <- parkAs (entry new) keys ids
             kept <- BS.readFile oldPath
             assertEq "new key differs, old file kept; old entry refused, new entry taken"
                 (True, True, True, True)
@@ -346,20 +361,16 @@ testRelayNode = do
         Right (svc, ident) -> (`finally` stopRelayService svc) $ do
             let entry = relayEntry defaultRelayNodeConfig { rnPort = 19443, rnHost = "127.0.0.1" } ident
             threadDelay 50000
-            k <- genNodeIdentity
-            rv <- relayReserve entry (niSecret k, niPublic k) (BS.replicate 32 7)
-            case rv of
+            let rid = BS.replicate 32 7
+            parkAt entry [rid] >>= \case
                 Left err -> do
-                    putStrLn ("  FAIL: reserve at relay node: " ++ show err)
+                    putStrLn ("  FAIL: park at relay node: " ++ show err)
                     pure False
-                Right r -> do
-                    done <- newEmptyMVar
-                    _ <- forkIO (awaitCircuit r >>= putMVar done)
-                    j <- relayJoin entry (BS.replicate 32 7)
-                    m <- timeout (10 * 1000000) (takeMVar done)
-                    g <- assertEq "a stranger parks and another joins at the public relay" True
-                        (isRight j && maybe False (maybe False (const True)) m)
-                    either (const (pure ())) anyClose j
+                Right held -> do
+                    both <- meet entry held [rid]
+                    g <- assertEq "a stranger parks and another joins at the public relay" True (isRight both)
+                    either (const (pure ())) (\(joined, taken) -> anyClose joined >> anyClose taken) both
+                    unparkAt held
                     pure (a && b && c && d && e && f && f2 && g)
 
 isRight :: Either a b -> Bool
@@ -446,7 +457,7 @@ testCardSlot = do
     mAlice <- withStore "card-alice" alice
     mCarol <- withStore "card-carol" carol
     ident <- genNodeIdentity
-    rs <- newRelayServer ident RelayPublic defaultRelayLimits
+    rs <- newRelayServer ident RelayPublic defaultRelayLimits (pure [])
     started <- startRelayService rs 19451
     case (mBob, mAlice, mCarol, started) of
         (Just bobSt, Just aliceSt, Just carolSt, Right svc) -> do
@@ -456,6 +467,7 @@ testCardSlot = do
                 carolCfg = asConfig carolSt
             Just store <- readIORef (cfgIdentityStore bobCfg)
             writeIORef (cfgAdvertisedEndpoints bobCfg) []
+            -- A card without an address names a relay.
             writeIORef (cfgRelayEntries bobCfg) [entry]
             uriOrErr <- contactCardURIFor bobSt store False
             case uriOrErr of
@@ -474,7 +486,7 @@ testCardSlot = do
                         -- Requests card: the card's slot, padded to 16.
                         writeIORef (cfgRequestPolicy bobCfg) RequestsCard
                         nudgeRelayRuntime bobCfg
-                        parked <- waitFor 10000 ((== paddedSlotCount 1) . fst <$> relayCounts rs)
+                        parked <- idsParked rs (paddedSlotCount 1)
                         hints <- relayHints bobCfg
                         -- A stranger with the slot's capability and no card knock.
                         token <- identityStoreCardToken store
@@ -518,7 +530,7 @@ testCardSlot = do
                         accepted <- answerFirst 0 acceptRequest bobCfg
                         aliceAccepted <- waitForStoredContact aliceSt bob ((== ContactAccepted) . scState) 10000
                         warned <- waitFor 10000 (saidUnverified aliceSt)
-                        reparked <- waitFor 10000 ((== paddedSlotCount 1) . fst <$> relayCounts rs)
+                        reparked <- idsParked rs (paddedSlotCount 1)
                         checks <- sequence
                             [ assertEq "a card without an address; requests none: nothing parked for it"
                                 (0, 0) (nAddresses, noneParked)
@@ -572,14 +584,14 @@ testPersonalSlot = do
     mCarol <- withStore "slot-carol" carol
     mBobFp <- fingerprintOf bob
     ident <- genNodeIdentity
-    rs <- newRelayServer ident RelayPublic defaultRelayLimits
+    rs <- newRelayServer ident RelayPublic defaultRelayLimits (pure [])
     started <- startRelayService rs 19479
     case (mBob, mCarol, mBobFp, started) of
         (Just bobSt, Just carolSt, Just bobFp, Right svc) -> do
             let entry = RelayEntry "127.0.0.1" 19479 (niPublic ident)
                 bobCfg = asConfig bobSt
                 carolCfg = asConfig carolSt
-                parkedFull = waitFor 10000 ((== 16) . fst <$> relayCounts rs)
+                parkedFull = idsParked rs 16
             Just store <- readIORef (cfgIdentityStore bobCfg)
             writeIORef (cfgRelayEntries bobCfg) [entry]
             uriOrErr <- contactCardURIFor bobSt store False
@@ -611,11 +623,10 @@ testPersonalSlot = do
                     closeSessions carolSt
                     _ <- identityStoreCancelCard store (ocToken own) >>= either (ioError . userError . show) pure
                     cardSlot <- cardReachCapability (ocToken own) (ikX25519Public bob)
-                    let slotHeld = any ((== cardSlot) . Just . snd) . Map.keys <$> readIORef (cfgRelayParked bobCfg)
-                    before <- slotHeld
+                    before <- idParked entry cardSlot
                     nudgeRelayRuntime bobCfg
-                    -- The round ran once the card's own worker is gone.
-                    replaced <- waitFor 10000 (not <$> slotHeld)
+                    -- The new list is in once the card's id is gone.
+                    replaced <- waitFor 10000 (not <$> idParked entry cardSlot)
                     stillFull <- parkedFull
                     second <- join
                     assertEq "one slot per live card inside 16; its knock names it; cancelled: still 16, unreachable"
@@ -640,7 +651,7 @@ testStaleRelayWork = do
     mAliceFp <- fingerprintOf alice
     mBobFp <- fingerprintOf bob
     ident <- genNodeIdentity
-    rs <- newRelayServer ident RelayPublic defaultRelayLimits
+    rs <- newRelayServer ident RelayPublic defaultRelayLimits (pure [])
     started <- startRelayService rs 19495
     case (mBob, mAlice, mCarol, mAliceFp, mBobFp, started) of
         (Just bobSt, Just aliceSt, Just carolSt, Just aliceFp, Just bobFp, Right svc) -> do
@@ -649,7 +660,7 @@ testStaleRelayWork = do
                 aliceCfg = asConfig aliceSt
                 carolCfg = asConfig carolSt
                 bump cfg = modifyIORef' (cfgLockGeneration cfg) (+ 1)
-                parkedAgain = waitFor 10000 ((== paddedSlotCount 2) . fst <$> relayCounts rs)
+                parkedAgain = idsParked rs (paddedSlotCount 2)
             aliceSeed <- toByteString (ikEd25519Secret alice)
             cap <- deriveInvitationCapability aliceSeed bobFp
             okB <- addContact bobSt alice aliceFp cap
@@ -763,21 +774,21 @@ testUsedCardSlot = do
     mCarol <- withStore "used-carol" carol
     mBobFp <- fingerprintOf bob
     ident <- genNodeIdentity
-    rs <- newRelayServer ident RelayPublic defaultRelayLimits
+    rs <- newRelayServer ident RelayPublic defaultRelayLimits (pure [])
     started <- startRelayService rs 19712
     case (mBob, mAlice, mCarol, mBobFp, started) of
         (Just bobSt, Just aliceSt, Just carolSt, Just bobFp, Right svc) -> do
             let entry = RelayEntry "127.0.0.1" 19712 (niPublic ident)
                 bobCfg = asConfig bobSt
-                parkedFull = waitFor 60000 ((== 16) . fst <$> relayCounts rs)
+                parkedFull = waitFor 60000 ((== 16) <$> relayParkedIds rs)
             Just store <- readIORef (cfgIdentityStore bobCfg)
             now <- currentCardMinute
             own <- identityStoreNewCard store now (NewCard "label" CardOneUse 7)
                 >>= either (ioError . userError . show) pure
             sec <- toByteString (ikEd25519Secret bob)
-            let named = CardRelay "127.0.0.1" 19712 (niPublic ident) (BS.replicate 32 0)
+            let relay = CardRelay (reHost entry) (fromIntegral (rePort entry)) (reKey entry) (BS.replicate 32 0)
             mCard <- signCardFor sec (ikX25519Public bob) (ocToken own) (CardDates now (now + 1440))
-                Nothing (CardOffer CardReusable [named]) []
+                Nothing (CardOffer CardOneUse [relay]) []
             writeIORef (cfgRequestPolicy bobCfg) RequestsCard
             mapM_ (\st -> writeIORef (cfgRelayEntries (asConfig st)) [entry]) [bobSt, aliceSt, carolSt]
             ensureRelayRuntime bobSt bob
@@ -790,8 +801,7 @@ testUsedCardSlot = do
             (`finally` stop) $ case (mCard, mCard >>= contactCardURI) of
                 (Just card, Just uri) -> do
                     slot <- cardReachCapability (ocToken own) (ikX25519Public bob)
-                    let slotHeld = any ((== slot) . Just . snd) . Map.keys <$> readIORef (cfgRelayParked bobCfg)
-                        stranger = do
+                    let stranger = do
                             g <- readIORef (cfgLockGeneration (asConfig carolSt))
                             joinCardViaRelaysAs True carolSt g carol card bobFp [entry] (\_ -> pure ())
                     parked <- parkedFull
@@ -816,7 +826,7 @@ testUsedCardSlot = do
                     accepted <- waitForStoredContact aliceSt bob ((== ContactAccepted) . scState) 60000
                     said <- readIORef (asStatusMsg aliceSt)
                     unless (isJust accepted) $ putStrLn ("  requester's status: " ++ said)
-                    givenUp <- waitFor 60000 (not <$> slotHeld)
+                    givenUp <- waitFor 90000 (not <$> idParked entry slot)
                     stillFull <- parkedFull
                     assertEq "used card: slot kept in 16; stranger refused; sent again gets in; slot given up"
                         (True, True, True, True, True, True, True)

@@ -12,7 +12,7 @@ module UmbraVox.Network.Listener
     , ListenerCallbacks(..)
     , noopCallbacks
       -- * Inbound authorization, shared with the relayed card slot
-      --   ("UmbraVox.TUI.RuntimeRelay"; one state machine, review R14)
+      --   ("UmbraVox.App.RelayPark"; one state machine, review R14)
     , InboundDecision(..)
     , inboundDecision
     , registerRequestInbound
@@ -342,7 +342,7 @@ registerInbound cfg cbs port at peerRef session = do
 
 -- | 'registerInbound' for a peer known by the X25519 key the handshake
 --   authenticated: the listener's, or a relayed circuit's
---   ("UmbraVox.TUI.RuntimeRelay").
+--   ("UmbraVox.App.RelayPark").
 registerInboundPeer
     :: AppConfig -> ListenerCallbacks -> Int -> AnyTransport -> Maybe ByteString -> ChatSession -> IO ()
 registerInboundPeer cfg cbs port at mKey session = do
@@ -391,7 +391,7 @@ registerInboundPeer cfg cbs port at mKey session = do
 --   ten minutes (A8, L22-05, "UmbraVox.App.Nearby").
 --
 -- The same decision is taken for a circuit that joined the card's slot at
--- a relay (A5, 2026-12-19; "UmbraVox.TUI.RuntimeRelay.acceptCardRelayed"),
+-- a relay (A5, 2026-12-19; "UmbraVox.App.RelayPark"),
 -- so the rule is read from the request setting, not from the reach mode:
 -- with relay-only on and requests set to card, a card request arrives
 -- through a relay (the direct listener takes none there, before the

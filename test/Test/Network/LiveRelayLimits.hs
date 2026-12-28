@@ -9,6 +9,7 @@ import Control.Exception (SomeException, try)
 import qualified Data.ByteString as BS
 import System.Timeout (timeout)
 
+import Test.Network.RelayParkUtil (Held, parkAt, unparkAt)
 import Test.Util (assertEq)
 import UmbraVox.Network.DHT.Transport (DHTNodeIdentity(..), genNodeIdentity)
 import UmbraVox.Network.LiveRelay.Client
@@ -105,7 +106,7 @@ small = PlaceLimits
 withRelay :: Int -> RelayLimits -> (RelayServer -> RelayEntry -> IO Bool) -> IO Bool
 withRelay port limits act = do
     ident <- genNodeIdentity
-    rs <- newRelayServer ident RelayPublic limits
+    rs <- newRelayServer ident RelayPublic limits (pure [])
     started <- startRelayService rs port
     case started of
         Left e -> assertEq "relay service" "" e
@@ -115,10 +116,8 @@ withRelay port limits act = do
             stopRelayService svc
             pure ok
 
-park :: RelayEntry -> Int -> IO (Either RelayError Reservation)
-park entry i = do
-    k <- genNodeIdentity
-    relayReserve entry (niSecret k, niPublic k) (BS.pack (fromIntegral i : replicate 31 0x55))
+park :: RelayEntry -> Int -> IO (Either RelayError Held)
+park entry i = parkAt entry [BS.pack (fromIntegral i : replicate 31 0x55)]
 
 waitPlaces :: RelayServer -> (Int, Int) -> Int -> IO (Int, Int)
 waitPlaces rs want n = do
@@ -135,7 +134,7 @@ testPools = withRelay 19463 defaultRelayLimits { rlPlaces = small } $ \rs entry 
     counts <- relayPlaces rs
     a <- assertEq "one address: 4 base and 3 surplus, the eighth refused" (7, (4, 3))
         (length held, counts)
-    mapM_ cancelReservation held
+    mapM_ unparkAt held
     after <- waitPlaces rs (0, 0) 500
     b <- assertEq "every place returned" (0, 0) after
     pure (a && b)
@@ -160,5 +159,5 @@ testSilent = withRelay 19465 defaultRelayLimits
             again <- park entry 4
             b <- assertEq "until the deadline: then the place is free again" (Just BS.empty, True)
                 (ended, either (const False) (const True) again)
-            mapM_ cancelReservation [ x | Right x <- again : parked ]
+            mapM_ unparkAt [ x | Right x <- again : parked ]
             pure (a && b)

@@ -76,7 +76,7 @@ maxInboundConnections = 64
 -- Finding (expert review 2026-12-17, T1/P3): without it a peer that
 -- connects and never speaks holds its connection slot for ever, and a few
 -- addresses can fill every slot.  The relay path has its own bound
--- ('UmbraVox.TUI.RuntimeRelay.relayHandshakeTimeoutUs').
+-- ('UmbraVox.App.RelayJoin.relayHandshakeTimeoutUs').
 inboundHandshakeTimeoutUs :: Int
 inboundHandshakeTimeoutUs = 15 * 1000000
 

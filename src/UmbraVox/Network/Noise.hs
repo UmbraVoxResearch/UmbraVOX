@@ -20,6 +20,8 @@ module UmbraVox.Network.Noise
   , noiseHandshakeInitiator
   , noiseHandshakeInitiatorWhy
   , noiseHandshakeResponder
+  , noiseHandshakeInitiatorWhyWith
+  , noiseHandshakeResponderWith
   ) where
 
 import Data.ByteString (ByteString)
@@ -30,6 +32,8 @@ import UmbraVox.Network.Noise.Handshake
     ( noiseHandshakeInitiator
     , noiseHandshakeInitiatorWhy
     , noiseHandshakeResponder
+    , noiseHandshakeInitiatorWhyWith
+    , noiseHandshakeResponderWith
     )
 import UmbraVox.Network.Noise.State
     ( NoiseState(..)

@@ -4,7 +4,7 @@
 -- including the pinned chat handshake through a circuit and every limit.
 module Test.Network.LiveRelay (runTests) where
 
-import Data.IORef (modifyIORef', newIORef, readIORef)
+import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
 import qualified Network.Socket.ByteString as NSB
 import Control.Concurrent (forkIO, threadDelay)
 import Control.Concurrent.MVar (MVar, newEmptyMVar, putMVar, takeMVar)
@@ -12,12 +12,16 @@ import Control.Exception (SomeException, finally, try)
 import Control.Monad (unless, void)
 import qualified Data.ByteString as BS
 import qualified Network.Socket as NS
-import Data.Maybe (catMaybes, isJust, isNothing)
-import GHC.Clock (getMonotonicTime)
+import Data.Maybe (isNothing)
 import System.Timeout (timeout)
 
 import qualified Test.Network.LiveRelayLimits as Limits
 import qualified Test.Network.RelayPublish as Publish
+import Test.Network.RelayParkUtil
+import qualified Test.Network.RelayClose as Close
+import qualified Test.Network.RelayCodec as Codec
+import qualified Test.Network.RelayMeeting as Meeting
+import qualified Test.Network.RelayServe as Serve
 import Test.Util (assertEq)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Identity.Pin (Fingerprint, identityFingerprint)
@@ -50,12 +54,11 @@ runTests = do
         , testCircuit
         , testLargestMessage
         , testRefusals
-        , testReplayedReserve
+        , testReplayedPark
         , testCircuitsStayApart
         , testPolicy
         , testNewestWins
-        , testKeyQuota
-        , testExpiry
+        , testSilentParked
         , testByteBudget
         , testFirstMessageDeadline
         , testPinnedHandshakeThroughRelay
@@ -66,18 +69,18 @@ runTests = do
         , testSharedAddress 19462 3
         , Limits.runTests
         , Publish.runTests
+        , Codec.runTests
+        , Close.runTests
+        , Meeting.runTests
+        , Serve.runTests
         ]
     pure (and results)
-
--- | Bound for each network step: a hang is a failure, never a wait.
-stepUs :: Int
-stepUs = 20 * 1000000
 
 -- | A relay service on @port@ with the given policy and limits.
 withRelay :: Int -> RelayPolicy -> RelayLimits -> (RelayServer -> RelayEntry -> IO Bool) -> IO Bool
 withRelay port policy limits act = do
     ident <- genNodeIdentity
-    rs <- newRelayServer ident policy limits
+    rs <- newRelayServer ident policy limits (pure [])
     started <- startRelayService rs port
     case started of
         Left e -> do
@@ -106,15 +109,13 @@ rid2 = BS.replicate 32 0x32
 
 testCodec :: IO Bool
 testCodec = do
-    let msgs = [ Reserve rid1, Connect rid2, Reserved 3900, Connected, Incoming
-               , Refused RefuseQuota, Refused RefuseProtocol, Data (BS.pack [1, 2, 3])
-               , Data (BS.replicate maxDataChunk 7) ]
+    let msgs = [ Connect [rid2], Connected, Refused RefuseQuota, Refused RefuseProtocol
+               , Data (BS.pack [1, 2, 3]), Data (BS.replicate maxDataChunk 7) ]
     a <- assertEq "every message round-trips" True
         (all (\m -> decodeRelayMsg (encodeRelayMsg m) == Just m) msgs)
-    let bad = [ BS.empty, BS.pack [0x01], BS.cons 0x01 (BS.replicate 31 0)
-              , BS.cons 0x02 (BS.replicate 33 0), BS.pack [0x81, 0, 0, 1]
-              , BS.pack [0x82, 0], BS.pack [0x8F, 9], BS.pack [0x10]
-              , BS.cons 0x10 (BS.replicate (maxDataChunk + 1) 0), BS.pack [0x7F] ]
+    let bad = [ BS.empty, BS.pack [0x02], BS.cons 0x02 (BS.replicate 31 0)
+              , BS.cons 0x02 (BS.replicate 33 0), BS.pack [0x82, 0], BS.pack [0x8F, 9]
+              , BS.pack [0x10], BS.cons 0x10 (BS.replicate (maxDataChunk + 1) 0), BS.pack [0x7F] ]
     b <- assertEq "malformed messages rejected" True (all (isNothing . decodeRelayMsg) bad)
     pure (a && b)
 
@@ -173,58 +174,49 @@ testHints = do
         (encodeHints [DirectHint (InvEndpoint "" 1)])
     pure (a && b && c && d && e && f)
 
--- | Park, join, both directions (one write larger than a DATA chunk), and
--- the end of the circuit when one side closes.
+-- | Park, join, accept, both directions (one write larger than a DATA chunk),
+-- and the end of the circuit when one side closes.
 testCircuit :: IO Bool
-testCircuit = withRelay 19431 RelayPublic defaultRelayLimits $ \rs entry -> do
-    keys <- freshKeys
-    eRv <- relayReserve entry keys rid1
-    case eRv of
-        Left e -> failWith ("reserve: " ++ show e)
-        Right rv -> do
-            a <- assertEq "reservation lifetime announced" 3900 (reservationSeconds rv)
+testCircuit = withRelay 19431 RelayPublic defaultRelayLimits $ \rs entry ->
+    parkAt entry [rid1] >>= \case
+        Left e -> failWith ("park: " ++ show e)
+        Right p -> do
             (parked, _) <- relayCounts rs
-            b <- assertEq "one connection parked" 1 parked
-            incoming <- newEmptyMVar
-            _ <- forkIO (awaitCircuit rv >>= putMVar incoming)
-            eJoin <- relayJoin entry rid1
-            mParkedSide <- timeout stepUs (takeMVar incoming)
-            case (eJoin, mParkedSide) of
-                (Right joiner, Just (Just parkedSide)) -> do
+            a <- assertEq "one connection parked" 1 parked
+            meet entry p [rid1] >>= \case
+                Left e -> failWith ("meet: " ++ show e)
+                Right (joiner, parkedSide) -> do
                     let big = BS.pack (take 40000 (cycle [0 .. 250]))
                     anySend joiner big
                     got <- recvAll parkedSide (BS.length big)
-                    c <- assertEq "joiner to parked: 40000 bytes intact" big got
+                    b <- assertEq "joiner to parked: 40000 bytes intact" big got
                     anySend parkedSide "pong"
                     back <- recvAll joiner 4
-                    d <- assertEq "parked to joiner" "pong" back
-                    (parkedNow, circuits) <- relayCounts rs
-                    f <- assertEq "reservation consumed, one circuit" (0, 1) (parkedNow, circuits)
+                    c <- assertEq "parked to joiner" "pong" back
+                    counts <- relayCounts rs
+                    d <- assertEq "the parked connection stays beside one circuit" (1, 1) counts
                     anyClose joiner
                     eof <- timeout stepUs (anyRecv parkedSide 16)
-                    g <- assertEq "close ends the circuit for the other side" (Just BS.empty) eof
-                    pure (a && b && c && d && f && g)
-                _ -> failWith "join or incoming circuit failed"
+                    f <- assertEq "close ends the circuit for the other side" (Just BS.empty) eof
+                    anyClose parkedSide
+                    unparkAt p
+                    pure (a && b && c && d && f)
 
 -- | The longest text the composer takes (4096 characters of 4 bytes), one
 -- byte more, and the edge of its size class, as padded chat frames: over a
 -- direct connection and through the relay, whose records are smaller.
 testLargestMessage :: IO Bool
-testLargestMessage = withRelay 19471 RelayPublic defaultRelayLimits $ \_ entry -> do
-    keys <- freshKeys
-    eRv <- relayReserve entry keys rid1
-    case eRv of
-        Left e -> failWith ("reserve: " ++ show e)
-        Right rv -> do
-            incoming <- newEmptyMVar
-            _ <- forkIO (awaitCircuit rv >>= putMVar incoming)
-            eJoin <- relayJoin entry rid1
-            mParked <- timeout stepUs (takeMVar incoming)
+testLargestMessage = withRelay 19471 RelayPublic defaultRelayLimits $ \_ entry ->
+    parkAt entry [rid1] >>= \case
+        Left e -> failWith ("park: " ++ show e)
+        Right p -> do
+            met <- meet entry p [rid1]
             (direct, other) <- newLoopbackPair "largest"
-            a <- case (eJoin, mParked) of
-                (Right joiner, Just (Just parked)) -> largestOver "relay" joiner parked
-                _ -> failWith "join or incoming circuit failed"
+            a <- case met of
+                Right (joiner, parked) -> largestOver "relay" joiner parked
+                Left e -> failWith ("meet: " ++ show e)
             b <- largestOver "direct" (AnyTransport direct) (AnyTransport other)
+            unparkAt p
             pure (a && b)
 
 largestOver :: String -> AnyTransport -> AnyTransport -> IO Bool
@@ -257,75 +249,78 @@ largestOver label from to = do
                     Right (Just (b', _, _)) | ok -> go a' b' rest
                     _ -> pure False
 
--- | Unknown and consumed ids, and a wrong relay key.
+-- | Unknown ids, a token used twice, a second join of a parked id, and a
+-- wrong relay key.
 testRefusals :: IO Bool
 testRefusals = withRelay 19432 RelayPublic defaultRelayLimits $ \_ entry -> do
-    unknown <- relayJoin entry rid2
+    unknown <- relayJoin entry [rid2]
     a <- assertEq "unknown id refused" True (isRefusal RefuseUnavailable unknown)
-    keys <- freshKeys
-    Right rv <- relayReserve entry keys rid1
-    _ <- forkIO (() <$ awaitCircuit rv)
-    first <- relayJoin entry rid1
-    second <- relayJoin entry rid1
-    b <- assertEq "first join accepted" True (either (const False) (const True) first)
-    c <- assertEq "a reservation joins once" True (isRefusal RefuseUnavailable second)
-    wrongKey <- relayJoin entry { reKey = BS.replicate 32 0x44 } rid1
+    Right p <- parkAt entry [rid1]
+    firstJoin <- newEmptyMVar
+    _ <- forkIO (relayJoin entry [rid1] >>= putMVar firstJoin)
+    Just (_, token) <- nextIncoming p
+    accepted <- relayAccept entry token
+    again <- relayAccept entry token
+    b <- assertEq "a token is accepted once" (True, True)
+        (isRight accepted, isRefusal RefuseUnavailable again)
+    first <- timeout stepUs (takeMVar firstJoin)
+    second <- meet entry p [rid1]
+    c <- assertEq "a parked id is joined again" (Just True, True)
+        (fmap isRight first, isRight second)
+    wrongKey <- relayJoin entry { reKey = BS.replicate 32 0x44 } [rid1]
     d <- assertEq "wrong relay key: handshake fails" (Just RelayHandshakeFailed) (leftOf wrongKey)
-    either (const (pure ())) anyClose first
+    unparkAt p
     pure (a && b && c && d)
 
--- | UAT-20: the bytes of a reservation, recorded on the way and sent to the
--- relay again, reserve nothing.
-testReplayedReserve :: IO Bool
-testReplayedReserve = withRelay 19541 RelayPublic defaultRelayLimits $ \rs entry -> do
+-- | UAT-20: the bytes of a parking connection, recorded on the way and sent
+-- to the relay again, park nothing.
+testReplayedPark :: IO Bool
+testReplayedPark = withRelay 19541 RelayPublic defaultRelayLimits $ \rs entry -> do
     listener <- listenOn 19542
     recorded <- newIORef BS.empty
-    _ <- forkIO $ do
-        down <- accept listener
-        up <- connectWithTimeoutUs stepUs "127.0.0.1" 19541
-        let pipe from to keep = do
-                chunk <- NSB.recv (tSocket from) 4096
-                unless (BS.null chunk) $ do
-                    _ <- keep chunk
-                    NSB.sendAll (tSocket to) chunk
-                    pipe from to keep
-        _ <- forkIO (void (try (pipe up down (\_ -> pure ())) :: IO (Either SomeException ())))
-        void (try (pipe down up (\c -> modifyIORef' recorded (<> c))) :: IO (Either SomeException ()))
-    keys <- freshKeys
-    eRv <- relayReserve entry { rePort = 19542 } keys rid1
-    case eRv of
-        Left e -> failWith ("reserve: " ++ show e)
-        Right rv -> do
+    _ <- forkIO (recordingProxy listener 19541 recorded)
+    ePark <- parkAt entry { rePort = 19542 } [rid1]
+    case ePark of
+        Left e -> failWith ("park: " ++ show e)
+        Right p -> do
             (parked, _) <- relayCounts rs
-            incoming <- newEmptyMVar
-            _ <- forkIO (awaitCircuit rv >>= putMVar incoming)
-            joined <- relayJoin entry rid1
-            either (const (pure ())) anyClose joined
+            unparkAt p
+            gone <- waitFor ((== 0) . fst <$> relayCounts rs)
             bytes <- readIORef recorded
             again <- connectWithTimeoutUs stepUs "127.0.0.1" 19541
             NSB.sendAll (tSocket again) bytes
-            threadDelay 1000000
+            -- The relay answers the handshake and closes.
+            closed <- timeout stepUs (drain again)
             (replayed, _) <- relayCounts rs
-            late <- relayJoin entry rid1
+            late <- relayJoin entry [rid1]
             closeListener listener
             void (try (anyClose (AnyTransport again)) :: IO (Either SomeException ()))
-            assertEq "the original reserves; its replay reserves nothing"
-                (1, False, 0, True)
-                (parked, BS.null bytes, replayed, isRefusal RefuseUnavailable late)
+            assertEq "the original parks; its replay parks nothing"
+                (1, True, False, Just (), 0, True)
+                (parked, gone, BS.null bytes, closed, replayed, isRefusal RefuseUnavailable late)
+  where
+    drain t = recv t 4096 >>= \c -> if BS.null c then pure () else drain t
+
+-- | Forward one connection to @port@, keeping what the client sends.
+recordingProxy :: TCPListener -> Int -> IORef BS.ByteString -> IO ()
+recordingProxy listener port recorded = do
+    down <- accept listener
+    up <- connectWithTimeoutUs stepUs "127.0.0.1" port
+    let pipe from to keep = do
+            chunk <- NSB.recv (tSocket from) 4096
+            if BS.null chunk then NS.shutdown (tSocket to) NS.ShutdownSend else do
+                _ <- keep chunk
+                NSB.sendAll (tSocket to) chunk
+                pipe from to keep
+    _ <- forkIO (void (try (pipe up down (\_ -> pure ())) :: IO (Either SomeException ())))
+    void (try (pipe down up (\c -> modifyIORef' recorded (<> c))) :: IO (Either SomeException ()))
 
 -- | UAT-20: two circuits at once carry only their own bytes.
 testCircuitsStayApart :: IO Bool
 testCircuitsStayApart = withRelay 19543 RelayPublic defaultRelayLimits $ \_ entry -> do
     let open rid = do
-            keys <- freshKeys
-            rv <- relayReserve entry keys rid >>= either (ioError . userError . show) pure
-            incoming <- newEmptyMVar
-            _ <- forkIO (awaitCircuit rv >>= putMVar incoming)
-            joiner <- relayJoin entry rid >>= either (ioError . userError . show) pure
-            parked <- timeout stepUs (takeMVar incoming)
-            case parked of
-                Just (Just p) -> pure (joiner, p)
-                _ -> ioError (userError "no incoming circuit")
+            p <- parkAt entry [rid] >>= either (ioError . userError . show) pure
+            meet entry p [rid] >>= either (ioError . userError . show) pure
     (j1, p1) <- open rid1
     (j2, p2) <- open rid2
     anySend j1 "first"
@@ -343,76 +338,52 @@ testPolicy = do
     allowedKeys <- freshKeys
     let policy = RelayForKeys (\k -> pure (k == snd allowedKeys))
     withRelay 19433 policy defaultRelayLimits $ \_ entry -> do
-        strangerKeys <- freshKeys
-        stranger <- relayReserve entry strangerKeys rid1
+        stranger <- parkAt entry [rid1]
         a <- assertEq "stranger may not park" (Just (RelayRefusedWith RefuseNotAllowed))
-            (leftOfR stranger)
-        eRv <- relayReserve entry allowedKeys rid1
-        case eRv of
-            Left e -> failWith ("allowed reserve: " ++ show e)
-            Right rv -> do
-                _ <- forkIO (() <$ awaitCircuit rv)
-                joined <- relayJoin entry rid1
-                b <- assertEq "anyone with the id may join" True (either (const False) (const True) joined)
-                either (const (pure ())) anyClose joined
+            (leftOf stranger)
+        padded [rid1] >>= parkAs entry allowedKeys >>= \case
+            Left e -> failWith ("allowed park: " ++ show e)
+            Right p -> do
+                met <- meet entry p [rid1]
+                b <- assertEq "anyone with the id may join" True (isRight met)
+                unparkAt p
                 pure (a && b)
 
--- | A second reservation for the same id replaces the first.
+-- | A later PARK of the same id takes it over; the older connection keeps the
+-- rest of its list.
 testNewestWins :: IO Bool
 testNewestWins = withRelay 19434 RelayPublic defaultRelayLimits $ \_ entry -> do
-    k1 <- freshKeys
-    k2 <- freshKeys
-    Right old <- relayReserve entry k1 rid1
-    oldDone <- newEmptyMVar
-    _ <- forkIO (awaitCircuit old >>= putMVar oldDone)
-    Right new <- relayReserve entry k2 rid1
-    oldResult <- timeout stepUs (takeMVar oldDone)
-    a <- assertEq "replaced reservation ends" True (maybe False isNothing oldResult)
-    newDone <- newEmptyMVar
-    _ <- forkIO (awaitCircuit new >>= putMVar newDone)
-    joined <- relayJoin entry rid1
-    newResult <- timeout stepUs (takeMVar newDone)
-    b <- assertEq "join reaches the newest reservation" True
-        (either (const False) (const True) joined && maybe False isJust newResult)
-    either (const (pure ())) anyClose joined
-    pure (a && b)
+    Right old <- parkAt entry [rid1]
+    Right new <- parkAt entry [rid1]
+    met <- meet entry new [rid1]
+    a <- assertEq "join reaches the newest parking" True (isRight met)
+    mapM_ unparkAt [old, new]
+    pure a
 
--- | At most N parked connections per client key.
-testKeyQuota :: IO Bool
-testKeyQuota = withRelay 19435 RelayPublic defaultRelayLimits { rlMaxReservationsPerKey = 2 } $ \_ entry -> do
-    keys <- freshKeys
-    r1 <- relayReserve entry keys rid1
-    r2 <- relayReserve entry keys rid2
-    r3 <- relayReserve entry keys (BS.replicate 32 0x33)
-    a <- assertEq "two reservations admitted" True (isRight r1 && isRight r2)
-    b <- assertEq "third refused by the per-key quota" (Just (RelayRefusedWith RefuseQuota))
-        (leftOfR r3)
-    pure (a && b)
-
--- | A reservation ends at its lifetime; afterwards the id is unknown.
-testExpiry :: IO Bool
-testExpiry = withRelay 19436 RelayPublic defaultRelayLimits { rlReservationSeconds = 1 } $ \_ entry -> do
-    keys <- freshKeys
-    Right rv <- relayReserve entry keys rid1
-    ended <- timeout (5 * 1000000) (awaitCircuit rv)
-    a <- assertEq "reservation ends at its lifetime" True (maybe False isNothing ended)
-    late <- relayJoin entry rid1
-    b <- assertEq "expired id refused" True (isRefusal RefuseUnavailable late)
-    pure (a && b)
+-- | A parked connection that says nothing is ended.
+testSilentParked :: IO Bool
+testSilentParked = withRelay 19436 RelayPublic defaultRelayLimits { rlParkedSilentSeconds = 1 } $
+    \rs entry -> do
+        Right p <- parkAt entry [rid1]
+        ended <- timeout stepUs (takeMVar (pdEnded p))
+        a <- assertEq "the silent connection is ended"
+            (Just (RelayUnreachable "connection lost")) ended
+        gone <- waitFor ((== 0) . fst <$> relayCounts rs)
+        late <- relayJoin entry [rid1]
+        b <- assertEq "its id is unknown" (True, True) (gone, isRefusal RefuseUnavailable late)
+        pure (a && b)
 
 -- | A circuit ends when its byte budget is spent.
 testByteBudget :: IO Bool
-testByteBudget = withRelay 19437 RelayPublic defaultRelayLimits { rlCircuitBytes = 1000 } $ \_ entry -> do
-    keys <- freshKeys
-    Right rv <- relayReserve entry keys rid1
-    incoming <- newEmptyMVar
-    _ <- forkIO (awaitCircuit rv >>= putMVar incoming)
-    Right joiner <- relayJoin entry rid1
-    Just (Just parkedSide) <- timeout stepUs (takeMVar incoming)
-    _ <- try (anySend joiner (BS.replicate 5000 9)) :: IO (Either SomeException ())
-    got <- recvAll parkedSide 5000
-    assertEq "no more than the budget is forwarded, then the circuit ends" True
-        (BS.length got <= 1000)
+testByteBudget = withRelay 19437 RelayPublic defaultRelayLimits { rlCircuitBytes = 1000 } $
+    \_ entry -> do
+        Right p <- parkAt entry [rid1]
+        Right (joiner, parkedSide) <- meet entry p [rid1]
+        _ <- try (anySend joiner (BS.replicate 5000 9)) :: IO (Either SomeException ())
+        got <- recvAll parkedSide 5000
+        unparkAt p
+        assertEq "no more than the budget is forwarded, then the circuit ends" True
+            (BS.length got <= 1000)
 
 -- | A connection that never completes a handshake is closed at the
 -- first-message deadline.
@@ -437,152 +408,91 @@ testPinnedHandshakeThroughRelay = withRelay 19439 RelayPublic defaultRelayLimits
     mCarolFp <- identityFingerprint (ikEd25519Public carol) (ikX25519Public carol)
     case (mBobFp, mCarolFp) of
         (Just bobFp, Just carolFp) -> do
-            ok <- attempt entry alice bob bobFp
+            ok <- attempt entry alice bob (Just bobFp)
             a <- assertEq "pinned handshake through the relay" (True, True) ok
-            wrong <- attempt entry alice bob carolFp
+            wrong <- attempt entry alice bob (Just carolFp)
             b <- assertEq "pin to another identity fails through the relay" False (fst wrong)
             pure (a && b)
         _ -> failWith "fingerprints unavailable"
   where
-    attempt entry alice bob pin = do
-        keys <- freshKeys
-        eRv <- relayReserve entry keys rid1
-        case eRv of
-            Left e -> do
-                putStrLn ("  reserve: " ++ show e)
-                pure (False, False)
-            Right rv -> do
-                bobDone <- newEmptyMVar
-                _ <- forkIO $ do
-                    m <- awaitCircuit rv
-                    r <- case m of
-                        Nothing -> pure False
-                        Just t -> do
-                            s <- try (handshakeResponderOpen t bob
-                                    (\k -> pure (k == ikX25519Public alice)))
-                            anyClose t
-                            pure (either (\(_ :: SomeException) -> False) (const True) s)
-                    putMVar bobDone r
-                eJoin <- relayJoin entry rid1
-                aliceOk <- case eJoin of
-                    Left _ -> pure False
-                    Right t -> do
-                        s <- timeout stepUs (try (handshakeInitiatorPinned t alice (Just pin)))
-                        anyClose t
-                        pure (case s of
-                            Just (Right _) -> True
-                            Just (Left (_ :: SomeException)) -> False
-                            Nothing -> False)
-                bobOk <- timeout stepUs (takeMVar bobDone)
-                pure (aliceOk, bobOk == Just True)
+    attempt entry alice bob pin = parkAt entry [rid1] >>= \case
+        Left e -> do
+            putStrLn ("  park: " ++ show e)
+            pure (False, False)
+        Right p -> do
+            bobDone <- newEmptyMVar
+            _ <- forkIO (acceptNext entry p >>= bobSide alice bob >>= putMVar bobDone)
+            aliceOk <- relayJoin entry [rid1] >>= \case
+                Left _ -> pure False
+                Right t -> (== "ok") <$> handshakeAlice alice pin t
+            bobOk <- timeout stepUs (takeMVar bobDone)
+            unparkAt p
+            pure (aliceOk, bobOk == Just "ok")
 
--- | Regression for the two ordering findings of 2026-12-17: join the
--- moment the relay shows the reservation, and have the parked side send as
--- soon as INCOMING arrives; the reservation must still be acknowledged and
--- the joiner must still see CONNECTED before any data.  Twenty rounds.
+-- | Join the moment the list holds, and have the parked side send as soon as
+-- it has accepted: the joiner must see CONNECTED before any data.  Twenty
+-- rounds.
 testFastJoin :: IO Bool
-testFastJoin = withRelay 19440 RelayPublic defaultRelayLimits $ \rs entry -> do
-    results <- mapM (const (fastJoinRound rs entry)) [1 .. 20 :: Int]
+testFastJoin = withRelay 19440 RelayPublic defaultRelayLimits $ \_ entry -> do
+    results <- mapM (const (fastJoinRound entry)) [1 .. 20 :: Int]
     mapM_ (\(i, r) -> putStrLn ("  fast join round " ++ show i ++ ": " ++ r))
         [ (i, r) | (i, r) <- zip [1 :: Int ..] results, r /= "ok" ]
-    assertEq "20 immediate joins, each acknowledged in order" 20 (length (filter (== "ok") results))
+    assertEq "20 immediate joins, each in order" 20 (length (filter (== "ok") results))
 
--- | One round of 'testFastJoin'.  The join follows the reservation at once
--- (5 ms polls); the wait itself is bounded like every other step (it was
--- 1 s).  A rare failure of this test is an open finding (TODO list E).
-fastJoinRound :: RelayServer -> RelayEntry -> IO String
-fastJoinRound rs entry = do
-    keys <- freshKeys
-    reserved <- newEmptyMVar
-    _ <- forkIO (fastJoinParked rs entry keys reserved)
-    parked <- waitParked rs (stepUs `div` 5000)
-    j <- if parked then relayJoin entry rid1 else pure (Left RelayProtocolError)
-    got <- case j of
-        Right t -> do
-            b <- recvAll t 5
-            anyClose t
-            pure (if b == "hello" then "ok" else "received " ++ show b)
-        Left e -> pure ((if parked then "join: " else "never parked: ") ++ show e)
-    r <- timeout stepUs (takeMVar reserved)
-    waitGone rs (200 :: Int)
-    pure (case (got, r) of
-        ("ok", Just "ok") -> "ok"
-        _ -> "joiner " ++ got ++ "; parked side " ++ maybe "no answer in time" id r)
-
--- | The parked side of a 'fastJoinRound': reserve, then send as soon as
--- INCOMING arrives.
-fastJoinParked :: RelayServer -> RelayEntry -> (BS.ByteString, BS.ByteString) -> MVar String -> IO ()
-fastJoinParked rs entry keys reserved = do
-    t0 <- getMonotonicTime
-    r <- relayReserve entry keys rid1
-    t1 <- getMonotonicTime
-    counts <- relayCounts rs
-    case r of
-        Left e -> putMVar reserved ("reserve: " ++ show e ++ " after "
-            ++ show (round ((t1 - t0) * 1000) :: Int) ++ " ms; relay (parked, circuits) "
-            ++ show counts)
-        Right rv -> do
-            putMVar reserved "ok"
-            m <- awaitCircuit rv
-            maybe (pure ()) (\t -> anySend t "hello" >> threadDelay 200000 >> anyClose t) m
-
-waitParked :: RelayServer -> Int -> IO Bool
-waitParked _ 0 = pure False
-waitParked rs n = do
-    (p, _) <- relayCounts rs
-    if p >= 1 then pure True else threadDelay 5000 >> waitParked rs (n - 1)
-
-waitGone :: RelayServer -> Int -> IO ()
-waitGone _ 0 = pure ()
-waitGone rs n = do
-    (p, c) <- relayCounts rs
-    if p == 0 && c == 0 then pure () else threadDelay 10000 >> waitGone rs (n - 1)
+fastJoinRound :: RelayEntry -> IO String
+fastJoinRound entry = parkAt entry [rid1] >>= \case
+    Left e -> pure ("park: " ++ show e)
+    Right p -> do
+        _ <- forkIO (acceptNext entry p >>= either (const (pure ())) (\t -> anySend t "hello"))
+        got <- relayJoin entry [rid1] >>= \case
+            Left e -> pure ("join: " ++ show e)
+            Right t -> do
+                b <- recvAll t 5
+                anyClose t
+                pure (if b == "hello" then "ok" else "received " ++ show b)
+        unparkAt p
+        pure got
 
 -- | 40 rounds of park, join and the full pinned PQXDH handshake, each
 -- round under the step bound: a relayed handshake must never stall
 -- (relay-runtime saw one stall in about seven runs, 2026-12-17).
 testHandshakeRounds :: IO Bool
-testHandshakeRounds = withRelay 19446 RelayPublic defaultRelayLimits $ \rs entry -> do
+testHandshakeRounds = withRelay 19446 RelayPublic defaultRelayLimits $ \_ entry -> do
     alice <- genIdentity
     bob <- genIdentity
     mBobFp <- identityFingerprint (ikEd25519Public bob) (ikX25519Public bob)
     case mBobFp of
         Nothing -> failWith "fingerprint unavailable"
         Just bobFp -> do
-            results <- mapM (const (handshakeRound rs entry alice bob bobFp)) [1 .. 40 :: Int]
+            results <- mapM (const (handshakeRound entry alice bob bobFp)) [1 .. 40 :: Int]
             mapM_ (\(i, r) -> putStrLn ("  round " ++ show i ++ ": " ++ r))
                 [ (i, r) | (i, r) <- zip [1 :: Int ..] results, r /= "ok" ]
             assertEq "40 relayed handshakes, none stalled" 40 (length (filter (== "ok") results))
 
-handshakeRound :: RelayServer -> RelayEntry -> IdentityKey -> IdentityKey -> Fingerprint -> IO String
-handshakeRound rs entry alice bob bobFp = do
-    keys <- freshKeys
-    eRv <- relayReserve entry keys rid2
-    case eRv of
-        Left e -> pure ("reserve: " ++ show e)
-        Right rv -> do
-            bobDone <- newEmptyMVar
-            _ <- forkIO (handshakeBob rv alice bob >>= putMVar bobDone)
-            eJoin <- relayJoin entry rid2
-            a <- either (pure . ("join: " ++) . show) (handshakeAlice alice bobFp) eJoin
-            b <- maybe "bob: no result" id <$> timeout (2 * stepUs) (takeMVar bobDone)
-            waitGone rs (200 :: Int)
-            pure (if a == "ok" && b == "ok" then "ok" else a ++ " / " ++ b)
+handshakeRound :: RelayEntry -> IdentityKey -> IdentityKey -> Fingerprint -> IO String
+handshakeRound entry alice bob bobFp = parkAt entry [rid2] >>= \case
+    Left e -> pure ("park: " ++ show e)
+    Right p -> do
+        bobDone <- newEmptyMVar
+        _ <- forkIO (acceptNext entry p >>= bobSide alice bob >>= putMVar bobDone)
+        a <- relayJoin entry [rid2]
+            >>= either (pure . ("join: " ++) . show) (handshakeAlice alice (Just bobFp))
+        b <- maybe "bob: no result" id <$> timeout (2 * stepUs) (takeMVar bobDone)
+        unparkAt p
+        pure (if a == "ok" && b == "ok" then "ok" else a ++ " / " ++ b)
 
-handshakeBob :: Reservation -> IdentityKey -> IdentityKey -> IO String
-handshakeBob rv alice bob = do
-    m <- awaitCircuit rv
-    case m of
-        Nothing -> pure "bob: no circuit"
-        Just t -> do
-            s <- timeout stepUs (try (handshakeResponderOpen t bob
-                    (\k -> pure (k == ikX25519Public alice))))
-            anyClose t
-            pure (stepResult "bob" s)
+bobSide :: IdentityKey -> IdentityKey -> Either RelayError AnyTransport -> IO String
+bobSide alice bob = \case
+    Left e -> pure ("bob: " ++ show e)
+    Right t -> do
+        s <- timeout stepUs (try (handshakeResponderOpen t bob
+                (\k -> pure (k == ikX25519Public alice))))
+        anyClose t
+        pure (stepResult "bob" s)
 
-handshakeAlice :: IdentityKey -> Fingerprint -> AnyTransport -> IO String
-handshakeAlice alice bobFp t = do
-    s <- timeout stepUs (try (handshakeInitiatorPinned t alice (Just bobFp)))
+handshakeAlice :: IdentityKey -> Maybe Fingerprint -> AnyTransport -> IO String
+handshakeAlice alice pin t = do
+    s <- timeout stepUs (try (handshakeInitiatorPinned t alice pin))
     anyClose t
     pure (stepResult "alice" s)
 
@@ -725,9 +635,6 @@ isRefusal _ _ = False
 leftOf :: Either RelayError a -> Maybe RelayError
 leftOf = either Just (const Nothing)
 
-leftOfR :: Either RelayError Reservation -> Maybe RelayError
-leftOfR = leftOf
-
 -- | Finding WF-05: @n@ clients behind one address (a NAT), each parking the
 -- 16 padded slots, then each joining a slot of the next one.  All must
 -- park and all must join.  Before the surplus pool the address had 32
@@ -736,16 +643,12 @@ leftOfR = leftOf
 testSharedAddress :: Int -> Int -> IO Bool
 testSharedAddress port n = withRelay port RelayPublic defaultRelayLimits $ \_ entry -> do
     let rid c i = BS.pack ([fromIntegral c, fromIntegral i] ++ replicate 30 0x77)
-    parked <- mapM (\c -> mapM (parkOne entry . rid c) [1 .. 16 :: Int]) [1 .. n]
-    a <- assertEq (show n ++ " clients behind one address each park 16 slots")
-        (replicate n 16) (map length (map (filter isJust) parked))
-    joins <- mapM (\c -> relayJoin entry (rid (c `mod` n + 1) (1 :: Int))) [1 .. n]
-    b <- assertEq (show n ++ " clients behind one address each join through the relay")
+    parked <- mapM (\c -> parkAt entry (map (rid c) [1 .. 16 :: Int])) [1 .. n]
+    let held = [ p | Right p <- parked ]
+    a <- assertEq (show n ++ " clients behind one address each park 16 ids") n (length held)
+    joins <- mapM (\(c, p) -> meet entry p [rid c (1 :: Int)]) (zip [1 :: Int ..] held)
+    b <- assertEq (show n ++ " clients behind one address each are joined through the relay")
         n (length (filter isRight joins))
-    mapM_ (either (const (pure ())) anyClose) joins
-    mapM_ cancelReservation (catMaybes (concat parked))
+    mapM_ (either (const (pure ())) (\(j, q) -> anyClose j >> anyClose q)) joins
+    mapM_ unparkAt held
     pure (a && b)
-  where
-    parkOne entry r = do
-        keys <- freshKeys
-        either (const Nothing) Just <$> relayReserve entry keys r

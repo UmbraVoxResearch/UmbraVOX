@@ -421,7 +421,7 @@ testPrivateReachesByRelay = do
     mAlice <- withStore "p-alice" alice
     fps <- mapM (\ik -> identityFingerprint (ikEd25519Public ik) (ikX25519Public ik)) [alice, bob]
     ident <- genNodeIdentity
-    rs <- newRelayServer ident RelayPublic defaultRelayLimits
+    rs <- newRelayServer ident RelayPublic defaultRelayLimits (pure [])
     started <- startRelayService rs 19454
     case (mBob, mAlice, fps, started) of
         (Just bobSt, Just aliceSt, [Just aliceFp, Just bobFp@(Fingerprint bobFpBytes)], Right svc) -> do
@@ -440,7 +440,7 @@ testPrivateReachesByRelay = do
                 a <- assertEq "no relay known: refused, nothing dialled" True
                     ("no relay known" `isInfixOf` s0)
                 writeIORef (cfgContactRelays (asConfig aliceSt)) (Map.singleton bobFpBytes [entry])
-                parked <- waitFor 10000 ((== paddedSlotCount 1) . fst <$> relayCounts rs)
+                parked <- waitFor 10000 ((== paddedSlotCount 1) <$> relayParkedIds rs)
                 connectToContact aliceSt bobFp
                 up <- waitFor 15000 ((== 1) . Map.size <$> readIORef (cfgSessions (asConfig aliceSt)))
                 labels <- map sessionPathLabel . Map.elems <$> readIORef (cfgSessions (asConfig aliceSt))

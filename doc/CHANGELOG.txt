@@ -1,4 +1,7 @@
 Interface round (2026-12-25; UNRELEASED)
+- Relays work in a new way, with one connection to each relay. The app and
+  the relay program must both be this version: an older one cannot connect.
+  Locking or quitting also ends connections still being set up through a relay.
 - Contact card links have a new format. Links made by older versions are
   refused with a clear message: ask for a new one. A card needs a forwarding
   server or an address; with neither, the program says so.

@@ -128,6 +128,8 @@ library
       UmbraVox.Identity.Bootstrap
       UmbraVox.Identity.BootstrapStore
       UmbraVox.Identity.HostClass
+      UmbraVox.App.RelayJoin
+      UmbraVox.App.RelayPark
       UmbraVox.App.Relays
       UmbraVox.App.CardDecision
       UmbraVox.App.RelayPick
@@ -215,7 +217,9 @@ library
       UmbraVox.Network.Dandelion
       UmbraVox.Network.RateLimit
       UmbraVox.Network.Protocol
+      UmbraVox.Network.LiveRelay.Circuit
       UmbraVox.Network.LiveRelay.Client
+      UmbraVox.Network.LiveRelay.Meeting
       UmbraVox.Network.LiveRelay.Places
       UmbraVox.Network.LiveRelay.Protocol
       UmbraVox.Network.LiveRelay.Server
@@ -835,10 +839,16 @@ test-suite umbravox-test
     Test.Network.CardReach
     Test.Network.LiveRelay
     Test.Network.LiveRelayLimits
+    Test.Network.RelayCodec
+    Test.Network.RelayClose
+    Test.Network.RelayMeeting
+    Test.Network.RelayParkUtil
+    Test.Network.RelayServe
     Test.Network.RouteOrder
     Test.Network.LookupDecoys
     Test.Network.LookupNewest
     Test.Network.RelayPublish
+    Test.Network.RelayParking
     Test.Network.RelayRuntime
     Test.Network.RelayAnnounce
     Test.Network.ReachMode

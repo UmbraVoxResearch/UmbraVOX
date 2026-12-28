@@ -967,7 +967,7 @@ data CardReachInputs = CardReachInputs
 -- address (advertised, or learned from the DHT: WF-08) or a relay
 -- configured.  The relays are those the
 -- card's slot is parked at (the user's configured ones, unless the path is
--- direct only; 'UmbraVox.TUI.RuntimeRelay.reconcile'), so a holder who
+-- direct only; 'UmbraVox.App.RelayPark'), so a holder who
 -- reads the record finds a relay where the owner waits (A5, 2026-12-19).
 cardReachInputs :: AppConfig -> IO (Either String CardReachInputs)
 cardReachInputs = cardReachInputsUsing usableRelays

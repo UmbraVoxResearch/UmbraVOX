@@ -192,7 +192,7 @@ startRelayNodeWith dht cfg = do
     case eIdent of
         Left e -> pure (Left e)
         Right ident -> do
-            rs <- newRelayServer ident RelayPublic defaultRelayLimits
+            rs <- newRelayServer ident RelayPublic defaultRelayLimits (pure [])
             setRelayDHT rs dht
             r <- startRelayService rs (rnPort cfg)
             pure (fmap (\svc -> (svc, ident)) r)

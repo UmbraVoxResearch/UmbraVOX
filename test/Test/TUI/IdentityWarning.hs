@@ -17,6 +17,7 @@ import Data.Time.Clock.POSIX (getPOSIXTime)
 import System.Directory (createDirectoryIfMissing, removeFile)
 import System.FilePath ((</>))
 
+import Test.Network.RelayParkUtil (acceptNext, padded, parkAs)
 import Test.TUI.Sim.Util (addTestSession, mkTestState, withPlaceholderRelay)
 import Test.Util (assertEq, getProjectTmpDir, strToBS, withLoopback)
 import UmbraVox.App.Shutdown (networkEpoch, releaseSecrets)
@@ -30,7 +31,6 @@ import UmbraVox.Identity.Store
     , identityStoreBlock, identityStoreContacts )
 import UmbraVox.Network.CardReach (cardReachCapability)
 import UmbraVox.Network.DHT.Transport (DHTNodeIdentity(..), genNodeIdentity)
-import UmbraVox.Network.LiveRelay.Client (awaitCircuit, relayReserve)
 import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..), deriveRid, relayEpoch)
 import UmbraVox.Network.LiveRelay.Server
     (RelayPolicy(..), defaultRelayLimits, newRelayServer, startRelayService, stopRelayService)
@@ -314,15 +314,15 @@ parkImpostor entry cap ik = do
     now <- floor <$> getPOSIXTime
     rid <- deriveRid cap (reKey entry) (relayEpoch now) >>= maybe (ioError (userError "no rid")) pure
     node <- genNodeIdentity
-    rv <- relayReserve entry (niSecret node, niPublic node) rid
+    held <- padded [rid] >>= parkAs entry (niSecret node, niPublic node)
         >>= either (ioError . userError . show) pure
-    void . forkIO $ awaitCircuit rv >>= mapM_ (\t ->
+    void . forkIO $ acceptNext entry held >>= mapM_ (\t ->
         void (try (void (handshakeResponderOpen t ik (\_ -> pure True))) :: IO (Either SomeException ())))
 
 withRelay :: Int -> (RelayEntry -> IO Bool) -> IO Bool
 withRelay port act = do
     ident <- genNodeIdentity
-    rs <- newRelayServer ident RelayPublic defaultRelayLimits
+    rs <- newRelayServer ident RelayPublic defaultRelayLimits (pure [])
     started <- startRelayService rs port
     case started of
         Left _ -> assertEq "relay service starts" True False
@@ -395,6 +395,8 @@ testCardRelay = withRelay 19610 $ \entry -> do
     me <- mkPeer "cardrelay-me"
     bob <- mkPeer "cardrelay-bob"
     carol <- mkPeer "cardrelay-carol"
+    -- A card without an address names a relay.
+    writeIORef (cfgRelayEntries (asConfig (pSt bob))) [entry]
     uri <- cardOf bob []
     addContactFromCard (pSt me) [] uri
     before <- contactsOf me

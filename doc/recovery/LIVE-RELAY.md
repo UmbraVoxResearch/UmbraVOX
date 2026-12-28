@@ -6,12 +6,12 @@ tested over localhost TCP (`live-relay` suite), and the client uses it
 
 - **Presence hints.** `Network/PresenceHint.hs`: direct, via relay, relay
   offer.
-- **Parking.** One reservation per (relay, verified contact slot), parked
-  again at each epoch; and, with requests set to card and a card made, one
-  per configured relay for the card's slot (A5, 2026-12-19; "The card's
-  slot" below).
-- **Joining.** After the direct endpoints fail; a card request joins the
-  card's slot at the relays its record names and those the user configured.
+- **Parking.** One parked connection per relay, holding a list of rendezvous
+  ids: one per accepted contact and, with requests set to card and a card
+  made, one for the card's slot (`App/RelayPark.hs`).
+- **Joining.** After the direct endpoints fail (`App/RelayJoin.hs`); a card
+  request joins the card's slot at the relays its record names and those the
+  user configured.
 - **Inbound sessions** are accepted only from the slot's contact; a
   circuit on the card's slot only with the card's knock, then as the
   listener decides (a contact a session, otherwise a request).
@@ -27,7 +27,9 @@ It is configured by the `relays` and `relay_for_contacts` options
 
 The independent review is **open** (owner).
 
-Code: `src/UmbraVox/Network/LiveRelay/{Protocol,Server,Client}.hs`. This is
+This is relay protocol 2 ([STEP-1.md](STEP-1.md) section 1, 2026-12-27); nothing of the first protocol is kept.
+
+Code: `src/UmbraVox/Network/LiveRelay/{Protocol,Circuit,Meeting,Places,Server,Client}.hs`. This is
 not the offline mailbox of `Network/Relay.hs`, which stores messages, uses
 the variable-time reference arithmetic and is excluded from the MVP.
 
@@ -37,14 +39,14 @@ Decisions it implements: package 1 and the relay modes, in
 
 ## How a relayed connection works
 
-1. **Bob cannot be reached directly.** He keeps a connection open at a
-   relay, parked under a rendezvous id (RESERVE). He has one reservation
-   per contact slot.
-2. **Bob's encrypted presence record for Alice names the relay.** This is
-   item 3 of M45.3 (`host:port#key`).
+1. **Bob cannot be reached directly.** He keeps one connection open at a
+   relay and parks a list of rendezvous ids on it (PARK), one per contact
+   slot, filled with decoys to a multiple of 16.
+2. **Bob's encrypted presence record for Alice names the relay** (`host:port#key`).
 3. **Alice derives the same id and joins it** (CONNECT), using a fresh key.
-4. **The relay tells Bob a contact joined** (INCOMING) and from then on
-   forwards DATA both ways.
+4. **The relay tells Bob** (INCOMING, with the id and a token). Bob opens a
+   second connection (ACCEPT token); the relay sends CONNECTED to both and
+   forwards DATA both ways. The parked connection stays parked.
 5. **Alice and Bob run the ordinary pinned chat handshake through the
    circuit.**
    - Alice pins Bob's fingerprint.
@@ -54,26 +56,35 @@ Decisions it implements: package 1 and the relay modes, in
 ## Protocol
 
 **Transport.** TCP to the relay, then Noise IK with the client as initiator
-and the relay's static key from the entry. The relay is therefore
+and the relay's static key from the entry, with the prologue
+`UmbraVox_relay_v2` (DHT nodes keep theirs). The relay is therefore
 authenticated before anything is sent. Each message is one Noise frame,
-using the DHT transport's 4-byte length-prefixed framing:
+using the DHT transport's 4-byte length-prefixed framing. The client's first
+message is `version(1) = 2 || message`; another version is answered REFUSED
+version, and the app says "Update needed".
 
 | Message | Bytes | Meaning |
 |---|---|---|
-| RESERVE | `0x01` rid(32) | park this connection under rid |
-| CONNECT | `0x02` rid(32) | join the connection parked under rid |
-| RESERVED | `0x81` BE32 seconds | the reservation holds this long |
-| CONNECTED | `0x82` | to the joiner: the circuit is open |
-| INCOMING | `0x83` | to the parked side: joined |
-| REFUSED | `0x8F` reason | quota, not allowed, unavailable, protocol; then close |
+| CONNECT | `0x02` 1 to 3 ids of 32 | first message; the first id that is parked is joined |
+| PARK | `0x06` n(1) n ids | first message or later on the parked connection; n = 16, 32 ... 240; replaces its list |
+| PARKED | `0x87` | the list holds |
+| INCOMING | `0x83` id(32) token(16) | somebody joined this id |
+| ACCEPT | `0x07` token(16) | first message of a second connection |
+| CONNECTED | `0x82` | to both sides of a circuit |
+| PING / PONG | `0x08` / `0x88` | on the parked connection |
+| HELPERS | `0x09` | on the parked connection, at most once a minute |
+| HELPERS_ARE | `0x89` n(1) n entries, n <= 16 | entry = addrLen(1: 4 or 16) address port(2) relayKey(32) announceKey(32, zeros if unknown) |
+| REFUSED | `0x8F` reason | quota, not allowed, unavailable, protocol, version |
 | DATA | `0x10` 1–16384 bytes | circuit data |
 | PUBLISH | `0x03` record (1–2048 bytes) | publish this signed record through your stem (D22-08; NODE-EXCHANGE.md section 4) |
 | PUBLISHED | `0x84` | handed to a stem successor; arrival is not confirmed |
 
+The type bytes `0x04`, `0x05`, `0x85` and `0x86` are kept free. HELPERS_ARE names up to 16 random relays
+of those the relay's operator listed; no program sets that list yet, and the app does not ask yet.
+
 PUBLISH is a first message; the answer is PUBLISHED or REFUSED (protocol: not a fresh, well-signed presence
 record; not allowed: a contacts-only relay, a client it does not park; quota; unavailable: no DHT node, fewer
-than 3 networks or no successor answered), then the connection closes. A relay that does not know it closes
-without an answer, which the client takes as refused. Type bytes are T01/T03 values.
+than 3 networks or no successor answered), then the connection closes.
 
 **Decoding is strict.** A message with an unknown tag, a wrong length or an
 unknown reason, or a frame that fails to decrypt, ends the connection.
@@ -114,42 +125,42 @@ entry, with 64 hex digits for the key.
   - Joining needs only the id, so a contact relay also serves contacts of
     its contacts. They cannot read anything, and they reach only the person
     who parked.
-- **A reservation joins once.** The circuit consumes it, and the parked side
-  parks again.
-- **The newest reservation for an id replaces an older one**, so a client
-  that reconnects is not locked out by its own stale connection. Only
-  holders of `C` (and the relay) can do this. For anyone else it is a denial
-  of service against their own contact, never an impersonation, because the
-  chat handshake is pinned.
-- **While parked, the client must send nothing.** Any message ends the
-  reservation.
-- **Message order** (findings of 2026-12-17, both found by `relay-runtime`
-  as an intermittent stall and fixed):
-  - RESERVED is sent before the reservation can be joined, so INCOMING
-    never arrives ahead of it.
-  - CONNECTED goes to the joiner before INCOMING goes to the parked side,
-    so the parked side's first DATA never reaches the joiner ahead of
-    CONNECTED.
-
-  `testFastJoin` (20 immediate joins) guards both.
+- **One id names one parked connection**; the newest PARK holding it wins,
+  so a client that reconnects is not locked out by its own stale
+  connection. Only holders of `C` (and the relay) can do this. For anyone
+  else it is a denial of service against their own contact, never an
+  impersonation, because the chat handshake is pinned. A connection left
+  without any id is shut down.
+- **A join waits at most 8 s for ACCEPT**, decided in one STM transaction
+  (`LiveRelay/Meeting.hs`): the acceptor takes the token or the joiner gives
+  it up, never both. At most 2 joins wait per id and 16 per parked
+  connection; the app keeps the same limits for what it accepts, counting
+  the handshake, which has a time limit of 30 s.
+- **The order of CONNECTED** (finding of 2026-12-17): it goes to the joiner
+  before it goes to the acceptor, so the acceptor's first DATA never
+  overtakes it.
 - **A connection is closed only by its own thread** (finding of
   2026-12-19, TODO list E: the rare failures of the fast-join rounds).
   The session thread that reads a connection is the one that closes it;
   every other thread that ends a connection (the other side's pump, a
-  replacement reservation, the expiry of a reservation, the circuit's
-  watchdog) calls `shutdownChannel`: `shutdown(SHUT_RDWR)`, which wakes a
+  replacing PARK, the sweeper, a stopping relay) calls `shutdownChannel`: `shutdown(SHUT_RDWR)`, which wakes a
   blocked reader with the end of the stream and fails a blocked send,
   and leaves the socket open for its owner. A socket closed under its
   reader can have its descriptor number reused, and the reader, woken
   by the IO manager, then reads the new connection (the hazard D5 found
-  for UDP). `closeChannel` holds the channel's send lock, so a send in
-  progress from another thread has ended before the socket goes.
+  for UDP). `closeChannel` takes the channel's send lock, so a send in
+  progress from another thread has ended before the socket goes; if the
+  send does not end within 1 s, it shuts the connection down first, which
+  fails the send.
   `TransportHandle.thShutdown` is the transport's side of this rule.
 - **Circuit reads are exact.** A circuit's `recv n` returns exactly `n`
   bytes unless the circuit ends, like the TCP transport. The handshake and
   session framing rely on that, and a message larger than one DATA frame
   would otherwise be read short.
-- **Handshakes through a circuit are bounded at 30 s on both sides.**
+- **One table of open connections and one sweeper** end what is past its
+  first-message deadline, silent limit or circuit limit.
+- **Handshakes through a circuit are bounded at 30 s on both sides**; a
+  join has 20 s from the first connect to CONNECTED, a whole dial 45 s.
 
 ## Limits
 
@@ -162,9 +173,13 @@ Every limit closes or refuses; none is advisory.
 | surplus pool, all addresses (parked or joined only) | 512 | `rlPlaces` |
 | surplus pool: per source address | 224 | `rlPlaces` |
 | base places parked or joined connections leave to new ones | 8 | `rlPlaces` |
-| parked per client key | 64 | `rlMaxReservationsPerKey` |
 | handshake and first request | 10 s | `rlFirstMessageSeconds` |
-| reservation lifetime | 3900 s (one epoch + 5 min) | `rlReservationSeconds` |
+| parked connection without a message | 180 s | `rlParkedSilentSeconds` |
+| a join waiting for ACCEPT | 8 s | `rlJoinWaitSeconds` |
+| sending CONNECTED to both sides | 8 s | `rlAcceptSeconds` |
+| a parked connection taking INCOMING | 2 s | `rlIncomingMillis` |
+| between two HELPERS | 60 s | `rlHelpersSeconds` |
+| joins waiting, per id / per parked connection | 2 / 16 | `Meeting` |
 | DATA per circuit, both ways | 64 MiB | `rlCircuitBytes` |
 | circuit lifetime | 24 h | `rlCircuitSeconds` |
 | circuit idle (no DATA) | 2 h | `rlIdleSeconds` |
@@ -186,9 +201,7 @@ Publishing needs the relay's DHT node: `relay_publish = on` (off by default; alr
 listed, but other DHT nodes see its address, it answers and stores for them, and the 3-network rule applies.
 
 **Many clients behind one address (finding WF-05, 2026-12-22).** A client
-parks 16 slots per relay (32 above 16 contacts), so 32 places per address
-let two clients behind one NAT use them up: neither could join, a third got
-nothing (`live-relay`, "clients behind one address").
+holds one parked connection per relay, and circuits beside it.
 
 - Every connection is accepted into the base pool (1024, 32 per address).
 - Once its first message has it parked or joined, it stays there while the
@@ -213,11 +226,15 @@ nothing (`live-relay`, "clients behind one address").
   a hard limit of 1024: 768 base, no surplus). A listener that runs out of
   descriptors can stop accepting (`Network/Transport.hs`, `forkAccept`; from
   reading the code, not reproduced; open).
-- **The client** parks again after 2 s, doubling to 60 s, spread over half to
-  one and a half times that.
+- **The client** sends PING every 75 s (15 s either way), takes 180 s of
+  silence as the loss, and parks again after 2 s, doubling to 60 s, spread
+  over half to one and a half times that. It sends a new list on the same
+  connection at each epoch and when contacts or cards change, and still
+  knows the slots of the list before. A lock or Quit ends the parked
+  connections and the accepting of joins in progress.
 
 These defaults are chosen for text chat and are open to review. A public
-relay may need lower per-address limits and a proof of work on RESERVE if
+relay may need lower per-address limits and a proof of work on PARK if
 floods appear (T04 section 11). Neither is implemented.
 
 ## What the relay and others learn
@@ -226,7 +243,7 @@ floods appear (T04 section 11). Neither is implemented.
   and its key. Every configured relay that is asked may see the record next to the address, even when it
   refuses. The nodes that store the record do not see the client's address.
 - **The relay** sees both clients' addresses, the timing and size of their
-  traffic, and which reservation a join reaches: who talks to whom, though
+  traffic, how many ids a client parks (in steps of 16), and which id a join reaches: who talks to whom, though
   not by identity. At a public relay the parked client's key is fresh, so it
   is not linked to an identity. At a contact relay the parked client is the
   relay owner's contact, who already knows them. The joiner always uses a
@@ -234,53 +251,38 @@ floods appear (T04 section 11). Neither is implemented.
 - **A network observer** next to the relay can correlate the two
   connections by timing (T04 residual risk; not addressed in the MVP).
 - **The relay cannot** read or alter the chat, impersonate either side
-  (pinned handshake), or reach a reservation without its id.
+  (pinned handshake), or learn which contact an id stands for.
 
 ## Tests (`live-relay`, real localhost TCP)
 
-| Test | What it checks |
+| Modules | What they check |
 |---|---|
-| codec | strict decoding, including oversized and empty DATA |
-| rid | determinism; separation by epoch, relay and capability |
-| entry | round trips, including IPv6; malformed entries refused |
-| circuit | 40000 bytes intact one way, a reply the other way, the reservation consumed, the close propagated |
-| refusals | unknown id; a reservation joined twice; a wrong relay key fails the handshake |
-| policy | a stranger may not park; anyone with the id may join |
-| newest wins | the newer reservation takes over the id |
-| per-key quota | parked connections per client key are capped |
-| expiry | the reservation ends at its lifetime |
-| byte budget | a DATA frame beyond the budget is not forwarded and the circuit ends (a budget spent across several frames is not tested yet) |
-| first-message deadline | a silent connection is closed |
-| pinned handshake | the real PQXDH/pinned handshake succeeds through a circuit; a pin to another identity fails |
-| shutdown wakes the reader | from another thread, `shutdownChannel` wakes a reader blocked in `recvMsg` with the end of the stream, its next send fails, the peer sees the end of the stream, the socket stays open until its owner's `closeChannel` closes it (the rule of 2026-12-19 above) |
+| `LiveRelay` | rid, entries, circuits, refusals, policy, byte budget, deadlines, pinned handshake, shutdown waking a reader |
+| `RelayCodec` | strict decoding of every message, the version byte |
+| `RelayClose` | closing never hangs behind a blocked send |
+| `RelayMeeting` | the tables: newest wins, the limits of waiting joins, expiry against accept |
+| `RelayServe` | lost and taken-over connections, late and stalled peers, stopping, HELPERS, refused first messages |
+| `RelayPublish`, `LiveRelayLimits` | publication; the connection places |
 
 ## Client tests (`relay-runtime`, real identity stores and TCP)
 
-- Bob parks for his slot with Alice, and his presence names the relay.
-- Alice reaches Bob only through the relay, with a session on each side.
-- Bob parks again after the join.
-- Carol, holding the slot's capability, is refused by Bob's contact
-  binding.
-- A pin to another identity fails.
-- Carol's relay for contacts is offered in her presence. A stranger may
-  not park there; her verified contact may, with his identity key.
+- Bob parks for his slot with Alice, and his presence names the relay; Alice
+  reaches Bob only through the relay, with a session on each side.
+- One parked connection for any number of contacts; a contact added, and the
+  next epoch, change the list on the same connection; two joins at once.
+- A lock closes the parked connection; a stop ends a join still in its
+  handshake; a restarted relay is parked at again; two silent joins on an id
+  do not shut out another contact.
+- Carol, holding the slot's capability, is refused by Bob's contact binding.
+  A pin to another identity fails.
+- Carol's relay for contacts is offered in her presence. A stranger may not
+  park there; her verified contact may, with his identity key.
+- A relay of another version: the app says that an update is needed.
+- The card's slot: nothing parked with requests none; a stranger without the
+  card refused; the request arrives by card, also in relay-only; blocking
+  and accepting.
 
-Hints travel in presence over the DHT in `presence-sync` (direct endpoints
-and a relay; the rendezvous leg carries the direct endpoints only).
-
-The card's slot (A5, `testCardSlot`, relay on 19451):
-
-- requests none (the default): a card alone parks nothing; requests card:
-  the card's slot, padded to 16, with no contact, at the configured relay;
-- a stranger holding the slot's capability but not the card (a random
-  knock) is refused and no request appears;
-- a relay-only holder without a relay is refused with a status; with the
-  relay configured, in relay-only on both sides, the request arrives by
-  card, out of the session list, and the holder's row is pending with the
-  card's token;
-- blocking a card request closes it, and the blocked key gets none again;
-- accepting makes the holder's row accepted through the circuit; the slot
-  is parked again after the joins.
+Hints travel in presence over the DHT in `presence-sync`.
 
 ## Public relay mode (item 4)
 
@@ -312,9 +314,8 @@ T04 section 13).
   > 6) and use one only after the user adds it; the handshake checks the
   key the entry names.
 - **Policy:** `RelayPublic`, with the default limits.
-- **Limits for strangers.** The per-key limit gives no protection here,
-  since parked clients use fresh keys; the per-address and global limits
-  are what bound a stranger. A proof of work on RESERVE is not
+- **Limits for strangers.** Parked clients use fresh keys; the per-address and global limits
+  are what bound a stranger. A proof of work on PARK is not
   implemented (T04 section 11: only if floods appear).
 - **Tests** (`relay-runtime`):
   - arguments;
@@ -400,13 +401,13 @@ slot"; review R03). Design and code:
   it) used with the rid derivation above: `rid = deriveRid C_card relayKey
   epoch`. **A T04 value open for review.** A holder joins it and knocks
   with the card; the relay learns what it learns of any circuit.
-- **Parking** (`RuntimeRelay.reconcile`, `cardParkInputs`): with requests
+- **Parking** (`App/RelayPark.hs`, `cardParkInputs`): with requests
   set to card and a card made, at each relay the user configured (never
   one a contact offered: a decoy takes the slot's place there, so the
   count stays the same), with a fresh key, counted in the padding
   (`paddedSlotCount (contacts + 1)`). Replanned at once when a card is
   made (`nudgeRelayRuntime` from the card prompt).
-- **Accepting** (`acceptCardRelayed`): the handshake under the current
+- **Accepting** (`acceptCard` in `App/RelayPark.hs`): the handshake under the current
   card's knock alone; a circuit of a replaced card meets no entry. Then
   `Network.Listener.inboundDecision`, the listener's rule (blocked key
   refused, contact a session, else a request when requests are set to
@@ -420,7 +421,7 @@ slot"; review R03). Design and code:
   configured; relay-only joins only its own; direct only joins none. The
   circuit's handshake is the card's knock, pinned to the card's keys.
 - **Residual:** a card holder can park in the card's slot too (newest
-  reservation wins): denial of service against the owner by someone the
+  PARK wins): denial of service against the owner by someone the
   owner gave the card, never impersonation (threat model A66).
 
 ## Limits of the client integration
@@ -433,8 +434,10 @@ slot"; review R03). Design and code:
   holder only at the relays the record names or the holder configured:
   two relay-only users meet at a relay both configured (none is shared by
   default until A6's replaceable defaults exist).
-- **At a contact's relay, at most 64 contacts per client** (its per-key
-  limit), since we park there with our identity key.
+- **One list holds at most 240 ids**; with more contacts the app says how
+  many cannot reach the user through a relay.
+- **Relays that contacts offer are still parked at**, with the identity key;
+  STEP-1.md section 2 (own relay) removes that and is not built yet.
 - **A contact relay that is not reachable** is offered but cannot help.
   The offer uses the first advertised host.
 - **The relay for contacts gets a new relay key at every start** (or change

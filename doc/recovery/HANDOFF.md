@@ -4,7 +4,7 @@ For whoever continues the work. Every commit that changes the state (a result, a
 started or finished) updates sections 2 and 3. This page is a map, not evidence. The full history up to
 2026-12-25 is in [the attic](../../attic/doc/recovery/HANDOFF-2026-12-25.md).
 
-Last updated: 2026-12-27.
+Last updated: 2026-12-28.
 
 ## 0. Read first
 
@@ -205,21 +205,21 @@ round). Fixes follow 10d: part R in `build/test-tmp/interface-round/ui-round.md`
 
 | Part | State |
 |---|---|
-| A1, A2 relay protocol 2, relay side | drafted and reviewed, **not compiled** |
-| A3 app side: parking and joining moved to `App/` | drafted and reviewed, **not compiled**; next to go in, with A1 and A2 |
-| B1 entry code, choice of the own relay, store payload 11 | **on `main`** with C1: build without warnings, 34 affected suites and the fast checks passed, five rules broken on purpose were each noticed; **the full `./uv test`, strict profile and lab have not run**. No screen reads an entry code yet (B2) |
+| A1, A2, A3 relay protocol 2; parking and joining moved to `App/` | **on `main`**: build without warnings, the full `./uv test` (13 of 13 shards) and the fast checks passed; five rules broken on purpose were each noticed; **strict profile and lab have not run**. Relays of the former protocol cannot be reached, and the app does not say why |
+| B1 entry code, choice of the own relay, store payload 11 | **on `main`** with C1: build without warnings, 34 affected suites and the fast checks passed, five rules broken on purpose were each noticed; the full `./uv test` passed with A1 to A3 on top; **strict profile and lab have not run**. No screen reads an entry code yet (B2) |
 | C1 card version 3, decision to accept at once | **on `main`**; `App/CardDecision.hs` is not wired in and a card's relays are not dialled yet (C2) |
-| D reconnecting | drafted and reviewed, **not compiled** |
+| D reconnecting | drafted and reviewed, **not compiled**; next to go in |
 | F server guide, service file, lab scenarios | drafted and reviewed, **no command tried yet** |
-| B2, C2, E | open |
+| B2, C2, E (own relay and entry code, cards and waiting, screens) | drafted and reviewed, **not compiled**; `open.md` beside each draft holds the lead's decisions |
 
 A card now needs a relay or an advertised address; before, one with neither could work through the DHT. Until B2 gives
 every app its own relay, a user with neither cannot make a card: the app says so.
 
-The drafts are local, in `build/test-tmp/step1/{a1,a3,d,f}/` with a `wiring.md` each (`merge.md`: how a1 and a3 go onto the
-tree); if they are missing, STEP-1.md is enough to write them again. A1, A2 and A3 go in together, then D, then F. Between the parts come the fixes of part R above. A fault of
-the present relay code found in the review goes away with A1: closing a connection waits behind a send that a stalled peer blocks,
-so Lock or Quit can hang.
+The drafts are local, in `build/test-tmp/step1/{d,b2,c2,e,f}/` with a `wiring.md` each; if they are missing, STEP-1.md is
+enough to write them again. Order: D, B2, C2, E, F, each compiled, tested, reviewed and committed by itself. They were written
+before A1 to A3 went in, so compare their base files first. Between the parts come the fixes of part R above.
+Open of A1 to A3: no test times the 3 s bound on Lock and Quit; the option `relay_helpers` does not exist yet and every relay
+names no helpers (F); the app still parks at relays offered by contacts (B2 removes it).
 
 **Checks of 13df76ef (10c):** `./uv build` and 12 of 13 shards of the full `./uv test` passed; `security` failed because suite `fuzz` went
 over its 600 s. It was slow, not stuck: ML-KEM took 418 s against 208 s in an earlier run, at load 14 to 24, with the code

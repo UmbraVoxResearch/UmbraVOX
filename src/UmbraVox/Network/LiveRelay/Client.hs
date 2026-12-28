@@ -1,47 +1,63 @@
 -- SPDX-License-Identifier: Apache-2.0
--- | Live relay client (T04 package 1, MVP item 2).
+-- | Live relay client (protocol 2).
 --
--- 'relayReserve' parks a connection at a relay under a rendezvous id and
--- 'awaitCircuit' waits until a contact joins it; 'relayJoin' joins one.
--- Either side then holds a 'RelayCircuit', an ordinary transport over
--- which the pinned end-to-end chat handshake runs unchanged, so the relay
--- only ever forwards ciphertext it cannot read.
+-- 'openPark' and 'runPark' hold one connection parked at a relay under a list
+-- of rendezvous ids; when a contact joins one, 'relayAccept' opens the second
+-- connection for it.  'relayJoin' joins a parked contact.  Either side then
+-- holds a 'RelayCircuit', an ordinary transport over which the pinned
+-- end-to-end chat handshake runs unchanged, so the relay only ever forwards
+-- ciphertext it cannot read.
 --
--- The relay itself is authenticated by its static key (Noise IK against
--- the key of the configured entry).  A joiner always uses a fresh key, so
--- the relay learns nothing about who joins beyond the address.
+-- The relay itself is authenticated by its static key (Noise IK against the
+-- key of the configured entry).  A joiner and an acceptor use a fresh key.
 module UmbraVox.Network.LiveRelay.Client
     ( RelayError(..)
-    , Reservation
-    , reservationSeconds
-    , relayReserve
-    , awaitCircuit
-    , cancelReservation
+      -- * The parked connection
+    , Park
+    , ParkEvents(..)
+    , ParkTiming(..)
+    , defaultParkTiming
+    , openPark
+    , runPark
+    , setParkedIds
+    , askHelpers
+    , stopPark
+      -- * Circuits
+    , relayAccept
     , relayJoin
-    , relayPublish
     , RelayCircuit
+      -- * Publishing
+    , relayPublish
     , relayResponseTimeoutUs
+    , relayJoinTimeoutUs
     , relayHandshakeFailures
     ) where
 
-import Control.Concurrent.MVar (MVar, newMVar, withMVar)
-import Control.Exception (SomeException, finally, onException, try)
+import Control.Concurrent (ThreadId, forkIOWithUnmask, killThread, threadDelay)
+import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVar, writeTVar)
+import Control.Exception
+    (SomeException, bracket, bracketOnError, finally, mask_, onException, try)
+import Control.Monad (forever, void, when)
+import Data.Bits (shiftL, (.|.))
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
+import Data.Maybe (isNothing)
+import GHC.Clock (getMonotonicTime)
 import System.IO.Unsafe (unsafePerformIO)
-import Data.Word (Word32)
 import System.Timeout (timeout)
 
 import UmbraVox.Crypto.ConstantTime (constantEq)
+import UmbraVox.Crypto.Random (randomBytes)
 import UmbraVox.Protocol.Encoding (renderHostPort)
 import UmbraVox.Network.DHT.Record (recordMaxSize)
 import UmbraVox.Network.DHT.Transport (DHTNodeIdentity(..), genNodeIdentity)
+import UmbraVox.Network.LiveRelay.Circuit (RelayCircuit, circuitOf)
 import UmbraVox.Network.LiveRelay.Protocol
-import UmbraVox.Network.Noise (noiseHandshakeInitiatorWhy)
+import UmbraVox.Network.Noise (noiseHandshakeInitiatorWhyWith)
 import UmbraVox.Network.Transport (connectWithTimeoutUs)
-import UmbraVox.Network.TransportClass (AnyTransport(..), TransportHandle(..), anyClose)
+import UmbraVox.Network.TransportClass (AnyTransport(..), anyClose)
 
 -- | Why a relay operation failed.
 data RelayError
@@ -55,20 +71,11 @@ data RelayError
 relayResponseTimeoutUs :: Int
 relayResponseTimeoutUs = 10 * 1000000
 
--- | A connection parked at a relay.
-data Reservation = Reservation
-    { rvChannel :: !Channel
-    , rvSeconds :: !Word32
-    , rvLabel   :: !String
-    }
+-- | Bound on a whole join, from the first connect to CONNECTED.
+relayJoinTimeoutUs :: Int
+relayJoinTimeoutUs = 20 * 1000000
 
--- | How long the relay holds the reservation.
-reservationSeconds :: Reservation -> Word32
-reservationSeconds = rvSeconds
-
--- | Connect and authenticate the relay.  The static key pair is ours:
--- our identity's X25519 key at a relay that serves our contacts, a fresh
--- key otherwise.
+-- | Connect and authenticate the relay with the given static key pair.
 openRelay :: RelayEntry -> (ByteString, ByteString) -> IO (Either RelayError Channel)
 openRelay entry (sec, pub) = do
     r <- trySync (connectWithTimeoutUs relayResponseTimeoutUs (reHost entry) (rePort entry))
@@ -78,7 +85,7 @@ openRelay entry (sec, pub) = do
             let t = AnyTransport tcp
                 trust k = pure (constantEq k (reKey entry))
             hs <- timeout relayResponseTimeoutUs
-                (trySync (noiseHandshakeInitiatorWhy sec pub (reKey entry) trust t))
+                (trySync (noiseHandshakeInitiatorWhyWith relayPrologue sec pub (reKey entry) trust t))
                 `onException` anyClose t
             case hs of
                 Just (Right (Right ns)) -> Right <$> newChannel t ns (reKey entry)
@@ -91,9 +98,13 @@ openRelay entry (sec, pub) = do
                     _ <- try (anyClose t) :: IO (Either SomeException ())
                     pure (Left RelayHandshakeFailed)
 
--- | Why this process's handshakes with relays failed, by reason (the
--- live-relay finding of 2026-12-18, TODO list E: printed by the tests when
--- a round fails).  Kept in memory, never logged or sent.
+openFresh :: RelayEntry -> IO (Either RelayError Channel)
+openFresh entry = do
+    fresh <- genNodeIdentity
+    openRelay entry (niSecret fresh, niPublic fresh)
+
+-- | Why this process's handshakes with relays failed, by reason (printed by
+-- the tests when a round fails).  Kept in memory, never logged or sent.
 relayHandshakeFailures :: IO (Map.Map String Int)
 relayHandshakeFailures = readIORef handshakeFailureCounts
 
@@ -105,61 +116,187 @@ noteHandshakeFailure :: String -> IO ()
 noteHandshakeFailure why =
     atomicModifyIORef' handshakeFailureCounts (\m -> (Map.insertWith (+) why 1 m, ()))
 
--- | Send one request and read the answer within the response bound.
-request :: Channel -> RelayMsg -> IO (Maybe RelayMsg)
-request ch msg = do
-    ok <- sendMsg ch msg
-    if not ok then pure Nothing else do
-        r <- timeout relayResponseTimeoutUs (recvMsg ch)
-        pure (maybe Nothing id r)
+------------------------------------------------------------------------
+-- The parked connection
+------------------------------------------------------------------------
 
--- | Park a connection under @rid@.
-relayReserve :: RelayEntry -> (ByteString, ByteString) -> ByteString
-             -> IO (Either RelayError Reservation)
-relayReserve entry keys rid
-    | BS.length rid /= ridLen = pure (Left RelayProtocolError)
-    | otherwise = do
-        eCh <- openRelay entry keys
-        case eCh of
-            Left e -> pure (Left e)
-            Right ch -> do
-                answer <- request ch (Reserve rid)
-                case answer of
-                    Just (Reserved secs) -> pure (Right (Reservation ch secs (label entry)))
-                    other -> do
-                        closeChannel ch
-                        pure (Left (refusal other))
+-- | What a parked connection reports.
+data ParkEvents = ParkEvents
+    { peParked   :: IO ()
+      -- ^ the list holds (after 'openPark' and each 'setParkedIds')
+    , peIncoming :: ByteString -> ByteString -> IO ()
+      -- ^ id and token: somebody joined.  Runs in its own unmasked thread,
+      -- at most two at once for one id; its place is held until it returns.
+    , peHelpers  :: [HelperEntry] -> IO ()
+    }
 
--- | Wait until a contact joins the reservation.  'Nothing' when the relay
--- ends it (expiry, replacement, shutdown) or sends anything but INCOMING.
-awaitCircuit :: Reservation -> IO (Maybe AnyTransport)
-awaitCircuit rv = do
-    m <- recvMsg (rvChannel rv) `onException` closeChannel (rvChannel rv)
+-- | Seconds.
+data ParkTiming = ParkTiming
+    { ptPingSeconds   :: !Double  -- ^ between pings
+    , ptSpreadSeconds :: !Double  -- ^ each ping up to this much earlier or later
+    , ptSilentSeconds :: !Double  -- ^ without a message: the connection is lost
+    , ptAnswerSeconds :: !Double  -- ^ for the first PARKED
+    } deriving stock (Eq, Show)
+
+defaultParkTiming :: ParkTiming
+defaultParkTiming = ParkTiming 75 15 180 10
+
+-- | A connection parked at a relay.
+data Park = ParkConn
+    { pkChannel   :: !Channel
+    , pkAccepting :: !(TVar (Map.Map ByteString Int))  -- ^ running, by id
+    }
+
+-- | As the relay's own limits: one id never takes the places of another.
+maxAccepting, maxAcceptingPerId :: Int
+maxAccepting = 16
+maxAcceptingPerId = 2
+
+-- | Whether the relay would accept this list.
+parkable :: [ByteString] -> Bool
+parkable ids = decodeRelayMsg (encodeRelayMsg (Park ids)) == Just (Park ids)
+
+-- | Connect and send the first list.  'peParked' of 'runPark' says when it
+-- holds.
+openPark :: RelayEntry -> (ByteString, ByteString) -> [ByteString] -> IO (Either RelayError Park)
+openPark entry keys ids
+    | not (parkable ids) = pure (Left RelayProtocolError)
+    | otherwise = openRelay entry keys >>= \case
+        Left e -> pure (Left e)
+        Right ch -> do
+            sent <- sendFirstMsg ch (Park ids) `onException` closeChannel ch
+            if not sent then closeChannel ch >> pure (Left RelayProtocolError) else
+                Right . ParkConn ch <$> newTVarIO Map.empty
+
+-- | Replace the list.  'False' when it is not a valid list or was not sent.
+setParkedIds :: Park -> [ByteString] -> IO Bool
+setParkedIds park ids
+    | parkable ids = sendMsg (pkChannel park) (Park ids)
+    | otherwise = pure False
+
+-- | Ask for other relays; the answer comes to 'peHelpers'.
+askHelpers :: Park -> IO Bool
+askHelpers park = sendMsg (pkChannel park) Helpers
+
+-- | End the connection from any thread; 'runPark' then returns.
+stopPark :: Park -> IO ()
+stopPark = shutdownChannel . pkChannel
+
+data Watch = Watch
+    { wtHeard  :: !(IORef Double)
+    , wtParked :: !(IORef Bool)
+    }
+
+-- | Read the parked connection until it is lost, refused or stopped, with
+-- pings and a silence limit beside it.  Closes it.  Call once.
+runPark :: Park -> ParkTiming -> ParkEvents -> IO RelayError
+runPark park timing events = do
+    start <- getMonotonicTime
+    watch <- Watch <$> newIORef start <*> newIORef False
+    bracket (forkUnmasked (pinger park timing)) killThread (\_ ->
+        bracket (forkUnmasked (watchdog park timing watch start)) killThread (\_ ->
+            readPark park watch events))
+        `finally` closeChannel (pkChannel park)
+
+-- | A thread with exceptions unmasked, whatever the caller's state, so that
+-- 'timeout' and 'killThread' work in it.
+forkUnmasked :: IO () -> IO ThreadId
+forkUnmasked act = forkIOWithUnmask (\unmask -> unmask act)
+
+pinger :: Park -> ParkTiming -> IO ()
+pinger park timing = forever $ do
+    r <- randomBytes 4
+    let part = fromIntegral (BS.foldl' (\a b -> (a `shiftL` 8) .|. fromIntegral b) (0 :: Int) r)
+            / 4294967295 :: Double
+        wait = ptPingSeconds timing + ptSpreadSeconds timing * (2 * part - 1)
+    threadDelay (round (wait * 1000000))
+    void (sendMsg (pkChannel park) Ping)
+
+-- | Shuts a lost connection down, which also frees a ping blocked in it.  The
+-- reader itself is never interrupted: a frame cut in half ends the session.
+watchdog :: Park -> ParkTiming -> Watch -> Double -> IO ()
+watchdog park timing watch start = do
+    threadDelay 1000000
+    t <- getMonotonicTime
+    heard <- readIORef (wtHeard watch)
+    parked <- readIORef (wtParked watch)
+    let silent = t - heard > ptSilentSeconds timing
+        unanswered = not parked && t - start > ptAnswerSeconds timing
+    if silent || unanswered
+        then shutdownChannel (pkChannel park)
+        else watchdog park timing watch start
+
+readPark :: Park -> Watch -> ParkEvents -> IO RelayError
+readPark park watch events = do
+    m <- recvMsg (pkChannel park)
+    getMonotonicTime >>= writeIORef (wtHeard watch)
     case m of
-        Just Incoming -> Just <$> circuitOf (rvChannel rv) (rvLabel rv)
-        _ -> do
-            closeChannel (rvChannel rv)
-            pure Nothing
+        Nothing -> pure (RelayUnreachable "connection lost")
+        Just msg -> parkMessage park watch events msg >>= \case
+            Nothing -> readPark park watch events
+            Just why -> pure why
 
-cancelReservation :: Reservation -> IO ()
-cancelReservation = closeChannel . rvChannel
+-- | 'Nothing' to go on reading.
+parkMessage :: Park -> Watch -> ParkEvents -> RelayMsg -> IO (Maybe RelayError)
+parkMessage park watch events msg = case msg of
+    Parked -> writeIORef (wtParked watch) True >> peParked events >> pure Nothing
+    Incoming rid token -> incoming park events rid token >> pure Nothing
+    Pong -> pure Nothing
+    HelpersAre entries -> peHelpers events entries >> pure Nothing
+    -- HELPERS asked too soon; the connection stays.
+    Refused RefuseQuota -> pure Nothing
+    Refused why -> pure (Just (RelayRefusedWith why))
+    _ -> pure (Just RelayProtocolError)
 
--- | Join the connection parked under @rid@, with a fresh key.
-relayJoin :: RelayEntry -> ByteString -> IO (Either RelayError AnyTransport)
-relayJoin entry rid
-    | BS.length rid /= ridLen = pure (Left RelayProtocolError)
-    | otherwise = do
-        ephemeral <- genNodeIdentity
-        eCh <- openRelay entry (niSecret ephemeral, niPublic ephemeral)
-        case eCh of
-            Left e -> pure (Left e)
-            Right ch -> do
-                answer <- request ch (Connect rid)
-                case answer of
-                    Just Connected -> Right <$> circuitOf ch (label entry)
-                    other -> do
-                        closeChannel ch
-                        pure (Left (refusal other))
+incoming :: Park -> ParkEvents -> ByteString -> ByteString -> IO ()
+incoming park events rid token = mask_ $ do
+    room <- atomically $ do
+        running <- readTVar (pkAccepting park)
+        let ok = sum running < maxAccepting && Map.findWithDefault 0 rid running < maxAcceptingPerId
+        when ok (writeTVar (pkAccepting park) (Map.insertWith (+) rid 1 running))
+        pure ok
+    when room $ void $ forkIOWithUnmask $ \unmask ->
+        unmask (peIncoming events rid token)
+            `finally` atomically (modifyTVar' (pkAccepting park) (Map.update fewer rid))
+  where
+    fewer n = if n > 1 then Just (n - 1) else Nothing
+
+------------------------------------------------------------------------
+-- Circuits
+------------------------------------------------------------------------
+
+-- | Send the first message on a new connection and wait for CONNECTED, all
+-- within @us@.  On any other end the connection is closed.
+toCircuit :: Int -> RelayEntry -> RelayMsg -> IO (Either RelayError AnyTransport)
+toCircuit us entry first = do
+    r <- timeout us $ openFresh entry >>= \case
+        Left e -> pure (Left e)
+        Right ch -> bracketOnError (pure ch) closeChannel $ \_ -> do
+            sent <- sendFirstMsg ch first
+            answer <- if sent then recvMsg ch else pure Nothing
+            case answer of
+                Just Connected -> Right <$> circuitOf ch (label entry)
+                other -> do
+                    closeChannel ch
+                    pure (Left (refusal other))
+    pure (maybe (Left (RelayUnreachable "timed out")) id r)
+
+-- | The second connection for an INCOMING.
+relayAccept :: RelayEntry -> ByteString -> IO (Either RelayError AnyTransport)
+relayAccept entry token
+    | BS.length token /= tokenLen = pure (Left RelayProtocolError)
+    | otherwise = toCircuit relayResponseTimeoutUs entry (Accept token)
+
+-- | Join the first of 1 to 'connectMax' ids that is parked.
+relayJoin :: RelayEntry -> [ByteString] -> IO (Either RelayError AnyTransport)
+relayJoin entry ids
+    | isNothing (decodeRelayMsg (encodeRelayMsg (Connect ids)))
+      || any ((/= ridLen) . BS.length) ids = pure (Left RelayProtocolError)
+    | otherwise = toCircuit relayJoinTimeoutUs entry (Connect ids)
+
+------------------------------------------------------------------------
+-- Publishing
+------------------------------------------------------------------------
 
 -- | Give one signed record to the relay to publish (D22-08), with @keys@ as
 -- our handshake key pair (a fresh one, so that the relay learns no identity).
@@ -177,13 +314,15 @@ relayPublish entry keys record stillAllowed
             case eCh of
                 Left e -> pure (Left e)
                 Right ch -> do
-                    answer <- (do
-                        allowed <- stillAllowed
-                        if allowed then request ch (Publish record) else pure Nothing)
-                        `finally` closeChannel ch
+                    answer <- publishOn ch `finally` closeChannel ch
                     pure $ case answer of
                         Just Published -> Right ()
                         other -> Left (refusal other)
+  where
+    publishOn ch = do
+        allowed <- stillAllowed
+        sent <- if allowed then sendFirstMsg ch (Publish record) else pure False
+        if sent then maybe Nothing id <$> timeout relayResponseTimeoutUs (recvMsg ch) else pure Nothing
 
 refusal :: Maybe RelayMsg -> RelayError
 refusal (Just (Refused r)) = RelayRefusedWith r
@@ -191,57 +330,3 @@ refusal _ = RelayProtocolError
 
 label :: RelayEntry -> String
 label entry = "relay:" ++ renderHostPort (reHost entry) (rePort entry)
-
-------------------------------------------------------------------------
--- Circuit transport
-------------------------------------------------------------------------
-
--- | One side of an open circuit.  'thSend' splits into DATA frames;
--- 'thRecv' returns exactly the bytes asked for, fewer only at the end of
--- the circuit (any non-DATA message also ends it).
-data RelayCircuit = RelayCircuit
-    { rcChannel :: !Channel
-    , rcBuffer  :: !(IORef ByteString)
-    , rcRecv    :: !(MVar ())
-    , rcLabel   :: !String
-    }
-
-circuitOf :: Channel -> String -> IO AnyTransport
-circuitOf ch lbl = do
-    buf <- newIORef BS.empty
-    lock <- newMVar ()
-    pure (AnyTransport (RelayCircuit ch buf lock lbl))
-
-instance TransportHandle RelayCircuit where
-    thSend rc bytes = mapM_ sendChunk (chunks bytes)
-      where
-        sendChunk c = do
-            ok <- sendMsg (rcChannel rc) (Data c)
-            if ok then pure () else ioError (userError "relay circuit closed")
-        chunks b
-            | BS.null b = []
-            | otherwise = let (h, t) = BS.splitAt maxDataChunk b in h : chunks t
-    -- Exactly @n@ bytes unless the circuit ends first, like the TCP
-    -- transport's 'recv', on which the handshake and session framing rely.
-    thRecv rc n = withMVar (rcRecv rc) $ \() -> go (max 0 n) []
-      where
-        go 0 acc = pure (BS.concat (reverse acc))
-        go remaining acc = do
-            buf <- readIORef (rcBuffer rc)
-            if not (BS.null buf)
-                then do
-                    let (h, t) = BS.splitAt remaining buf
-                    writeIORef (rcBuffer rc) t
-                    go (remaining - BS.length h) (h : acc)
-                else do
-                    m <- recvMsg (rcChannel rc)
-                    case m of
-                        Just (Data bs) -> writeIORef (rcBuffer rc) bs >> go remaining acc
-                        _ -> do
-                            closeChannel (rcChannel rc)
-                            pure (BS.concat (reverse acc))
-    thClose rc = closeChannel (rcChannel rc)
-    -- From another thread: end the circuit for a thread blocked in
-    -- 'thRecv' (it returns what it has); that thread still closes it.
-    thShutdown rc = shutdownChannel (rcChannel rc)
-    thInfo = rcLabel

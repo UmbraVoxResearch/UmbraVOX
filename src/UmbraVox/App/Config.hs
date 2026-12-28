@@ -218,13 +218,13 @@ data AppConfig = AppConfig
     -- at for its contacts (configured; none by default), the port of its
     -- own relay for contacts (off by default), that relay once running and
     -- the entry it offers, offers learned from verified contacts' presence
-    -- (by their Ed25519 key), and the parking workers by (relay key, slot).
+    -- (by their Ed25519 key), and one parking worker per relay.
     , cfgRelayEntries        :: IORef [RelayEntry]
     , cfgBootstrapRun        :: IORef BootstrapRun
     , cfgContactRelayPort    :: IORef (Maybe Int)
     , cfgContactRelay        :: IORef (Maybe (RelayService, RelayEntry))
     , cfgRelayOffers         :: IORef (Map ByteString RelayEntry)
-    , cfgRelayParked         :: IORef (Map (ByteString, ByteString) ThreadId)
+    , cfgRelayParked         :: IORef (Map ByteString ThreadId)
     , cfgRelayThread         :: IORef (Maybe (ThreadId, MVar ()))
       -- ^ the relay runtime's reconcile loop and its nudge (reconcile now)
     , cfgRequestPolicy       :: IORef RequestPolicy
