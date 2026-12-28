@@ -584,7 +584,8 @@ func TestContactScreensMatchSource(t *testing.T) {
 		`modalLabels m = "Close" : map fst (mdActions m)`,
 		`| mdSelected m == Just i = "*[ " ++ label ++ " ]*"`, `| otherwise = "[ " ++ label ++ " ]"`,
 		`KeyTab -> select 1`, `KeyEnter -> maybe (pure ()) (activate close m) (mdSelected m)`)
-	lacks(t, "src/UmbraVox/TUI/Contacts/View.hs", `mdSelected = Nothing, mdClose = pure (), mdJoined = [], mdRows = [] }`)
+	lacks(t, "src/UmbraVox/TUI/Contacts/View.hs",
+		`mdSelected = Nothing, mdClose = pure (), mdEdit = Nothing, mdJoined = [], mdRows = [] }`)
 	lacks(t, "src/UmbraVox/TUI/Input.hs", `'\t'   -> pure KeyTab`, `_ -> modalKey st (closeDialog st) m key`)
 	lacks(t, "src/UmbraVox/TUI/Dialog.hs", `titleSeg = "\x2500 " ++ borderTitle lay (ovTitle ov) ++ " "`,
 		`top = "\x250C" ++ titleSeg`)
@@ -643,7 +644,7 @@ func TestScreenTextsMatchSource(t *testing.T) {
 	checkInputTexts(t)
 	lacks(t, "src/UmbraVox/TUI/RuntimeNetwork.hs", `"Connected #" ++ show sid ++ " to "`,
 		`"Connected to " ++ shortFingerprint fp ++ " via "`)
-	lacks(t, "src/UmbraVox/TUI/Render.hs", `"[via relay "`)
+	lacks(t, "src/UmbraVox/App/Connection.hs", `helperMark = "[1 helper]"`)
 	checkStartupTexts(t)
 	checkNetworkTexts(t)
 }
@@ -718,7 +719,7 @@ func checkStartupTexts(t *testing.T) {
 		}
 	}
 	startup := source(t, "src/UmbraVox/App/Startup.hs")
-	lacks(t, "src/UmbraVox/App/StartFlow.hs", FirstStartText, "Step 2 of 5", "Step 3 of 5", "Step 5 of 5",
+	lacks(t, "src/UmbraVox/App/StartFlow.hs", FirstStartText, `| step == StartScreen = 1`, `IAgain -> press BNext flow`,
 		UnlockText, `"Type a passphrase: six`, `"Type the passphrase again."`, `ChoosePass -> [BBack, BMake, BOwn, BQuit]`,
 		`ChoosePass -> BMake`)
 	// The clients name their identity store in the configuration file

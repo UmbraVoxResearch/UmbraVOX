@@ -117,11 +117,13 @@ func TestUATContactAndCutChecks(t *testing.T) {
 	}
 }
 
-// Only uat-power may reboot; its cut and check lines are shell, and no
+var mayReboot = map[string]bool{"uat-power": true, "helper": true}
+
+// Only uat-power and helper may reboot; its cut and check lines are shell, and no
 // cut line syncs.
 func TestUATPower(t *testing.T) {
 	for n, sc := range tnScenarios {
-		if sc.reboots != (n == "uat-power") {
+		if sc.reboots != mayReboot[n] {
 			t.Errorf("%s reboots: %t", n, sc.reboots)
 		}
 	}

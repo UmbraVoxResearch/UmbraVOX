@@ -157,7 +157,7 @@ relayLifeLongest = 120 * day
 -- most 'maxUnansweredDraws' times in a row.
 firstAnswerWindow, unansweredLimit, maxUnansweredDraws :: Word64
 firstAnswerWindow = 600
-unansweredLimit = 900
+unansweredLimit = 300
 maxUnansweredDraws = 3
 
 ------------------------------------------------------------------------

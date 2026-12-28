@@ -197,6 +197,7 @@ import qualified Test.App.CardDecision as AppCardDecision
 import qualified Test.App.RelayPick as AppRelayPick
 import qualified Test.App.OwnRelay as AppOwnRelay
 import qualified Test.Identity.EntryCode as IdentityEntryCode
+import qualified Test.Network.HelperList as NetworkHelperList
 import qualified Test.Identity.RelayStore as IdentityRelayStore
 import qualified Test.App.CardOneUse as AppCardOneUse
 import qualified Test.App.InviteConnect as AppInviteConnect
@@ -666,6 +667,7 @@ coreSuites =
     , Suite "relay-pick" AppRelayPick.runTests
     , Suite "own-relay" AppOwnRelay.runTests
     , Suite "entry-code" IdentityEntryCode.runTests
+    , Suite "helper-list" NetworkHelperList.runTests
     , Suite "relay-store" IdentityRelayStore.runTests
     , Suite "card-live" AppCardUse.runTests
     , Suite "keep-session" AppKeepSession.runTests
@@ -872,6 +874,7 @@ secureMVPSuites =
     , Suite "relay-pick" AppRelayPick.runTests
     , Suite "own-relay" AppOwnRelay.runTests
     , Suite "entry-code" IdentityEntryCode.runTests
+    , Suite "helper-list" NetworkHelperList.runTests
     , Suite "relay-store" IdentityRelayStore.runTests
     , Suite "card-live" AppCardUse.runTests
     , Suite "keep-session" AppKeepSession.runTests
@@ -946,6 +949,7 @@ coreChatSuites =
     , Suite "relay-pick" AppRelayPick.runTests
     , Suite "own-relay" AppOwnRelay.runTests
     , Suite "entry-code" IdentityEntryCode.runTests
+    , Suite "helper-list" NetworkHelperList.runTests
     , Suite "relay-store" IdentityRelayStore.runTests
     , Suite "card-live" AppCardUse.runTests
     , Suite "keep-session" AppKeepSession.runTests

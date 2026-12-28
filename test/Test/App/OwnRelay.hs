@@ -428,7 +428,7 @@ testEntryCodeParks = withClient "code-parks" $ \st -> do
                     (True, True, True, True, 1) (strict, again, back, longer, asked)
             pure (a && b)
 
--- | The drawn relay of a code is down from the start.  Once its failing is 15
+-- | The drawn relay of a code is down from the start.  Once its failing is 5
 -- minutes old (the stored times are moved back, no clock is waited for), the
 -- next failed try starts a round at once and the client waits at the other.
 -- The loop's own round comes only every 60 s, so the 40 s limit tells them apart.

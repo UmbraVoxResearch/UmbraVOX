@@ -221,6 +221,7 @@ library
       UmbraVox.Network.Protocol
       UmbraVox.Network.LiveRelay.Circuit
       UmbraVox.Network.LiveRelay.Client
+      UmbraVox.Network.LiveRelay.HelperList
       UmbraVox.Network.LiveRelay.Meeting
       UmbraVox.Network.LiveRelay.Places
       UmbraVox.Network.LiveRelay.Protocol
@@ -890,6 +891,7 @@ test-suite umbravox-test
     Test.App.RelayPick
     Test.App.OwnRelay
     Test.Identity.EntryCode
+    Test.Network.HelperList
     Test.Identity.RelayStore
     Test.App.CardUse
     Test.App.KeepSession

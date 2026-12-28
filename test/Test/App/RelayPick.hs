@@ -298,9 +298,9 @@ silentFrom after ns = relayFailed (t0 + after) (key 1) (dcState (at t0 (hear Fro
 testNeverAnswered :: IO Bool
 testNeverAnswered = do
     let st = silentFrom 5 [1, 2]
-        due = t0 + 5 + 900
+        due = t0 + 5 + 300
         d = at due st
-    a <- assertEq "kept until it has failed for 15 minutes" (Just (key 1), Nothing, False)
+    a <- assertEq "kept until it has failed for 5 minutes" (Just (key 1), Nothing, False)
             (drawnKey (dcState (at (due - 1) st)), dcDrew (at (due - 1) st), unansweredDue (env (due - 1)) st)
     b <- assertEq "then the other one of the code, although drawn within 24 hours, and not counted"
             (Just (key 2), Just NeverAnswered, [t0], True)

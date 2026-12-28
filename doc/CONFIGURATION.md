@@ -89,6 +89,7 @@ identity store, contacts or chats.
 | `relay_key_file = PATH` | The relay's key. Created if missing; refused if others can read it. |
 | `relay_port = N` | TCP port. |
 | `relay_host = HOST` | Public name or address shown in the relay's entry. |
+| `relay_helpers = ADDRESS:PORT#KEY,...` | Other relays to name to clients that ask, at most 64. Numeric addresses only; add `#ANNOUNCEKEY` when known. |
 | `relay_announce = on` | List the relay publicly on the discovery network. Needs `relay_host` and `dht_bootstrap`. |
 | `relay_publish = on` | Publish records for the relay's clients without listing the relay. Needs `dht_bootstrap`. Included in `relay_announce`. |
 | `relay_dht_port = N` | Port of the relay's own discovery node (normally 7854). |
@@ -97,6 +98,7 @@ With either of the last two switches the relay also serves the discovery
 network: it answers other nodes, stores their encrypted records and shows them
 its address. The [user guide](USER-GUIDE.md#15-run-a-starting-node-or-a-relay)
 explains how to run a relay or a starting node.
+[Run a helper](RUN-A-HELPER.md) is the step-by-step guide for a server.
 
 ## The passphrase
 

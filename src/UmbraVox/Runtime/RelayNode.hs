@@ -48,6 +48,7 @@ import Data.List (dropWhileEnd)
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word64)
 import System.Directory (doesFileExist)
+import System.IO (BufferMode(..), hSetBuffering, stdout)
 #ifndef mingw32_HOST_OS
 import Data.Bits ((.&.))
 import System.Posix.Files (fileMode, getFileStatus)
@@ -70,7 +71,8 @@ import UmbraVox.Network.DHT.Service
     , startDHTService, stopDHTService )
 import UmbraVox.Network.DHT.Transport
     ( DHTNodeIdentity(..), DHTTransport, dhtSendRPC, genNodeIdentity, mkNodeIdentity )
-import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..), renderRelayEntry)
+import UmbraVox.Network.LiveRelay.HelperList (parseHelperList)
+import UmbraVox.Network.LiveRelay.Protocol (HelperEntry, RelayEntry(..), renderRelayEntry)
 import UmbraVox.Network.LiveRelay.Server
 import UmbraVox.Protocol.Encoding (splitOn)
 
@@ -83,6 +85,7 @@ data RelayNodeConfig = RelayNodeConfig
     , rnDHTPort   :: !Int        -- ^ the relay's DHT listen port
     , rnBootstrap :: ![String]   -- ^ the relay's DHT bootstrap nodes (@host:port#key@)
     , rnEntryCode :: !Bool       -- ^ print an entry code and stop
+    , rnHelpers   :: !String     -- ^ @relay_helpers@ as written ('parseHelperList')
     } deriving stock (Eq, Show)
 
 -- | The relay's defaults: port 7855, the key file required, @<host>@
@@ -91,7 +94,7 @@ defaultRelayNodeConfig :: RelayNodeConfig
 defaultRelayNodeConfig = RelayNodeConfig
     { rnPort = 7855, rnKeyFile = "", rnHost = "<host>"
     , rnAnnounce = False, rnPublish = False, rnDHTPort = defaultDHTPort, rnBootstrap = []
-    , rnEntryCode = False }
+    , rnEntryCode = False, rnHelpers = "" }
 
 relayNodeUsage :: String
 relayNodeUsage = unlines
@@ -110,6 +113,8 @@ relayNodeUsage = unlines
     , "  relay_publish = on (or --relay-publish) runs that DHT node without the listing,"
     , "  to publish clients' records (on already with relay_announce): it needs"
     , "  dht_bootstrap nodes.  Off by default: other DHT nodes see its address."
+    , "  relay_helpers = ADDRESS:PORT#KEY[#ANNOUNCEKEY],... (or --relay-helpers) names"
+    , "  up to 64 other relays to clients that ask; numeric addresses only."
     ]
 
 -- | Parse the arguments after @relay@; the key file is required.
@@ -187,15 +192,18 @@ startRelayNode = startRelayNodeWith (pure Nothing)
 -- clients' records (D22-08); without one they are refused.
 startRelayNodeWith :: IO (Maybe DHTState) -> RelayNodeConfig
                    -> IO (Either String (RelayService, DHTNodeIdentity))
-startRelayNodeWith dht cfg = do
-    eIdent <- loadOrCreateRelayKey (rnKeyFile cfg)
-    case eIdent of
-        Left e -> pure (Left e)
-        Right ident -> do
-            rs <- newRelayServer ident defaultRelayLimits (pure [])
-            setRelayDHT rs dht
-            r <- startRelayService rs (rnPort cfg)
-            pure (fmap (\svc -> (svc, ident)) r)
+startRelayNodeWith dht cfg = case parseHelperList (rnHelpers cfg) of
+    Left e -> pure (Left e)
+    Right helpers -> loadOrCreateRelayKey (rnKeyFile cfg)
+        >>= either (pure . Left) (listenAs dht cfg helpers)
+
+listenAs :: IO (Maybe DHTState) -> RelayNodeConfig -> [HelperEntry] -> DHTNodeIdentity
+         -> IO (Either String (RelayService, DHTNodeIdentity))
+listenAs dht cfg helpers ident = do
+    rs <- newRelayServer ident defaultRelayLimits (pure helpers)
+    setRelayDHT rs dht
+    r <- startRelayService rs (rnPort cfg)
+    pure (fmap (\svc -> (svc, ident)) r)
 
 -- | The entry a relay prints and announces.
 relayEntry :: RelayNodeConfig -> DHTNodeIdentity -> RelayEntry
@@ -314,6 +322,8 @@ announceRound secret entry st transport = do
 -- node cannot start stops (fail closed).
 runRelayNode :: RelayNodeConfig -> IO (Either String ())
 runRelayNode cfg = do
+    -- A service's output goes to a pipe: without this the log stays empty.
+    hSetBuffering stdout LineBuffering
     initCSPRNG
     mapM_ putStrLn reviewNoticeLines
     if rnEntryCode cfg then printEntryCode cfg else serveRelay cfg

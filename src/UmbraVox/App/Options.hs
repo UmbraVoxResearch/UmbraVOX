@@ -77,6 +77,8 @@ data Options = Options
     , optRelayKeyFile       :: Maybe FilePath
     , optRelayPort          :: Maybe Int
     , optRelayHost          :: Maybe String
+    , optRelayHelpers       :: Maybe String
+      -- ^ @relay_helpers@: other relays the relay names to its clients.
     , optRelayAnnounce      :: Maybe Bool
       -- ^ @relay_announce@: the relay announces its entry in the DHT (N1;
       --   off by default, warned about at the start).
@@ -93,7 +95,7 @@ data Options = Options
 noOptions :: Options
 noOptions = Options Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing
     Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing
-    Nothing Nothing Nothing []
+    Nothing Nothing Nothing Nothing []
 
 {-# NOINLINE optionsRef #-}
 optionsRef :: IORef Options
@@ -148,6 +150,9 @@ optionKeys =
     , strKey "relay_key_file" "umbravox relay: the relay key file" (\v o -> o { optRelayKeyFile = v })
     , intKey "relay_port" "umbravox relay: TCP port" (\v o -> o { optRelayPort = v }) 1 65535
     , strKey "relay_host" "umbravox relay: host shown in the entry" (\v o -> o { optRelayHost = v })
+    , strKey "relay_helpers"
+        "umbravox relay: other relays to name, address:port#key[#announcekey],... (numeric, at most 64)"
+        (\v o -> o { optRelayHelpers = v })
     , flagKey "relay_announce"
         "umbravox relay: publish its entry in the DHT (N1; off by default: a listing is public)"
         (\v o -> o { optRelayAnnounce = v })
@@ -355,7 +360,7 @@ configInitText role = unlines $
     roleKeys = case role of
         RoleBootstrap -> ["dht", "dht_bootstrap_node", "advertised_endpoint", "port", "dht_bootstrap"]
         RoleRelay -> ["relay_key_file", "relay_port", "relay_host", "relay_announce", "relay_publish", "relay_dht_port",
-            "dht_bootstrap"]
+            "relay_helpers", "dht_bootstrap"]
     entry n = case lookupKey n of
         Nothing -> []
         Just k -> ["# " ++ okHelp k, okName k ++ " = " ++ off k, ""]

@@ -254,6 +254,7 @@ relayDefaults o = defaultRelayNodeConfig
     { rnPort = maybe 7855 id (optRelayPort o)
     , rnKeyFile = maybe "" id (optRelayKeyFile o)
     , rnHost = maybe "<host>" id (optRelayHost o)
+    , rnHelpers = maybe "" id (optRelayHelpers o)
     , rnAnnounce = optRelayAnnounce o == Just True
     , rnPublish = optRelayPublish o == Just True
     , rnDHTPort = maybe defaultDHTPort id (optRelayDHTPort o)

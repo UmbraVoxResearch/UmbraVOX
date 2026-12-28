@@ -83,8 +83,8 @@ func (t *Term) Startup(passphrase string, timeout time.Duration) error {
 
 // The texts of the start dialogs that the harness waits for.
 const (
-	// FirstStartText is in the title of a new store's first dialog.
-	FirstStartText = "Step 1 of 5"
+	// FirstStartText is on the one screen of a new store's first start.
+	FirstStartText = "Your name (people you invite see it):"
 	// UnlockText is in the dialog of an existing store.
 	UnlockText = "Enter your passphrase."
 )
@@ -100,7 +100,7 @@ func (t *Term) StartupNamed(name, passphrase string, timeout time.Duration) erro
 		return err
 	}
 	if first {
-		err = t.firstStart(name, passphrase, timeout)
+		err = t.firstStart(name, passphrase)
 	} else {
 		err = t.Send(passphrase + "\r")
 	}
@@ -110,25 +110,21 @@ func (t *Term) StartupNamed(name, passphrase string, timeout time.Duration) erro
 	return t.WaitText("F3 Identity", timeout)
 }
 
-// firstStart answers the five steps: each input after the dialog it is for
-// is on screen.  "Type my own" is the button after the chosen one.
-func (t *Term) firstStart(name, passphrase string, timeout time.Duration) error {
-	for _, step := range []struct{ send, then string }{
-		{"\r", "Step 2 of 5"},
-		{name + "\r", "Step 3 of 5"},
-		{"\t\r", "Type a passphrase:"},
-		{passphrase + "\r", "Type the passphrase again."},
-		{passphrase + "\r", "Step 5 of 5"},
-	} {
-		if err := t.Send(step.send); err != nil {
-			return err
-		}
-		if err := t.WaitText(step.then, timeout); err != nil {
-			return err
-		}
+// firstStart fills the one screen. The cursor starts in the passphrase
+// field; the name field is one Shift+Tab back and what is typed there
+// replaces what it holds. Enter on the second passphrase starts.
+func (t *Term) firstStart(name, passphrase string) error {
+	keys := []string{passphrase + "\r", passphrase + "\r"}
+	if name != "" {
+		keys = append([]string{"\x1b[Z", name, "\t"}, keys...)
 	}
-	// No is chosen: nobody may ask yet.
-	return t.Send("\r")
+	for _, k := range keys {
+		if err := t.Send(k); err != nil {
+			return err
+		}
+		t.Settle(300*time.Millisecond, 20*time.Second)
+	}
+	return nil
 }
 
 var bootstrapEntry = regexp.MustCompile(`DHT bootstrap entry: ([0-9.]+:[0-9]+#[0-9a-f]{64})`)

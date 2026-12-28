@@ -85,6 +85,7 @@ uri-link
 card-decision
 relay-pick
 entry-code
+helper-list
 relay-store
 bootstrap-manifest
 bootstrap-runtime

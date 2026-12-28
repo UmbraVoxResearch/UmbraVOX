@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: Apache-2.0
+# UmbraVOX relay ("helper"). Not installed or started by the package:
+# see RUN-A-HELPER.md.
+[Unit]
+Description=UmbraVOX helper (relay)
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+User=umbravox
+Group=umbravox
+StateDirectory=umbravox-helper
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/umbravox-helper
+ExecStart=/opt/umbravox/current/bin/umbravox relay --data /var/lib/umbravox-helper
+Restart=always
+RestartSec=5
+
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+LimitCORE=0
+# The relay holds at most about 1550 connections.
+LimitNOFILE=4096
+MemoryMax=600M
+
+[Install]
+WantedBy=multi-user.target

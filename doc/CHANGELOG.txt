@@ -4,6 +4,10 @@ Interface round (2026-12-25; UNRELEASED)
   from you, pasted by your friend, starts the chat. New: F4 Invitations (with
   Cancel), F4 Connection, the "Not verified yet" line (Ctrl+P), and a message
   when none of the helpers in an entry code can be reached.
+- Running a helper on a server: a guide (doc/RUN-A-HELPER.md) and a service
+  file in the package; the new option relay_helpers names other helpers. The
+  helper's log now appears at once when it runs as a service. A helper from an
+  entry code that never answers gives way to the next one after 5 minutes.
 - The option to relay for your own contacts is removed (Settings, Discovery, 8,
   and relay_for_contacts); apps no longer waited there.
 - After Send Request on a contact card the app keeps trying until they are

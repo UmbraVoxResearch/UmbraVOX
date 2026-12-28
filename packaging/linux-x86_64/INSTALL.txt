@@ -53,6 +53,8 @@ The same package also contains:
   bin/umbravox-headless              headless node
   bin/umbravox relay --key-file PATH public live relay (operator role)
   bin/umbravox config init --role bootstrap|relay   operator configuration
+  share/umbravox/umbravox-helper.service   unit file for a relay on a server
+                                     (not installed; see RUN-A-HELPER.md)
 
 Uninstall
 ---------
