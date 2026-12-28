@@ -8,8 +8,9 @@
 --   that parks only for our verified contacts' keys, offered to them in our
 --   encrypted presence.
 --
--- Nothing runs unless the user configured a relay or relaying for contacts,
--- and nothing is published that the presence settings would not publish.
+-- Nothing runs unless a relay is configured, ticked or known (the own relay,
+-- "UmbraVox.App.OwnRelay") or relaying for contacts is on, and nothing is
+-- published that the presence settings would not publish.
 module UmbraVox.TUI.RuntimeRelay
     ( relayHints
     , publishThroughRelays
@@ -47,7 +48,7 @@ import UmbraVox.App.RelayJoin (Joined, dialCardOwner, dialContact, relayHandshak
 import UmbraVox.App.RelayPark
     ( ParkContext(..), cardParkInputs, paddedSlotCount, parkRelays, parkRetryDelayUs
     , relayRefusedStatus, startParking )
-import UmbraVox.App.Relays (hasRelay, usableRelays)
+import UmbraVox.App.Relays (relayInSight, usableRelays)
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.TUI.RuntimeBootstrap (noticeExpiry)
 import UmbraVox.App.Shutdown (epochCurrent, epochIdentity, networkEpoch, refuseStale, stopRelayRuntime)
@@ -151,8 +152,8 @@ recordRelayOffers cfg c hints
         (e : _) -> atomicModifyIORef' (cfgRelayOffers cfg) (\m -> (Map.insert (scEd25519Public c) e m, ()))
         [] -> atomicModifyIORef' (cfgRelayOffers cfg) (\m -> (Map.delete (scEd25519Public c) m, ()))
 
--- | Start the relay runtime when the user configured a relay or relaying
--- for contacts: our relay for contacts, and the parking at relays
+-- | Start the relay runtime when a relay is in sight ('relayInSight') or
+-- relaying for contacts is on: our relay for contacts, and the parking at relays
 -- ("UmbraVox.App.RelayPark").  Idempotent.
 ensureRelayRuntime :: AppState -> IdentityKey -> IO ()
 ensureRelayRuntime st handed = do
@@ -160,12 +161,12 @@ ensureRelayRuntime st handed = do
     -- The workers and what they accept keep this pair; a lock or an
     -- identity reset starts them again.
     (g, ik) <- epochIdentity cfg handed
-    listed <- hasRelay cfg
+    inSight <- relayInSight cfg
     mPort <- readIORef (cfgContactRelayPort cfg)
     running <- readIORef (cfgRelayThread cfg)
     case running of
         Just _ -> pure ()
-        Nothing -> unless (not listed && mPort == Nothing) $ do
+        Nothing -> unless (not inSight && mPort == Nothing) $ do
             mapM_ (startContactRelay st) mPort
             -- An expiry is said here too: with discovery off no watcher runs.
             let say = nowSeconds >>= noticeExpiry cfg

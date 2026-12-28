@@ -181,9 +181,9 @@ mode: use the text view or Save.
 
 Read this before you exchange cards. **UmbraVOX has no central server and
 stores no messages for you.** Both of you must be running it, unlocked and
-online, at the same time. Discovery and relays are **off** until you turn
-them on, and nobody can connect in to you until you set up one of the ways
-below.
+online, at the same time. Discovery is **off** until you turn it on. A relay
+is used when you set one, or when the app has picked one (section 5.3). Until
+you have one of the ways below, nobody can connect in to you.
 
 | Way | What it needs | What others learn |
 |---|---|---|
@@ -243,15 +243,31 @@ Press F2, **Settings**, use the right arrow to the **Discovery** tab, press
 **7** and enter the relay entry (`host:port#key`, at most four, separated by
 commas). The list is kept in your store. (**8** needs an
 `advertised_endpoint`, see 5.6.) A relay keeps you reachable behind a
-home router. To run one for your own contacts, see **8** on the same tab.
+home router. **8** on the same tab runs a relay for your own contacts, but
+apps of this version no longer wait there.
 **6** lists relays announced on the network. A listing is not trust: anyone
 can announce a relay.
+
+**Your own relay.** If you set no relay, the app picks one from those it knows
+and keeps it, usually for two to four months, or until it has been unreachable
+for a week. It knows relays from an entry code, from other relays, from the
+list in 6 and from the cards and contacts you have. A relay named only by a
+card or a contact is used until another one is known. Relays that such a relay
+tells the app about count no more than it does. So **adding a card that
+names a relay can make the app connect to that relay**, which then sees your
+address. A relay you set yourself always comes first. **Path** "direct only"
+(5.4) uses no relay.
+
+While a relay is in use the app keeps one connection to it, also before you
+have contacts, and asks it now and then for other relays.
 
 ### 5.4 Relay-only and direct only
 
 - **Relay-only** (F5, **2**): contacts connect through your relays only.
   Contacts do not see your address; your relay does. It turns Internet
-  discovery and Find Nearby off and refuses them. It needs a relay first.
+  discovery and Find Nearby off and refuses them. It needs a relay first: one
+  you set, or one the app picked that is not known only from a card or a
+  contact, nor only from such a relay.
 - **Path** (F5, **p**): "direct first, relays as backup" (normal) or "direct
   only (no relay)".
 

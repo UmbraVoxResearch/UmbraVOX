@@ -132,6 +132,8 @@ library
       UmbraVox.App.RelayPark
       UmbraVox.App.Relays
       UmbraVox.App.CardDecision
+      UmbraVox.App.OwnRelay
+      UmbraVox.App.OwnRelayRules
       UmbraVox.App.RelayPick
       UmbraVox.TUI.RuntimeBootstrap
       UmbraVox.TUI.BootstrapApply
@@ -869,6 +871,7 @@ test-suite umbravox-test
     Test.Identity.Cards
     Test.App.CardDecision
     Test.App.RelayPick
+    Test.App.OwnRelay
     Test.Identity.EntryCode
     Test.Identity.RelayStore
     Test.App.CardUse

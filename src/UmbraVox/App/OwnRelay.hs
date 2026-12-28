@@ -1,0 +1,219 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- | The own relay in the running client: what was heard is noted in the
+-- encrypted identity store, the relay is drawn by "UmbraVox.App.RelayPick"
+-- and kept there.  Nothing runs without an open store, so a lock ends it; the
+-- store is written only when something changed.  "UmbraVox.App.Relays" reads
+-- the result.
+module UmbraVox.App.OwnRelay
+    ( Probe(..)
+    , systemProbe
+    , refreshOwnRelay
+    , refreshOwnRelayWith
+    , noteCardRelays
+    , noteHelpers
+    , noteRelayReached
+    , noteRelayFailed
+    , noteRelayFailedWith
+    , takeEntryText
+    , CodeResult(..)
+    ) where
+
+import Control.Exception (IOException, bracket, try)
+import Control.Monad (unless, when)
+import Data.Bits (shiftL, (.|.))
+import Data.ByteString (ByteString)
+import qualified Data.ByteString as BS
+import Data.IORef (readIORef)
+import qualified Data.Map.Strict as Map
+import Data.Time.Clock.POSIX (getPOSIXTime)
+import Data.Word (Word64)
+import qualified Network.Socket as NS
+
+import UmbraVox.App.Config (AppConfig(..), BootstrapRun(..), PathMode(..))
+import UmbraVox.App.OwnRelayRules
+import UmbraVox.App.RelayPick
+import UmbraVox.App.Relays (publicAddressOf, settingsNameRelay, settingsRelayKeys)
+import UmbraVox.App.RuntimeLog (logEvent)
+import UmbraVox.Crypto.Random (randomBytes)
+import UmbraVox.Identity.Bootstrap (AddressClass(..), classifyHost)
+import UmbraVox.Identity.Card (CardRelay(..))
+import UmbraVox.Identity.EntryCode (entryCodeFromText)
+import UmbraVox.Identity.Pin (InvRelay(..))
+import UmbraVox.Identity.Store
+    (IdentityStore, StoredContact(..), identityStoreChangeRelays, identityStoreContacts, identityStoreRelays)
+import UmbraVox.Network.BootstrapPeers (Resolver, systemResolver)
+import UmbraVox.Network.LiveRelay.Client (RelayError)
+import UmbraVox.Network.LiveRelay.Protocol (HelperEntry, RelayEntry(..))
+
+-- | What the decisions ask of the computer.
+data Probe = Probe
+    { prResolve    :: Resolver
+    , prHasNetwork :: IO Bool
+    }
+
+systemProbe :: Probe
+systemProbe = Probe systemResolver systemHasNetwork
+
+-- | Whether there is a route to a public address.  A UDP connect sends
+-- nothing.  The addresses are documentation addresses.
+systemHasNetwork :: IO Bool
+systemHasNetwork = do
+    four <- routed NS.AF_INET (NS.SockAddrInet 9 (NS.tupleToHostAddress (192, 0, 2, 1)))
+    if four then pure True else routed NS.AF_INET6 (NS.SockAddrInet6 9 0 (0x20010db8, 0, 0, 1) 0)
+  where
+    routed family address = either (\(_ :: IOException) -> False) (const True)
+        <$> try (bracket (NS.socket family NS.Datagram NS.defaultProtocol) NS.close (`NS.connect` address))
+
+nowSeconds :: IO Word64
+nowSeconds = floor <$> getPOSIXTime
+
+withStore :: AppConfig -> (IdentityStore -> IO ()) -> IO ()
+withStore cfg act = readIORef (cfgIdentityStore cfg) >>= mapM_ act
+
+-- | Apply @f@ and write, when the difference is worth it.
+change :: AppConfig -> IdentityStore -> (RelayState -> RelayState) -> IO Bool
+change cfg store f = do
+    old <- identityStoreRelays store
+    if not (worthSaving old (f old)) then pure True else
+        identityStoreChangeRelays store f >>= \case
+            Right () -> pure True
+            Left e -> logEvent cfg "relay.state.not_saved" [("reason", show e)] >> pure False
+
+-- | Note what contacts and the DHT name, then draw if the rules say so.
+refreshOwnRelay :: AppConfig -> IO ()
+refreshOwnRelay = refreshOwnRelayWith systemProbe
+
+-- | Note the relays a card names, provisional at most.  Nothing is drawn, looked
+-- up or dialled here: reading a link contacts nobody.
+noteCardRelays :: AppConfig -> [CardRelay] -> IO ()
+noteCardRelays cfg rs = withStore cfg $ \store -> do
+    now <- nowSeconds
+    () <$ change cfg store (applyHints now (contactHints named))
+  where
+    named = [ RelayEntry (crHost r) (fromIntegral (crPort r)) (crKey r) | r <- rs ]
+
+refreshOwnRelayWith :: Probe -> AppConfig -> IO ()
+refreshOwnRelayWith probe cfg = withStore cfg $ \store -> do
+    named <- concatMap (map entryOf . scRelays) <$> identityStoreContacts store
+    fromPresence <- concat . Map.elems <$> readIORef (cfgContactRelays cfg)
+    announced <- maybe [] (either (const []) id) <$> readIORef (cfgAnnouncedRelays cfg)
+    let hints = contactHints (named ++ fromPresence) ++ announcedHints announced
+    now <- nowSeconds
+    dice <- newDice
+    choose <- mayChoose cfg
+    own <- ownKeys cfg
+    st <- identityStoreRelays store
+    first <- roundFor cfg (Round (Env now own (const Nothing)) dice hints choose) st
+    -- Names are looked up only when a relay is about to be drawn.
+    when (dcDrew (roundDecision first st) /= Nothing) $
+        resolveCandidates probe cfg (rdEnv first) (applyHints now hints st)
+    final <- roundFor cfg first st
+    saved <- change cfg store (dcState . roundDecision final)
+    when saved $ mapM_ (\why -> logEvent cfg "relay.own.drawn" [("reason", show why)])
+        (dcDrew (roundDecision final st))
+    when choose $ noteUnresolved probe cfg store
+  where
+    entryOf r = RelayEntry (irHost r) (fromIntegral (irPort r)) (irKey r)
+
+-- | Nothing is drawn while offline, locked or on the direct-only path (names
+-- could not be checked), nor while the settings or ticks name a relay.
+mayChoose :: AppConfig -> IO Bool
+mayChoose cfg = do
+    offline <- readIORef (cfgOffline cfg)
+    locked <- readIORef (cfgLocked cfg)
+    path <- readIORef (cfgPathMode cfg)
+    relayOnly <- readIORef (cfgRelayOnly cfg)
+    named <- settingsNameRelay cfg
+    pure (not offline && not locked && (relayOnly || path /= DirectOnly) && not named)
+
+-- | This app's own relay, which it never uses.
+ownKeys :: AppConfig -> IO [ByteString]
+ownKeys cfg = maybe [] (\(_, e) -> [reKey e]) <$> readIORef (cfgContactRelay cfg)
+
+newDice :: IO Dice
+newDice = do
+    bytes <- randomBytes 16
+    let word = BS.foldl' (\a b -> (a `shiftL` 8) .|. fromIntegral b) 0
+    pure (Dice (word (BS.take 8 bytes)) (word (BS.drop 8 bytes)))
+
+-- | The names looked up so far.
+lookedUp :: AppConfig -> IO (Map.Map String (Maybe String))
+lookedUp cfg = fmap snd . brNames <$> readIORef (cfgBootstrapRun cfg)
+
+-- | The round with the addresses known now.  A name that has no public
+-- address is no candidate; the drawn one stays (a failed lookup is a failure
+-- like any other, 'noteUnresolved').
+roundFor :: AppConfig -> Round -> RelayState -> IO Round
+roundFor cfg r st = do
+    names <- lookedUp cfg
+    own <- ownKeys cfg
+    let noted = applyHints (envNow (rdEnv r)) (rdHints r) st
+        dead = [ krKey k | k <- rsKnown noted, Map.lookup (krHost k) names == Just Nothing
+                         , FromUser `notElem` krSources k, Just (krKey k) /= fmap drKey (rsDrawn noted) ]
+        env = (rdEnv r) { envOwnKeys = own ++ dead, envResolve = \n -> Map.findWithDefault Nothing n names }
+    pure r { rdEnv = env }
+
+resolveCandidates :: Probe -> AppConfig -> Env -> RelayState -> IO ()
+resolveCandidates probe cfg env st =
+    mapM_ (publicAddressOf (prResolve probe) cfg)
+        [ krHost k | k <- pool, classifyHost (krHost k) == Just NamedHost ]
+  where
+    pool = case candidates env st of
+        [] -> provisionalCandidates env st
+        cs -> cs
+
+-- | A drawn name that does not resolve is never dialled, so it fails here.
+noteUnresolved :: Probe -> AppConfig -> IdentityStore -> IO ()
+noteUnresolved probe cfg store = do
+    st <- identityStoreRelays store
+    names <- lookedUp cfg
+    let drawn = [ krKey k | k <- rsKnown st, Just (krKey k) == fmap drKey (rsDrawn st)
+                          , Map.lookup (krHost k) names == Just Nothing ]
+    mapM_ (failedNow probe cfg store) drawn
+
+-- | A HELPERS_ARE answer of @teller@, noted with the teller's standing
+-- ('helperSource'), looked up in the state the change is applied to.
+noteHelpers :: AppConfig -> RelayEntry -> [HelperEntry] -> IO ()
+noteHelpers cfg teller entries = withStore cfg $ \store -> do
+    now <- nowSeconds
+    chosen <- settingsRelayKeys cfg
+    let note st = applyHints now (helperHints (helperSource chosen st (reKey teller)) teller entries) st
+    unless (null entries) $ () <$ change cfg store note
+
+noteRelayReached :: AppConfig -> ByteString -> IO ()
+noteRelayReached cfg key = withStore cfg $ \store -> do
+    now <- nowSeconds
+    () <$ change cfg store (relayReached now key)
+
+noteRelayFailed :: AppConfig -> ByteString -> RelayError -> IO ()
+noteRelayFailed = noteRelayFailedWith systemProbe
+
+-- | Counted only while the computer has a network and the client is online.
+noteRelayFailedWith :: Probe -> AppConfig -> ByteString -> RelayError -> IO ()
+noteRelayFailedWith probe cfg key e =
+    when (countsAsFailure e) $ withStore cfg $ \store -> failedNow probe cfg store key
+
+failedNow :: Probe -> AppConfig -> IdentityStore -> ByteString -> IO ()
+failedNow probe cfg store key = do
+    offline <- readIORef (cfgOffline cfg)
+    locked <- readIORef (cfgLocked cfg)
+    network <- prHasNetwork probe
+    now <- nowSeconds
+    when (network && not offline && not locked) $ () <$ change cfg store (relayFailed now key)
+
+-- | Read a pasted entry code into the stored relays.  Nothing is dialled or
+-- looked up; the caller starts or nudges the relay runtime.
+takeEntryText :: AppConfig -> String -> IO CodeResult
+takeEntryText cfg raw = entryCodeFromText raw >>= \case
+    Left _ -> pure CodeUnreadable
+    Right code -> readIORef (cfgIdentityStore cfg) >>= \case
+        Nothing -> pure CodeNotSaved
+        Just store -> do
+            now <- nowSeconds
+            own <- ownKeys cfg
+            (result, _) <- takeCode now own code <$> identityStoreRelays store
+            case result of
+                CodeTaken _ _ -> do
+                    saved <- change cfg store (snd . takeCode now own code)
+                    pure (if saved then result else CodeNotSaved)
+                _ -> pure result

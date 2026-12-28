@@ -1301,7 +1301,7 @@ privacyOverlayLines st = do
            , ""
            , " IN (listener) " ++ onOff listening
                 ++ "  open only with an advertised endpoint or LAN on; never with relay-only on"
-           , " Relays: " ++ show relays ++ " configured (Settings > Discovery > 7)"
+           , " Relays: " ++ show relays ++ " in use (Settings > Discovery > 7)"
            , " Your card carries your name, public keys, a request code and"
            , "   " ++ show cardAddresses ++ " address(es)."
            , ""

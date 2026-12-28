@@ -46,7 +46,8 @@ relay is drawn among the first four, at most one candidate per network (IPv4 /16
 and source. A relay of a link or contact serves as **provisional** own relay only while no other is known, and is replaced at the first
 other one. Drawn again once when two further sources are first known; else kept 60 to 120 days (random), replaced after 7
 days away, at most one draw in 24 h and three in 30 days. The app never uses itself. Relays a contact offers are no longer used for
-parking.
+parking. A helper stands no higher than the relay that named it (the weaker of HELPERS and that relay's best source; an unknown
+teller counts as a contact), so the relay of a link cannot choose the own relay (D25-78).
 
 ## 3. Entry code
 

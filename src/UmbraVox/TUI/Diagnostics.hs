@@ -20,7 +20,7 @@ import UmbraVox.Chat.Contacts (Contact(..), contactListToList)
 import UmbraVox.Identity.Pin (Fingerprint(..))
 import UmbraVox.Identity.Store (ContactState(..))
 import UmbraVox.TUI.Guides (troubleshooting)
-import UmbraVox.App.Relays (hasRelay, relayCount)
+import UmbraVox.App.Relays (relayCount)
 import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..))
 import UmbraVox.TUI.Contacts.View
 import UmbraVox.TUI.RuntimeNetwork
@@ -45,7 +45,8 @@ openDiagnostics st = do
     sessions <- Map.elems <$> readIORef (cfgSessions cfg)
     -- Only whether it would be published is shown: no name is looked up on
     -- the interface's thread.
-    let someRelay c = (\yes -> [ RelayEntry "" 0 mempty | yes ]) <$> hasRelay c
+    -- Any relay in use is published, also a provisional one.
+    let someRelay c = (\n -> [ RelayEntry "" 0 mempty | n > 0 ]) <$> relayCount c
     card <- cardReachInputsUsing someRelay cfg
     let routes = map (routeText . Just) sessions
         count r = show (length (filter (== r) routes))
@@ -53,7 +54,7 @@ openDiagnostics st = do
         [ "Internet discovery: " ++ netStateText internet
         , "Find Nearby: " ++ netStateText local
         , "Direct connections in: " ++ (if listening then "port open" else "none")
-        , "Relays configured: " ++ show relays
+        , "Relays in use: " ++ show relays
         , "Conversations: " ++ count "direct" ++ " direct, " ++ count "through a relay"
             ++ " through a relay"
         , "Selected conversation: " ++ routeText selected

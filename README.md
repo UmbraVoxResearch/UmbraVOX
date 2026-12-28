@@ -19,9 +19,10 @@ Do not rely on it for anything that could hurt you if it failed.
 - **Contacts by card.** You share a signed contact card as a QR code, text or
   link. Nobody becomes your contact until you accept them, and you can compare
   a safety number to check who they are.
-- **You choose how you are reached.** Discovery on the local network, discovery
-  on the Internet (a distributed hash table) and relays are off until you turn
-  them on.
+- **You choose how you are reached.** Discovery on the local network and
+  discovery on the Internet (a distributed hash table) are off until you turn
+  them on. A relay is used when you set one, or when a contact card you add
+  names one.
 
 Not included in this version: groups, files, voice, message history, offline
 delivery, and moving an identity to another device.

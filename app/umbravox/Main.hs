@@ -477,9 +477,9 @@ runUi flags = do
     -- reported and the preference cleared; it never blocks the session.
     -- The rendezvous presence timer is a no-op without a configured target.
     startUiDiscovery cfg st
-    -- T04 relays (doc/recovery/LIVE-RELAY.md): parking at configured or
-    -- contact-offered relays and our relay for contacts; a no-op unless
-    -- relays or relay_for_contacts is set (or the store holds relays).
+    -- Relays (doc/recovery/LIVE-RELAY.md): parking at the configured relays or
+    -- the own relay, and our relay for contacts; a no-op unless a relay is
+    -- set or known, or relay_for_contacts is set.
     ensureRelayRuntime st identity
     _ <- startChatKeeping defaultKeepTimes st
     -- Ask user about persistence mode before attempting DB download

@@ -66,8 +66,8 @@ runTests = withLoopback $ do
     i <- testRelayKeyRotation
     d <- testRelaySettings
     e <- testNudge
-    f <- assertEq "ids padded to 16 (F9), then steps of 16, at most 240; none without a contact"
-        [0, 16, 16, 32, 32, 240, 240] (map paddedSlotCount [0, 1, 16, 17, 32, 240, 241])
+    f <- assertEq "ids padded to 16 (F9), then steps of 16, at most 240; 16 decoys without a slot"
+        [16, 16, 16, 32, 32, 240, 240] (map paddedSlotCount [0, 1, 16, 17, 32, 240, 241])
     -- WF-05: a refused park waits longer each time, to 60 s, spread.
     f2 <- assertEq "park retry: 2 s doubling to 60 s, from half to one and a half times"
         ([1000000, 2000000, 30000000, 30000000], [3000000, 90000000])
@@ -96,13 +96,17 @@ testNudge = do
             writeIORef (cfgRelayEntries (asConfig bobSt)) [RelayEntry "127.0.0.1" 19447 (niPublic ident)]
             ensureRelayRuntime bobSt bob
             (do
-                -- The loop's first round has found no contact.
-                threadDelay 1000000
-                before <- fst <$> relayCounts rs
-                ok <- addContact bobSt alice aliceFp (BS.replicate 32 5)
-                parked <- idsParked rs (paddedSlotCount 1)
-                assertEq "nothing parked without a contact; the padded 16 within 10 s of verifying it"
-                    (0, True, True) (before, ok, parked))
+                -- The loop's first round has found no contact: decoys only.
+                let entry = RelayEntry "127.0.0.1" 19447 (niPublic ident)
+                    cap = BS.replicate 32 5
+                decoys <- idsParked rs 16
+                before <- idParked entry (Just cap)
+                ok <- addContact bobSt alice aliceFp cap
+                -- Within 10 s: the nudge, not the next 60 s round.
+                parked <- waitFor 10000 (idParked entry (Just cap))
+                still <- idsParked rs (paddedSlotCount 1)
+                assertEq "16 decoys without a contact; a contact is parked for at once, inside the 16"
+                    (True, False, True, True, True) (decoys, before, ok, parked, still))
                 `finally` (stopRelayRuntime (asConfig bobSt) >> stopRelayService svc >> threadDelay 100000)
         _ -> assertEq "setup (store, fingerprint, relay on 19447)" True False
 
@@ -480,17 +484,18 @@ testCardSlot = do
                     writeIORef (cfgRelayEntries carolCfg) [entry]
                     ensureRelayRuntime bobSt bob
                     (`finally` cleanup bobSt aliceSt carolSt svc) $ do
-                        -- Requests none (the default): a card alone parks nothing.
-                        threadDelay 1500000
-                        noneParked <- fst <$> relayCounts rs
-                        -- Requests card: the card's slot, padded to 16.
-                        writeIORef (cfgRequestPolicy bobCfg) RequestsCard
-                        nudgeRelayRuntime bobCfg
-                        parked <- idsParked rs (paddedSlotCount 1)
-                        hints <- relayHints bobCfg
-                        -- A stranger with the slot's capability and no card knock.
                         token <- identityStoreCardToken store
                         mCap <- cardReachCapability token (ikX25519Public bob)
+                        -- Requests none (the default): decoys only, not the card's slot.
+                        decoysOnly <- idsParked rs 16
+                        cardBefore <- idParked entry mCap
+                        -- Requests card: the card's slot, inside the 16.
+                        writeIORef (cfgRequestPolicy bobCfg) RequestsCard
+                        nudgeRelayRuntime bobCfg
+                        cardParked <- waitFor 10000 (idParked entry mCap)
+                        parked <- (cardParked &&) <$> idsParked rs (paddedSlotCount 1)
+                        hints <- relayHints bobCfg
+                        -- A stranger with the slot's capability and no card knock.
                         mBobFp <- fingerprintOf bob
                         carolJoin <- case (mCap, mBobFp) of
                             (Just cap, Just fp) -> joinViaRelays carolSt carol fp cap [entry]
@@ -532,8 +537,8 @@ testCardSlot = do
                         warned <- waitFor 10000 (saidUnverified aliceSt)
                         reparked <- idsParked rs (paddedSlotCount 1)
                         checks <- sequence
-                            [ assertEq "a card without an address; requests none: nothing parked for it"
-                                (0, 0) (nAddresses, noneParked)
+                            [ assertEq "a card without an address; requests none: decoys only, not its slot"
+                                (0, True, False) (nAddresses, decoysOnly, cardBefore)
                             , assertEq "a card request through a relay carries the name" True named
                             , assertEq "requests card: the card's slot parked, padded to 16, with no contact" (True, 16)
                                 (parked, paddedSlotCount 1)

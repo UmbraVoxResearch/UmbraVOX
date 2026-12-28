@@ -116,6 +116,7 @@ lookup-decoys
 lookup-newest
 live-relay
 relay-runtime
+own-relay
 relay-announce
 reach-mode
 dos-mitigation

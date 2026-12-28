@@ -28,7 +28,8 @@ import UmbraVox.Crypto.Random (randomBytes)
 import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.App.KnockKeys (isBlockedFingerprint)
-import UmbraVox.App.Relays (usableRelays)
+import UmbraVox.App.OwnRelay (noteCardRelays, refreshOwnRelay)
+import UmbraVox.App.Relays (namedRelays)
 import UmbraVox.App.Shutdown (lockedRefused)
 import UmbraVox.App.Startup (addPendingContact, syncContactsFromStore)
 import UmbraVox.Identity.Card
@@ -91,15 +92,17 @@ signCardLink st store token dates = do
     pure $ maybe (Left problem)
         (\uri -> Right (uri, length endpoints, cdExpires dates)) (mCard >>= contactCardURI)
 
--- | The relays a card names: those a relay notice tells a contact, leaving
--- out any a card cannot carry.  An announce key is not known yet.
+-- | The relays a card names: those in use (the user's or the own one), a name
+-- as a name, with the announce key when known; those a card cannot carry are
+-- left out.
 cardRelays :: AppConfig -> IO [CardRelay]
 cardRelays cfg = do
-    entries <- usableRelays cfg
+    refreshOwnRelay cfg
+    entries <- namedRelays cfg
     fit <- filterM usableHost (map relay entries)
     pure (take cardMaxRelays (nubBy (\a b -> crKey a == crKey b) fit))
   where
-    relay e = CardRelay (reHost e) (fromIntegral (rePort e)) (reKey e) (BS.replicate 32 0)
+    relay (e, announce) = CardRelay (reHost e) (fromIntegral (rePort e)) (reKey e) announce
     usableHost r = (cardRelaysValid [r] &&) . not <$> refusedCardHost (crHost r)
 
 -- | The UTC day of a card's minute.
@@ -156,6 +159,7 @@ addContactFromCard st ticked raw = do
         case (mCard, mfp) of
             (Just card, Just fp) -> cardDateRefusal card >>= maybe (do
                 r <- addPendingContact (asConfig st) (cardStoredContact (usableCard ticked card) fp)
+                noteCardRelays (asConfig st) (ccRelays card)
                 status st $ either (\e -> "Add contact failed: " ++ show e)
                     (const ("Contact added from a card (pending until accepted): " ++ shortFingerprint fp
                             ++ "; connect to it to send your request")) r) (status st)

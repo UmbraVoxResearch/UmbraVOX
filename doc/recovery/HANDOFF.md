@@ -141,9 +141,11 @@ Last updated: 2026-12-28.
 - **Feature review and new decisions (2026-12-28):** D25-86 to D25-92; [review](FEATURE-REVIEW-2026-12-28.md), [comparison](../COMPARISON.md) with
   15 messengers, [design of the continuous post-quantum renewal](PQ-RATCHET.md) (its steps Q0 and Q1 can start at any time; the
   rest after the first trial version). New order of the steps: [SIMPLE-START.md](SIMPLE-START.md) section 7.
-- **Own relay (part B2) is being tested, not committed.** The review found two faults, corrected in it: a relay could send lists of
-  helpers without being asked, each costing a write of the store; helpers named by a relay known only from an invitation counted as
-  independent, so an inviter could steer the choice of the own relay. Next after it: invitations (C2).
+- **The guest VM died three times (2026-12-28)** after about 20 minutes of a full `./uv test`, in shard `tui-tools`, without a
+  status and without a failed check; `./uv` counted the runs as failed. The computer had a load of 22 to 34 and the guest logged
+  stalls. Not explained; the fourth run (42 minutes) passed.
+- **Quantum renewal, step Q1:** an independent check program in Go is drafted in `build/test-tmp/pq/q1/` (local, not compiled). It
+  showed several wrong rules in the design, now corrected in PQ-RATCHET.md.
 
 ## 3. Next, in order
 
@@ -213,20 +215,22 @@ round). Fixes follow 10d: part R in `build/test-tmp/interface-round/ui-round.md`
 | Part | State |
 |---|---|
 | A1, A2, A3 relay protocol 2; parking and joining moved to `App/` | **on `main`**: build without warnings, the full `./uv test` (13 of 13 shards) and the fast checks passed; five rules broken on purpose were each noticed; **strict profile and lab have not run**. Relays of the former protocol cannot be reached, and the app does not say why |
-| B1 entry code, choice of the own relay, store payload 11 | **on `main`** with C1: build without warnings, 34 affected suites and the fast checks passed, five rules broken on purpose were each noticed; the full `./uv test` passed with A1 to A3 on top; **strict profile and lab have not run**. No screen reads an entry code yet (B2) |
+| B1 entry code, choice of the own relay, store payload 11 | **on `main`** with C1: build without warnings, 34 affected suites and the fast checks passed, five rules broken on purpose were each noticed; the full `./uv test` passed with A1 to A3 on top; **strict profile and lab have not run**. No screen reads an entry code yet (E) |
 | C1 card version 3, decision to accept at once | **on `main`**; `App/CardDecision.hs` is not wired in and a card's relays are not dialled yet (C2) |
 | D reconnecting | **on `main`**: the full `./uv test` passed (13 of 13 shards); after it one fix of the review (the keys of a dropped row are zeroed when it moves into the new one), then 10 affected suites, build and fast checks again. Not tested: coming back through a relay; strict profile and lab. Open for the owner: whether chats come back by themselves after going offline and online again (now: no) |
 | F server guide, service file, lab scenarios | drafted and reviewed, **no command tried yet** |
-| B2, C2, E (own relay and entry code, cards and waiting, screens) | drafted and reviewed, **not compiled**; `open.md` beside each draft holds the lead's decisions |
+| B2 the own relay | **on `main`**: build without warnings, the full `./uv test` (13 of 13 shards) and the fast checks passed; eight rules broken on purpose were each noticed. The review corrected two faults before the commit: relays could send lists of helpers unasked, and an inviter's relay could steer the choice of the own relay. **Strict profile and lab have not run.** No test drives a relay that sends two answers over a connection; adding a card does not start the relay runtime yet (C2) |
+| C2, E (cards and waiting, screens) | C2 merged with the newer tree by hand, E drafted; both reviewed, **not compiled**; `open.md` beside each draft and `c2/lead-notes.md` hold the lead's decisions |
 
-A card now needs a relay or an advertised address; before, one with neither could work through the DHT. Until B2 gives
-every app its own relay, a user with neither cannot make a card: the app says so.
+A card now needs a relay or an advertised address; before, one with neither could work through the DHT. An
+app that knows no relay and has no address cannot make a card: the app says so.
 
 The drafts are local, in `build/test-tmp/step1/{b2,c2,e,f}/` with a `wiring.md` each; if they are missing, STEP-1.md is
-enough to write them again. Order: B2 (next), C2, E, F, each compiled, tested, reviewed and committed by itself. They were written
+enough to write them again. Order: removal of the dead relay offers (`viaOffer`, `bdAtContact`, `cfgRelayOffers`,
+`relay_for_contacts`), C2, E, F, each compiled, tested, reviewed and committed by itself. They were written
 before A1 to A3 and D went in, so compare their base files first. Between the parts come the fixes of part R above.
 Open of A1 to A3: no test times the 3 s bound on Lock and Quit; the option `relay_helpers` does not exist yet and every relay
-names no helpers (F); the app still parks at relays offered by contacts (B2 removes it).
+names no helpers (F).
 
 **Checks of 13df76ef (10c):** `./uv build` and 12 of 13 shards of the full `./uv test` passed; `security` failed because suite `fuzz` went
 over its 600 s. It was slow, not stuck: ML-KEM took 418 s against 208 s in an earlier run, at load 14 to 24, with the code

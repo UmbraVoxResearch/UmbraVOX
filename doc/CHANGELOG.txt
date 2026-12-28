@@ -5,6 +5,15 @@ Interface round (2026-12-25; UNRELEASED)
 - Relays work in a new way, with one connection to each relay. The app and
   the relay program must both be this version: an older one cannot connect.
   Locking or quitting also ends connections still being set up through a relay.
+- If you set no relay yourself, the app now picks one of its own from those it
+  knows and keeps it: a contact card that names a relay is enough. A relay
+  named only by a card or a contact is used until another one is known, and
+  never in relay-only. So adding such a card can make the app connect to a
+  relay; "direct only" prevents that. Relays that such a relay tells the app
+  about count no more than it does.
+- A relay in use keeps one connection from you, also before you have contacts,
+  and may tell the app about other relays.
+- The app no longer waits at relays that your contacts run for their contacts.
 - Contact card links have a new format. Links made by older versions are
   refused with a clear message: ask for a new one. A card needs a forwarding
   server or an address; with neither, the program says so.

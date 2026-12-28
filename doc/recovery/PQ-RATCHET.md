@@ -18,7 +18,7 @@ measured. Sources and what could not be confirmed are at the end.
   pattern and no "rekey" event.
 - **A fresh ML-KEM secret enters the keys after every 8 frames of one side followed by 8 frames of the other.** In
   a silent chat that is about every 20 minutes (the keepalive drives it); in an active chat about every 16
-  messages. A stolen state heals after at most two such rounds.
+  frames in each direction. A stolen state heals after at most two such rounds when the frames alternate.
 - The Double Ratchet code stays as it is except for one added step where the message key is finished. Its tests
   and the existing fixes keep their meaning.
 - It is a change of the message format and of the handshake's key outputs. Old peers are refused.
@@ -147,8 +147,10 @@ changes by 4 bytes only.
 ### 3.3 "Continuous", exactly
 
 - **Every frame in both directions takes part.** The side whose turn it is must put the next piece into every
-  frame it sends; the other side checks this. A frame of the active side with an empty field, a wrong index or a
-  wrong epoch ends the session (section 5). A peer therefore cannot quietly stop renewing.
+  frame it sends. The other side checks what an ordered stream lets it check (section 5, rule 2). It cannot
+  tell an empty frame sent before the answerer had the whole key from one sent after it, so a dishonest peer can
+  hold the renewal up by never starting its ciphertext. That gains the peer nothing: it holds the plaintext
+  anyway. The rules guard against faults and against anybody in between, not against the peer.
 - **A fresh ML-KEM secret enters the keys once per epoch: 8 frames of the maker, then 8 of the answerer.**
 - **Active chat, both write:** frames alternate, so one epoch per about 16 frames in each direction.
 - **One-sided chat** (one writes, the other's app only acknowledges): each text draws an acknowledgement frame, so
@@ -158,8 +160,12 @@ changes by 4 bytes only.
   direction take about 20 minutes, so **one fresh secret about every 20 minutes without anybody typing.**
 - **Healing after a stolen state:** the thief holds at most one unfinished `dk` or one finished secret. The first
   epoch whose key pair **and** encapsulation were both made after the theft shuts the thief out. Worst case: the
-  running epoch is lost, the next one heals: at most 2 epochs, that is **at most 32 frames in each direction, or
-  about 40 minutes in a silent chat**; usually about half.
+  running epoch is lost, the next one heals, then each direction switches once. With alternating frames and no
+  delay that is **about 32 frames in each direction, or about 40 minutes in a silent chat**; usually about half.
+  (Estimated by hand at 31 to 33; the vector tool's healing test measures it and allows 34.) Delay and one-sided
+  bursts add frames, so the general bound is in phases, not in a number of frames.
+- **The key pair is made at the moment its first piece is sent**, not when the role changes; made earlier, it
+  would lie in a stolen state and that epoch would not heal.
 - **If the other side sends nothing at all**, nothing can be renewed, with this or any other key-agreement
   ratchet (Signal's specification says the same: unbounded if one party never replies). In a live session this
   does not occur: after 45 s without an answer to a keepalive the session ends and is dialled again, which is a
@@ -221,15 +227,20 @@ chain length, number, **epoch e**.
 
 **Which epoch a frame uses.** The maker uses `Ke` from the first frame after it decapsulated. The answerer knows
 `Ke` earlier but switches only when it receives the first frame marked e (then it knows the maker has it). Each
-side accepts the current epoch and the one before, nothing else.
+side accepts every epoch from the highest one authenticated from the peer (the floor) up to the latest one it has
+derived, nothing else. "The current one and the one before" is not enough: the answerer sends its ciphertext and
+then at once its own next key, all still marked e-1, so the maker can derive e+1 while such frames arrive.
 
-**State and its bounds.** In memory only, in `SecureBytes`, zeroed with the session: `PR` (32), up to two epoch
-keys (64), the role and progress (a few bytes), one `dk` (2400) or one partly received key or ciphertext (at most
+**State and its bounds.** In memory only, in `SecureBytes`, zeroed with the session: `PR` (32), up to three epoch
+keys (96), the role and progress (a few bytes), one `dk` (2400) or one partly received key or ciphertext (at most
 1184), one outgoing key or ciphertext (at most 1184). Under 5 kB per session, fixed. Nothing is written to the
 identity store.
 
-**Erasure of the old epoch key.** `K(e-1)` is zeroed when the first frame under e from the peer has been
-decrypted and the own side has switched, at the latest when epoch e+1 ends.
+**Erasure of old epoch keys.** `K(x)` is zeroed as soon as x is below both the floor and the epoch the own side
+sends under. `PR(e-1)` is zeroed when epoch e is derived.
+
+**Order of checks.** An epoch outside the window is refused before any decryption. Nothing of the state (floor,
+switch, keys, pieces) changes before the frame's AEAD check has succeeded.
 
 **Skipped and late messages.** The stored skipped keys stay what they are (`mk` before combination); a late frame
 names its epoch in the header and is finished with that epoch's key if it is still held, else it is refused.
@@ -241,7 +252,9 @@ that already applies to skipped keys).
 with one contact exist for a moment (reconnect), each has its own state, and the existing rule drops one whole
 session.
 
-**Failure.** A key that mlkem-native refuses, a piece out of turn, an epoch that goes back or jumps, non-zero
+**Failure.** Any frame that is refused or does not decrypt (today the receive loop notes it and goes on: that must
+change, since a numbered piece would be missing), a frame that was encrypted but not written, a key that
+mlkem-native refuses, a piece out of turn, an epoch that goes back or jumps, non-zero
 spare bytes: the session ends at once, its state is erased, and the reconnect code dials again (a new handshake).
 A ciphertext that decapsulates to a different secret cannot be told apart at once (ML-KEM returns a random
 value); the next frame under the new epoch then fails to decrypt and ends the session the same way. Never a
@@ -254,9 +267,13 @@ negotiation, no fallback, as with earlier format changes; the app says "Update n
 ## 5. Rules the receiver enforces (each needs a negative test)
 
 1. The field's kind, epoch, index and spare bytes are exactly what the state expects; else end.
-2. The active side's frame never has an empty field; the waiting side's frame always has.
-3. Epoch numbers in headers never fall, and rise only by one, only after the matching exchange finished.
-4. A frame under an epoch that is neither current nor the one before is refused before any decryption work.
+   An empty field is 156 zero bytes.
+2. While the answerer collects a key, every frame of the maker carries the next piece, from the first frame on
+   (the initiator's session-start message carries piece 0). While a side sends its key or its ciphertext, the
+   peer's field is empty. A maker waiting for the ciphertext accepts empty fields until piece 0, then no gap.
+3. Epoch numbers in headers never fall and never exceed the latest epoch derived here. They can rise by two at
+   once, when the peer was silent in between.
+4. A frame under an epoch outside the window of section 4 is refused before any decryption work.
 5. The last ciphertext piece is zero after byte 52.
 6. An encapsulation key that fails ML-KEM's input check ends the session.
 7. Epoch 2^32 - 1 is never started (the session ends first; unreachable in practice).
@@ -323,6 +340,8 @@ the active side; keep using `K(e-1)` for sending; let the epoch go back; make th
   epoch instead of a chain inside it.
 - A symbolic model (ProVerif or Tamarin) would be the right next step; neither tool is in the build image, and
   adding one is infrastructure work. Recommended after the MVP unless the outside reviewer asks for it.
+- One key per epoch gives up a second, independent layer of forward secrecy: if an old message key survived in
+  memory, the epoch key (alive for up to about three epochs) would not protect it. To be named to the reviewers.
 - mlkem-native: memory safety proved, correctness tested, constant time not proved here (T13), as before.
 
 **For the outside reviewers.** The two deviations above; the combination and its labels; that pieces are

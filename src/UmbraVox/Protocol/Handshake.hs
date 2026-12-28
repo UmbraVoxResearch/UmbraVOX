@@ -95,11 +95,10 @@ genSignedPreKey ik = do
 -- | Generate an ML-KEM-768 prekey pair through the generated FFI seam
 -- (@FFI.MLKEM768@), never the reference module directly.
 --
--- M40.49: the FFI bridge currently delegates to the Haskell reference (the
--- generated C is a link-probe-only oracle; see csrc/generated/mlkem768.c), so
--- this is NOT yet constant-time.  Routing every production call through the
--- seam is what lets the M36B.12 extraction replace one module; see
--- MVP-CR-03 / D06-B.
+-- The seam runs mlkem-native's portable C (decision T13; see the module's
+-- foreign imports).  The Haskell "UmbraVox.Crypto.MLKEM" is an oracle only.
+-- Routing every production call through the seam is what lets one module be
+-- replaced later.
 genPQPreKey :: IO (MLKEMEncapKey, MLKEMDecapKey)
 genPQPreKey = do
     d <- randomBytes 32; z <- randomBytes 32; MLKEMFFI.mlkemKeyGen d z

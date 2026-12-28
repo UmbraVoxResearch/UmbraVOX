@@ -9,6 +9,7 @@ present relay: [LIVE-RELAY.md](LIVE-RELAY.md).
 | Topic | Rule |
 |---|---|
 | Own relay | drawn from helpers learned from other helpers, never one named in a contact's link or hint, unless the user picks it; if only that one is known it serves until another is found, and the state line says so. The present automatic use of relays that contacts offer ends |
+| Named by a relay | a helper stands no higher than the relay that named it, so that a link's relay cannot choose the own relay through its answers |
 | Being one's own relay | never by itself; only "Invite directly", shown to both sides |
 | How many | two known, from different networks and operators as far as can be told; **parked at one**, so that one helper knows the address; the other takes over when the sign of life fails. The link and the contacts' hints name both; joiners try both. Kept 60 to 120 days at random; replaced after 7 days away; at most one new draw in 24 h, three in 30 days |
 | EXTEND | numeric address, port and key only, fixed size; no names. Allowed: public unicast, not the relay's own address or prefix |
