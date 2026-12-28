@@ -4,6 +4,7 @@
 
 - [User guide](USER-GUIDE.md): install, first start, contacts, privacy, troubleshooting
 - [Configuration](CONFIGURATION.md): the options file and command switches
+- [Comparison with other messengers](COMPARISON.md)
 - [Changelog](CHANGELOG.txt)
 - [Legal notice](LEGAL-NOTICE.md)
 

@@ -138,6 +138,13 @@ Last updated: 2026-12-28.
   "setting off: known to the node...", "setting on: listed at its own address..."); the final strict run passed. That
   code was not changed; it looks timing-dependent, not proven.
 
+- **Feature review and new decisions (2026-12-28):** D25-86 to D25-92; [review](FEATURE-REVIEW-2026-12-28.md), [comparison](../COMPARISON.md) with
+  15 messengers, [design of the continuous post-quantum renewal](PQ-RATCHET.md) (its steps Q0 and Q1 can start at any time; the
+  rest after the first trial version). New order of the steps: [SIMPLE-START.md](SIMPLE-START.md) section 7.
+- **Own relay (part B2) is being tested, not committed.** The review found two faults, corrected in it: a relay could send lists of
+  helpers without being asked, each costing a write of the store; helpers named by a relay known only from an invitation counted as
+  independent, so an inviter could steer the choice of the own relay. Next after it: invitations (C2).
+
 ## 3. Next, in order
 
 0. **In progress since 2026-12-25: the interface round (D25-01 to D25-85, L22-28 to L22-31)**, after the owner's own test on the

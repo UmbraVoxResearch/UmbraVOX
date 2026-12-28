@@ -217,6 +217,13 @@ The owner tried the app (an old build, 544894a6) and answered prompted questions
 | D25-83 | Entering an entry code shows one sentence: its helpers will see the internet address; only use a code from a source you trust. No question. |
 | D25-84 | While one helper carries a chat, a small mark is shown; the sentence that it can see who is talking is on the Connection page. |
 | D25-85 | The owner authorizes building until complete, after two more reviews and an explanation of all flows ([HOW-IT-COMMUNICATES.md](HOW-IT-COMMUNICATES.md)). |
+| D25-86 | Continuous post-quantum renewal of the keys of a running chat is part of the MVP (design: [PQ-RATCHET.md](PQ-RATCHET.md)). Post-quantum identity signatures: later. |
+| D25-87 | Two relays in a row and steady dummy traffic stay in the MVP. Order after the first trial version: helping, proxy, two relays, dummy traffic (changes the order of D25-82). |
+| D25-88 | A new message shows in the window title only, without name or text; nothing under the cover screen; it can be switched off. No bell. |
+| D25-89 | Nearby without the Internet: the same Wi-Fi and a phone hotspot are tested and fixed in the MVP; Bluetooth comes with the phone app. |
+| D25-90 | Any medium: prepared now by a clean connection layer that states speed, message size and sending limits; USB stick with offline delivery, long-range radio (LoRa) later as an experiment. |
+| D25-91 | D25-79 confirmed: no entry code in the program, the package or the source, since the owner's helper may change. People choose helpers by codes from the project page, a friend or a local group. Hidden helpers are not a subject for now. |
+| D25-92 | Whether helpers hand out the application or updates: deferred indefinitely; the owner decides after all work on the project is complete. |
 
 ## Owner amendment — simplified production MVP and every-build distributables (APPROVED 2026-12-18)
 

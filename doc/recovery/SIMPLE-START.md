@@ -1,6 +1,6 @@
 # Simple start: from the first start to the first message
 
-**Status: APPROVED and authorized to build by the owner, 2026-12-27, order of D25-82. State of the work: [HANDOFF.md](HANDOFF.md).**
+**Status: APPROVED and authorized to build by the owner, 2026-12-27, order of D25-82 as changed by D25-87. State of the work: [HANDOFF.md](HANDOFF.md).**
 Decisions: D25-64 to D25-85 ([owner decisions](OWNER-DECISIONS.md)). What is not in that list is a proposal.
 
 ## 1. Goal
@@ -161,14 +161,15 @@ Each part: failing test first, affected suites, fast checks; full test and stric
 |---|---|
 | 0 | two short trials: the present program over the real internet with one relay on a rented server and a client behind carrier NAT whose address changes; opening ports on real routers |
 | 1 | a simple start with one relay: entry code, link, automatic use of a relay, sign of life and reconnecting, one-screen start; one connection per user instead of 16. **The owner tries it.** |
-| 2 | the relay protocol changed once: version numbers, limits, two relays in a row ([TWO-RELAYS.md](TWO-RELAYS.md)) |
-| 3 | helping: own process, router port, the one message; lab test "all servers gone" with helpers that come, go and change address |
-| 4 | remaining screens, waiting messages, Invitations, one vocabulary, help; what the new model replaces is removed |
-| 5 | always-on privacy measures, "More privacy", proxy |
+| 2 | helping: own process, router port if the measurements ask for it, the one message; lab test "all servers gone" with helpers that come, go and change address |
+| 3 | proxy (SOCKS5); continuous post-quantum renewal ([PQ-RATCHET.md](PQ-RATCHET.md)), before any limit or traffic is measured, since frames grow |
+| 4 | the relay protocol changed once: version numbers, limits, two relays in a row ([TWO-RELAYS.md](TWO-RELAYS.md)) |
+| 5 | always-on privacy measures, "More privacy" with dummy traffic |
+| 6 | remaining screens, waiting messages, sign of a new message in the window title, one vocabulary, help; nearby on Wi-Fi and hotspot without the Internet; what the new model replaces is removed |
 | Then | reviews of the new parts, real terminals, candidate with all checks |
 
 The security fixes of part R go between the steps. Estimate of the second review: 150 to 220 hours of uninterrupted work.
-Until step 2, one relay sees both addresses, and the screen says so.
+Until step 4, one relay sees both addresses, and the screen says so.
 
 ## 8. Left out
 

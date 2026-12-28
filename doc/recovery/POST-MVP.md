@@ -17,7 +17,7 @@ Owner instruction D11 (2026-12-03): after the MVP is fully production-ready, con
 | R4c | interoperability/extension: Signal bridge and other planned transports/plugins, isolation/capabilities, attachment/media possibilities if owner approves; do not assume interoperability from algorithm names | actual end-to-end compatibility and isolation review; only intended features |
 | R4d | multi-platform/UX: Linux architectures, macOS/Windows and BSD/illumos/OmniOS/SmartOS/OpenIndiana targets, WASM and original exploratory OS targets per original platform docs, terminal accessibility, distribution/update/reproducibility and performance | per-target native evidence, support tier and threat-boundary review |
 | R5 | complete charter outstanding protocol F*/Coq assumptions/refinement, system-level Lean where useful, independent proofs/code/supply-chain review, full operational and life-critical suitability/safety case | explicit separate authorization, no unsafe life-critical claim until evidence |
-| R6 | ongoing security, vulnerability response, dependency/proof tool upgrades, protocol research, PQ ratcheting evolution, performance, usability, reproducible release cadence | continuous regression and assurance maintenance; no final stop |
+| R6 | ongoing security, vulnerability response, dependency/proof tool upgrades, protocol research, evolution of the PQ ratchet (its first form is in the MVP, D25-86), performance, usability, reproducible release cadence | continuous regression and assurance maintenance; no final stop |
 
 R4a–d can parallelize and may start charter-neutral design before R3 if not delaying critical work. Ship incrementally after independently reviewed feature-specific gates; no requirement to wait for all R4 work to deliver a safe improvement. R3 already requires full primitive extraction; do not postpone this to R5. R5 covers remaining full-charter properties, supported platform and life-critical analysis beyond the bounded MVP, not relaxation of in-scope R3 obligations. Exact versioning T08 reconciles old v0.7/1.x/2.0 targets with actual compatibility; use milestone IDs until release review.
 
@@ -39,6 +39,13 @@ shows that the binary cannot be made reproducible without it.  Done
 so far: the hash of the default builder seed is pinned in source
 (M40.85).  Until (2) is gated, the assurance matrix keeps build
 reproducibility Unmeasured.  Not started: (1) to (4).
+
+Order of features after the MVP (feature review of 2026-12-28, [record](FEATURE-REVIEW-2026-12-28.md); it replaces the feature
+order in the table above, R3.1 and MVP2 before R4a; the owner has not yet decided where waiting messages are kept): (0) in parallel
+from the first day, the trial of the Haskell core on Android and Windows (D25-23) and the outside reviews; (1) offline delivery with
+opt-in encrypted history and an identity export file; (2) introduction by a mutual contact; (3) phone app, with Bluetooth and the
+graphical desktop bridge; (4) groups; (5) small files, editing, deleting and disappearing messages; (6) calls, only with a graphical or
+phone app. Direct Internet connections and hole punching (MVP2) were dropped with D25-71.
 
 ## Backlog preservation and dependency map
 
