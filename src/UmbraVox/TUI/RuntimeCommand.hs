@@ -58,7 +58,7 @@ import UmbraVox.TUI.Contacts.NewConversation (openNewConversation)
 import UmbraVox.TUI.Contacts.Requests (openRequests)
 import UmbraVox.TUI.IdentityPayload (decodeIdentityHex)
 import UmbraVox.TUI.Diagnostics (openDiagnostics)
-import UmbraVox.TUI.RuntimeRelay (applyRelaySetting, applyContactRelayPort)
+import UmbraVox.TUI.RuntimeRelay (applyRelaySetting)
 import UmbraVox.TUI.RuntimeFindable (toggleFindable)
 import UmbraVox.TUI.RuntimeReach
     (toggleNearbyRequests, toggleOffline, togglePathMode, toggleRelayOnly, toggleRequestPolicy)
@@ -181,7 +181,6 @@ dispatchCommand st cmd = case cmd of
         unless (maybe False isRight listed) $ do
             writeIORef (cfgAnnouncedRelays (asConfig st)) Nothing
             listAnnouncedRelays st
-    CmdSetContactRelayPort raw -> getOrCreateIdentity (asConfig st) >>= \ik -> applyContactRelayPort st ik raw
     CmdTogglePersistentStorage -> togglePersistentStorageSetting st
     CmdToggleAutoSave      -> toggleAutoSaveSetting st
     CmdToggleDebugLogging  -> toggleDebugLoggingSetting st

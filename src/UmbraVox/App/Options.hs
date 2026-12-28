@@ -70,7 +70,6 @@ data Options = Options
     , optRendezvous         :: Maybe String
     , optRendezvousNs       :: Maybe String
     , optRelays             :: Maybe String
-    , optRelayForContacts   :: Maybe Int
     , optRequests           :: Maybe String
     , optRelayOnly          :: Maybe Bool
     , optIdentityStore      :: Maybe FilePath
@@ -87,12 +86,14 @@ data Options = Options
     , optRelayDHTPort       :: Maybe Int
       -- ^ @relay_dht_port@: the announcing node's DHT listen port.
     , optAscii              :: Maybe Bool  -- ^ @ascii@: draw with ASCII only
+    , optNotices            :: [String]
+      -- ^ to be said at the start: lines of the file that were ignored
     } deriving stock (Eq, Show)
 
 noOptions :: Options
 noOptions = Options Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing
     Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing
-    Nothing Nothing Nothing Nothing
+    Nothing Nothing Nothing []
 
 {-# NOINLINE optionsRef #-}
 optionsRef :: IORef Options
@@ -138,7 +139,6 @@ optionKeys =
     , (strKey "rendezvous_namespace" "namespace at the rendezvous service" (\v o -> o { optRendezvousNs = v }))
         `needs` CapRendezvous
     , strKey "relays" "host:port#key,... relays to park at" (\v o -> o { optRelays = v })
-    , intKey "relay_for_contacts" "port of our relay for contacts" (\v o -> o { optRelayForContacts = v }) 1 65535
     , oneOfKey "requests" "none or card: who may send you a contact request, for this run only"
         ["none", "card"] (\v o -> o { optRequests = v })
     , flagKey "relay_only" "contacts through relays only (needs a relay), for this run only"
@@ -210,7 +210,8 @@ requireOptionKey :: OptionKey -> Either String ()
 requireOptionKey key = maybe (Right ()) requireCapability (okCapability key)
 
 -- | The settings of a configuration file, strictly: every line is blank,
--- a comment or @key = value@ with a known key, each key at most once.
+-- a comment or @key = value@ with a known key, each key at most once.  A
+-- line of 'ignoredKeys' is left out and noted in 'optNotices'.
 parseConfigText :: String -> Either String (Options -> Options)
 parseConfigText text = go [] id (zip [1 :: Int ..] (lines text))
   where
@@ -221,17 +222,26 @@ parseConfigText text = go [] id (zip [1 :: Int ..] (lines text))
             (_, []) -> Left (at n "not key = value")
             (k0, _ : v0) -> do
                 let k = trim k0; v = trim v0
-                key <- maybe (Left (at n (unknown k))) Right (lookupKey k)
-                if k `elem` seen then Left (at n (k ++ " is given twice")) else do
-                    either (Left . at n) Right (requireOptionKey key)
-                    set <- either (Left . at n) Right (okSet key v)
-                    go (k : seen) (set . acc) rest
+                case lookup k ignoredKeys of
+                    Just why -> go seen (note why . acc) rest
+                    Nothing -> setting seen acc n k v rest
       where s = trim raw
+    note why o = o { optNotices = [why] }
+    setting seen acc n k v rest = do
+        key <- maybe (Left (at n (unknown k))) Right (lookupKey k)
+        if k `elem` seen then Left (at n (k ++ " is given twice")) else do
+            either (Left . at n) Right (requireOptionKey key)
+            set <- either (Left . at n) Right (okSet key v)
+            go (k : seen) (set . acc) rest
     at n e = "line " ++ show n ++ ": " ++ e
     unknown k
         | k == "config_hash_pin" = "config_hash_pin is removed (it protected nothing): delete the line"
         | k == "reach" = "reach is removed (the named privacy stops): use requests = none|card and relay_only = on|off"
         | otherwise = "unknown key " ++ show k
+
+-- | Removed keys that do not refuse the file, and what is said instead.
+ignoredKeys :: [(String, String)]
+ignoredKeys = [ ("relay_for_contacts", "relay_for_contacts was removed; that line of the configuration is ignored") ]
 
 -- | The switches at the front of the arguments; the first argument that
 -- is not an option switch ends them.  @Left@ for a missing or bad value.

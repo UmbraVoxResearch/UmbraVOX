@@ -4,8 +4,7 @@ Status 2026-12-17: the relay core (protocol, server, client) is written and
 tested over localhost TCP (`live-relay` suite), and the client uses it
 (item 3 of TODO M45.3, `TUI/RuntimeRelay.hs`, `relay-runtime` suite):
 
-- **Presence hints.** `Network/PresenceHint.hs`: direct, via relay, relay
-  offer.
+- **Presence hints.** `Network/PresenceHint.hs`: direct and via relay.
 - **Parking.** One parked connection per relay, holding a list of rendezvous
   ids: one per accepted contact and, with requests set to card and a card
   made, one for the card's slot (`App/RelayPark.hs`).
@@ -15,9 +14,14 @@ tested over localhost TCP (`live-relay` suite), and the client uses it
 - **Inbound sessions** are accepted only from the slot's contact; a
   circuit on the card's slot only with the card's knock, then as the
   listener decides (a contact a session, otherwise a request).
-- **Relaying for contacts.**
 
-It is configured by the `relays` and `relay_for_contacts` options
+**Removed 2026-12-28:** relaying for contacts (the option `relay_for_contacts`, Settings > Discovery > 8, the
+relay offer in presence, parking at a relay a contact offered, and the relay's `RelayForKeys` policy). Contacts
+had already stopped waiting there. The presence entry of the offer (version 3) still decodes and is ignored; the
+tag is not reused. A configuration file that still holds the option starts the app, which says that the line is
+ignored.
+
+It is configured by the `relays` option
 (configuration file or switches since S2, 2026-12-18; QUICKSTART). Open:
 
 - the Settings screen controls;
@@ -117,14 +121,7 @@ entry, with 64 hex digits for the key.
   HMAC-SHA-256 under 32 random bytes made at start and never stored, over the
   IPv4 address or the IPv6 /48. That is a pseudonym, not anonymity: who reads
   the relay's memory has the secret too.
-- **Policy.**
-  - `RelayPublic` parks for anyone (public relay mode, item 4).
-  - `RelayForKeys check` parks only for clients whose handshake key passes
-    the check: relaying for contacts, item 3, where the check is "a verified
-    contact's key".
-  - Joining needs only the id, so a contact relay also serves contacts of
-    its contacts. They cannot read anything, and they reach only the person
-    who parked.
+- **Policy.** Anyone may park (public relay mode, item 4). Joining needs only the id.
 - **One id names one parked connection**; the newest PARK holding it wins,
   so a client that reconnects is not locked out by its own stale
   connection. Only holders of `C` (and the relay) can do this. For anyone
@@ -244,10 +241,8 @@ floods appear (T04 section 11). Neither is implemented.
   refuses. The nodes that store the record do not see the client's address.
 - **The relay** sees both clients' addresses, the timing and size of their
   traffic, how many ids a client parks (in steps of 16), and which id a join reaches: who talks to whom, though
-  not by identity. At a public relay the parked client's key is fresh, so it
-  is not linked to an identity. At a contact relay the parked client is the
-  relay owner's contact, who already knows them. The joiner always uses a
-  fresh key.
+  not by identity. At the relay the parked client's key is fresh, so it
+  is not linked to an identity. The joiner always uses a fresh key.
 - **A network observer** next to the relay can correlate the two
   connections by timing (T04 residual risk; not addressed in the MVP).
 - **The relay cannot** read or alter the chat, impersonate either side
@@ -257,7 +252,7 @@ floods appear (T04 section 11). Neither is implemented.
 
 | Modules | What they check |
 |---|---|
-| `LiveRelay` | rid, entries, circuits, refusals, policy, byte budget, deadlines, pinned handshake, shutdown waking a reader |
+| `LiveRelay` | rid, entries, circuits, refusals, byte budget, deadlines, pinned handshake, shutdown waking a reader |
 | `RelayCodec` | strict decoding of every message, the version byte |
 | `RelayClose` | closing never hangs behind a blocked send |
 | `RelayMeeting` | the tables: newest wins, the limits of waiting joins, expiry against accept |
@@ -275,8 +270,6 @@ floods appear (T04 section 11). Neither is implemented.
   do not shut out another contact.
 - Carol, holding the slot's capability, is refused by Bob's contact binding.
   A pin to another identity fails.
-- Carol's relay for contacts is offered in her presence. A stranger may not
-  park there; her verified contact may, with his identity key.
 - A relay of another version: the app says that an update is needed.
 - The card's slot: nothing parked with requests none; a stranger without the
   card refused; the request arrives by card, also in relay-only; blocking
@@ -348,7 +341,7 @@ address and pairing from the relay too).
 | Presence | published (DHT and rendezvous when on) | nothing published anywhere |
 | DHT, mDNS, peer exchange | off until the user turns them on | paused; turning them on is refused |
 | Direct connections | in and out | none: typed addresses refused, the listener closes every inbound connection |
-| Parking | configured relays and relays verified contacts offer | configured relays only (a relay a contact runs would show it our address) |
+| Parking | the configured relays, else the own relay | the configured relays, else the own relay |
 | Invitation | advertised endpoints | no address |
 
 - **Turning Penumbra on** needs a configured relay (refused otherwise,
@@ -402,9 +395,8 @@ slot"; review R03). Design and code:
   epoch`. **A T04 value open for review.** A holder joins it and knocks
   with the card; the relay learns what it learns of any circuit.
 - **Parking** (`App/RelayPark.hs`, `cardParkInputs`): with requests
-  set to card and a card made, at each relay the user configured (never
-  one a contact offered: a decoy takes the slot's place there, so the
-  count stays the same), with a fresh key, counted in the padding
+  set to card and a card made, at each relay in use, with a fresh key,
+  counted in the padding
   (`paddedSlotCount (contacts + 1)`). Replanned at once when a card is
   made (`nudgeRelayRuntime` from the card prompt).
 - **Accepting** (`acceptCard` in `App/RelayPark.hs`): the handshake under the current
@@ -436,14 +428,7 @@ slot"; review R03). Design and code:
   default until A6's replaceable defaults exist).
 - **One list holds at most 240 ids**; with more contacts the app says how
   many cannot reach the user through a relay.
-- **Relays that contacts offer are still parked at**, with the identity key;
-  STEP-1.md section 2 (own relay) removes that and is not built yet.
-- **A contact relay that is not reachable** is offered but cannot help.
-  The offer uses the first advertised host.
-- **The relay for contacts gets a new relay key at every start** (or change
-  of its port). Contacts learn it from the next presence round, so a
-  contact holding the old offer fails to reach it until then.
-- **Settings** (Settings > Discovery, 7 relays and 8 relay for contacts)
+- **Settings** (Settings > Discovery, 7 relays)
   apply at once and restart the parking workers; they last for the session
   (TODO M45.3 3c; only rich text and the persistence choice are saved
   today).

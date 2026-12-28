@@ -2,18 +2,17 @@
 -- | Waiting at relays for contacts and card holders.
 --
 -- One connection is parked at each relay in use (the user's, else the own
--- relay "UmbraVox.App.OwnRelay" draws; never one a contact offered), under a
--- list of rendezvous ids: one per contact slot and live card, filled with
--- decoys to a multiple of 16, and 16 decoys with neither: the relay is asked
--- for further relays and a dead one is noticed, and a first contact does not
--- show as the start of parking.  A new list is sent on the same connection at
--- each epoch and when contacts, cards or requests change.  A joined circuit is
--- accepted by the rule of the slot its id names, and of that slot only.
+-- relay "UmbraVox.App.OwnRelay" draws), under a list of rendezvous ids: one
+-- per contact slot and live card, filled with decoys to a multiple of 16, and
+-- 16 decoys with neither: the relay is asked for further relays and a dead one
+-- is noticed, and a first contact does not show as the start of parking.  A
+-- new list is sent on the same connection at each epoch and when contacts,
+-- cards or requests change.  A joined circuit is accepted by the rule of the
+-- slot its id names, and of that slot only.
 module UmbraVox.App.RelayPark
     ( ParkSlot(..)
     , ParkContext(..)
     , startParking
-    , parkRelays
     , paddedSlotCount
     , parkRetryDelayUs
     , cardParkInputs
@@ -61,7 +60,6 @@ import UmbraVox.App.SessionTrust (contactLabelNow)
 import UmbraVox.App.Shutdown (isStaleWork, killAll, refuseStale)
 import UmbraVox.Crypto.ConstantTime (constantEq)
 import UmbraVox.Crypto.Random (randomBytes)
-import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Identity.Pin (Fingerprint(..), shortFingerprint)
 import UmbraVox.Identity.Store
@@ -97,11 +95,10 @@ data ParkContext = ParkContext
     , pxHandshakeUs :: !Int  -- ^ bound on the handshake of a joined circuit
     }
 
--- | The slots parked at a contact's relay and at the user's own.
+-- | The slots parked at every relay in use.
 data Board = Board
-    { bdRound     :: !Int
-    , bdAtContact :: ![ParkSlot]
-    , bdAtOwn     :: ![ParkSlot]
+    { bdRound :: !Int
+    , bdSlots :: ![ParkSlot]
     }
 
 ------------------------------------------------------------------------
@@ -112,7 +109,7 @@ data Board = Board
 startParking :: ParkContext -> IO ()
 startParking ctx = do
     nudge <- newEmptyMVar
-    board <- newTVarIO (Board 0 [] [])
+    board <- newTVarIO (Board 0 [])
     told <- newIORef False
     mask_ $ do
         tid <- forkIOWithUnmask (\unmask -> unmask (loop ctx board told nudge))
@@ -124,39 +121,29 @@ loop ctx board told nudge = forever $ do
     reconcile ctx board told
     void (timeout (60 * 1000000) (takeMVar nudge))
 
--- | The relays to wait at: the user's or the own one.  The flag says whether
--- it is a contact's (park with our identity key); none is at present.
-parkRelays :: AppConfig -> IO [(RelayEntry, Bool)]
-parkRelays cfg = map (\e -> (e, False)) <$> usableRelays cfg
-
--- | 'parkRelays' as the settings allow now.  Relay-only parks only at the
--- user's relays: a contact's relay would show that contact our address.
--- Offline and locked park nowhere; direct only parks nowhere outside
+-- | The relays to wait at, the user's or the own one, as the settings allow
+-- now.  Offline and locked park nowhere; direct only parks nowhere outside
 -- relay-only.
-allowedRelays :: AppConfig -> IO [(RelayEntry, Bool)]
+allowedRelays :: AppConfig -> IO [RelayEntry]
 allowedRelays cfg = do
     mode <- currentReachMode cfg
     offline <- readIORef (cfgOffline cfg)
     locked <- readIORef (cfgLocked cfg)
     path <- readIORef (cfgPathMode cfg)
-    if offline || locked || (path == DirectOnly && mode /= Penumbra) then pure [] else
-        filter (\(_, viaOffer) -> mode /= Penumbra || not viaOffer) <$> parkRelays cfg
+    if offline || locked || (path == DirectOnly && mode /= Penumbra) then pure [] else usableRelays cfg
 
 reconcile :: ParkContext -> TVar Board -> IORef Bool -> IO ()
 reconcile ctx board told = do
     let cfg = pxConfig ctx
     refreshOwnRelay cfg
     relays <- allowedRelays cfg
-    (atContact, atOwn, dropped) <- currentSlots cfg (pxIdentity ctx)
+    (slots, dropped) <- currentSlots cfg (pxIdentity ctx)
     unless (null relays) (tellDropped ctx told dropped)
-    let byKey = Map.fromList [ (reKey e, (e, viaOffer)) | (e, viaOffer) <- relays ]
-        wanted = Map.fromList [ (workerKey e viaOffer, (e, viaOffer)) | (e, viaOffer) <- Map.elems byKey ]
+    let byKey = Map.fromList [ (reKey e, e) | e <- relays ]
+        wanted = Map.fromList [ (C8.pack (renderRelayEntry e), e) | e <- Map.elems byKey ]
     stopUnwanted cfg wanted
-    atomically (modifyTVar' board (\b -> Board (bdRound b + 1) atContact atOwn))
+    atomically (modifyTVar' board (\b -> Board (bdRound b + 1) slots))
     startMissing ctx board wanted
-
-workerKey :: RelayEntry -> Bool -> ByteString
-workerKey e viaOffer = C8.pack (show viaOffer ++ " " ++ renderRelayEntry e)
 
 stopUnwanted :: AppConfig -> Map.Map ByteString a -> IO ()
 stopUnwanted cfg wanted = do
@@ -165,12 +152,12 @@ stopUnwanted cfg wanted = do
     killAll (Map.elems unwanted)
     modifyIORef' (cfgRelayParked cfg) (`Map.difference` unwanted)
 
-startMissing :: ParkContext -> TVar Board -> Map.Map ByteString (RelayEntry, Bool) -> IO ()
+startMissing :: ParkContext -> TVar Board -> Map.Map ByteString RelayEntry -> IO ()
 startMissing ctx board wanted = do
     let cfg = pxConfig ctx
     current <- readIORef (cfgRelayParked cfg)
-    forM_ (Map.toList (Map.difference wanted current)) $ \(k, (e, viaOffer)) -> mask_ $ do
-        worker <- Worker ctx board e viaOffer <$> newTVarIO (Just Set.empty) <*> newIORef False
+    forM_ (Map.toList (Map.difference wanted current)) $ \(k, e) -> mask_ $ do
+        worker <- Worker ctx board e <$> newTVarIO (Just Set.empty) <*> newIORef False
             <*> newIORef Nothing
         tid <- forkIOWithUnmask (\unmask -> unmask (parkWorker worker))
         modifyIORef' (cfgRelayParked cfg) (Map.insert k tid)
@@ -189,10 +176,8 @@ paddedSlotCount n = min parkMax (((max 1 n + parkStep - 1) `div` parkStep) * par
 cardParkInputs :: AppConfig -> IdentityKey -> IO (Maybe (ByteString, ByteString))
 cardParkInputs cfg ik = listToMaybe <$> cardParks cfg (ikX25519Public ik)
 
--- | (slots at a contact's relay, slots at the user's relay, contacts left
--- out).  Both lists are equally long, so the count is the same at every
--- relay: at a contact's relay, decoys take the places of the cards.
-currentSlots :: AppConfig -> IdentityKey -> IO ([ParkSlot], [ParkSlot], Int)
+-- | (the slots, contacts left out).
+currentSlots :: AppConfig -> IdentityKey -> IO ([ParkSlot], Int)
 currentSlots cfg ik = do
     mStore <- readIORef (cfgIdentityStore cfg)
     contacts <- maybe (pure []) identityStoreContacts mStore
@@ -208,8 +193,7 @@ currentSlots cfg ik = do
     decoys <- relayDecoys cfg (padded - nReal)
     let real = map ParkContact kept
         fill = map ParkContact decoys
-    pure ( real ++ fill
-         , real ++ take (padded - nReal - length cards) fill ++ map (uncurry ParkCard) cards
+    pure ( real ++ take (padded - nReal - length cards) fill ++ map (uncurry ParkCard) cards
          , length distinct - nReal )
 
 -- | Say once that not every contact fits.
@@ -284,7 +268,6 @@ data Worker = Worker
     { wkContext  :: !ParkContext
     , wkBoard    :: !(TVar Board)
     , wkRelay    :: !RelayEntry
-    , wkViaOffer :: !Bool
     , wkHandlers :: !(TVar (Maybe (Set.Set ThreadId)))
       -- ^ threads accepting a join; 'Nothing' once the worker ends
     , wkOutdated :: !(IORef Bool)  -- ^ 'updateNeeded' was said
@@ -298,9 +281,8 @@ listingNow :: Worker -> IO Listing
 listingNow w = do
     board <- readTVarIO (wkBoard w)
     epoch <- relayEpoch <$> pxNow (wkContext w)
-    let slots = if wkViaOffer w then bdAtContact board else bdAtOwn board
-        one s = fmap (\rid -> (rid, s)) <$> deriveRid (slotCapability s) (reKey (wkRelay w)) epoch
-    Listing (bdRound board) epoch . catMaybes <$> mapM one slots
+    let one s = fmap (\rid -> (rid, s)) <$> deriveRid (slotCapability s) (reKey (wkRelay w)) epoch
+    Listing (bdRound board) epoch . catMaybes <$> mapM one (bdSlots board)
 
 -- | Keep a connection parked; after a loss or a refusal wait longer each
 -- time, from the start again once a list was taken.
@@ -324,15 +306,6 @@ parkRetryDelayUs failed jitter = base `div` 2 + base * fromIntegral jitter `div`
   where
     base = min 60 (2 * 2 ^ min 5 (max 0 failed)) * 1000000
 
--- | At a contact's relay we park with our identity key, so that the relay
--- knows its contact; elsewhere with a fresh key.
-parkKeys :: Worker -> IO (ByteString, ByteString)
-parkKeys w
-    | wkViaOffer w = do
-        let ik = pxIdentity (wkContext w)
-        (,) <$> toByteString (ikX25519Secret ik) <*> pure (ikX25519Public ik)
-    | otherwise = (\i -> (niSecret i, niPublic i)) <$> genNodeIdentity
-
 -- | One parked connection, until it ends.  Masked from the moment it exists,
 -- so that 'runPark' always gets to close it; its waits stay interruptible.
 parkOnce :: Worker -> IORef Bool -> IO ()
@@ -342,7 +315,8 @@ parkOnce w parked = do
         lists <- newIORef (nextIdLists entries noIdLists)
         ids <- listedIds <$> readIORef lists
         mask $ \restore -> do
-            opened <- restore (parkKeys w >>= \keys -> openPark (wkRelay w) keys ids)
+            fresh <- restore genNodeIdentity
+            opened <- restore (openPark (wkRelay w) (niSecret fresh, niPublic fresh) ids)
             case opened of
                 Left e -> failedPark w e
                 Right park -> do

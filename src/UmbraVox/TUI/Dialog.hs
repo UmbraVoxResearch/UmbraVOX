@@ -1010,7 +1010,6 @@ settingsDiscoveryTab ctx = do
     discSources <- readIORef (cfgDiscoverySources (sctxAppConfig ctx))
     relays <- readIORef (cfgRelayEntries (sctxAppConfig ctx))
     relayOnly <- readIORef (cfgRelayOnly (sctxAppConfig ctx))
-    relayPort <- readIORef (cfgContactRelayPort (sctxAppConfig ctx))
     let srcOn src = Set.member src discSources
         offered = [DiscMDNS] ++ [DiscDNS | capabilityAllowed CapDNSDiscovery]
             ++ [DiscConfigFile, DiscDHT]
@@ -1033,8 +1032,6 @@ settingsDiscoveryTab ctx = do
             then "      relays only; your relay sees your address"
             else "      direct first, then relays"
         , "   7. Relays:        " ++ show (length relays) ++ " configured"
-        , "   8. Relay for contacts: ["
-            ++ maybe "OFF" (\p -> "ON, port " ++ show p) relayPort ++ "]"
         , ""
         , " Peer discovery and relays apply immediately."
         ]
@@ -1401,7 +1398,6 @@ promptHelp =
     , ("Add node", "host:port#key" : "" : lookedUp)
     , ("Add relay", "host:port#key" : "" : lookedUp)
     , ("Relays", ["host:port#key, comma-separated; empty for none."])
-    , ("Relay for contacts", ["Port (empty for off)."])
     , ("Group", ["Peers as host[:port], comma-separated."])
     , ("Create group", ["Contact fingerprints, comma-separated; empty = all verified."])
     , ("Invite to group", ["groupIdHex,fingerprint"])

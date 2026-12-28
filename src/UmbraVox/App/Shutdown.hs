@@ -5,7 +5,7 @@
 -- 'shutdownNetworking' is the one teardown that the lock
 -- ('UmbraVox.TUI.RuntimeLock'), Quit (the TUI) and the headless node's exit
 -- run: the listener, the DHT node and its workers, presence publication,
--- mDNS, the relay runtime (parking workers and our relay for contacts),
+-- mDNS, the relay runtime (its loop and parking workers),
 -- every direct dial in flight, every session and every pending request.
 -- The running flags ('cfgDHTEnabled', 'cfgMDNSEnabled') are cleared; the
 -- user's switches ('cfgWantDHT', 'cfgWantLAN') keep their values, so the
@@ -14,7 +14,7 @@
 -- 'releaseSecrets' then drops every in-memory secret it can reach: the
 -- identity's private keys and the unlocked store with its passphrase
 -- (zeroed where the type allows), the ratchet keys of the sessions, the
--- knock-key cache, the contact list, the relay offers and decoys, the
+-- knock-key cache, the contact list, the relay decoys, the
 -- responder queues and the groups.  This is best effort, not a guarantee
 -- about memory: 'ByteString's and pure values on the GC heap, the copies
 -- the crypto makes, RAM, swap, core dumps and the terminal's scrollback
@@ -86,7 +86,6 @@ import UmbraVox.Identity.Store (IdentityStore, identityStoreRelease)
 import UmbraVox.Network.Discovery (DiscoverySource(..), stopDHT)
 import UmbraVox.App.RequestClose (closeRequestSession, closeRequestsWhere)
 import UmbraVox.Network.Listener (closeListener)
-import UmbraVox.Network.LiveRelay.Server (stopRelayService)
 import UmbraVox.Network.TransportClass (AnyTransport, anyClose)
 import UmbraVox.Protocol.Knock (KnockState(..))
 
@@ -97,7 +96,7 @@ data ShutdownReport = ShutdownReport
     , srDHTStopped     :: !Bool
     , srMDNSStopped    :: !Bool
     , srRelayStopped   :: !Bool
-      -- ^ the relay runtime, a parking worker or our relay for contacts ran
+      -- ^ the relay runtime or a parking worker ran
     , srDialsAborted   :: !Int
     , srSessionsClosed :: !Int
     , srRequestsClosed :: !Int
@@ -161,7 +160,7 @@ shutdownNetworking cfg reason = do
 -- left offline are taken out of the list and their ratchet keys zeroed;
 -- returns how many there were.  The identity's private keys and the
 -- store's passphrase are zeroed, the store handle and the contacts go,
--- and so do the knock-key cache, the relay offers, the decoys, the
+-- and so do the knock-key cache, the decoys, the
 -- responder queues and the groups.  The settings and the switches stay:
 -- they are not secret and the unlock re-reads them from the store.
 releaseSecrets :: AppConfig -> IO Int
@@ -180,7 +179,6 @@ releaseSecrets cfg = do
     atomicModifyIORef' (cfgKeep cfg) (\t -> (emptyKeepTable { kbRunning = kbRunning t }, ()))
     writeIORef (cfgIdentityWarnings cfg) []
     writeIORef (cfgPendingPlain cfg) Map.empty
-    writeIORef (cfgRelayOffers cfg) Map.empty
     writeIORef (cfgContactRelays cfg) Map.empty
     clearLookupCache (cfgLookupCache cfg)
     writeIORef (cfgNameNotice cfg) Nothing
@@ -276,17 +274,15 @@ abortDirectDials cfg = do
     unless (null tids) (logEvent cfg "connect.direct.aborted" [("count", show (length tids))])
     pure (length tids)
 
--- | Stop the relay runtime: its reconcile loop, every parking worker and
--- our relay for contacts.  Idempotent; returns whether anything ran.
+-- | Stop the relay runtime: its reconcile loop and every parking worker.
+-- Idempotent; returns whether anything ran.
 stopRelayRuntime :: AppConfig -> IO Bool
 stopRelayRuntime cfg = do
     mLoop <- atomicModifyIORef' (cfgRelayThread cfg) (\t -> (Nothing, t))
     mapM_ (killThread . fst) mLoop
     workers <- atomicModifyIORef' (cfgRelayParked cfg) (\m -> (Map.empty, m))
     killAll (Map.elems workers)
-    mOwn <- atomicModifyIORef' (cfgContactRelay cfg) (\r -> (Nothing, r))
-    mapM_ (stopRelayService . fst) mOwn
-    pure (isJust mLoop || not (Map.null workers) || isJust mOwn)
+    pure (isJust mLoop || not (Map.null workers))
 
 -- | Kill all at the same time and wait, at most 3 s in all, until each has
 -- taken it.

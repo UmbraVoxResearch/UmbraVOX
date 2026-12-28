@@ -106,7 +106,7 @@ small = PlaceLimits
 withRelay :: Int -> RelayLimits -> (RelayServer -> RelayEntry -> IO Bool) -> IO Bool
 withRelay port limits act = do
     ident <- genNodeIdentity
-    rs <- newRelayServer ident RelayPublic limits (pure [])
+    rs <- newRelayServer ident limits (pure [])
     started <- startRelayService rs port
     case started of
         Left e -> assertEq "relay service" "" e

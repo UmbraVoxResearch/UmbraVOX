@@ -80,7 +80,7 @@ dhtWith nets = do
 withRelay :: Int -> RelayLimits -> Maybe DHTState -> (RelayEntry -> IO Bool) -> IO Bool
 withRelay port limits mDHT act = do
     ident <- genNodeIdentity
-    rs <- newRelayServer ident RelayPublic limits (pure [])
+    rs <- newRelayServer ident limits (pure [])
     setRelayDHT rs (pure mDHT)
     r <- startRelayService rs port
     case r of
@@ -276,8 +276,8 @@ refusingRelay port during act = do
         tcp <- accept listener
         hs <- noiseHandshakeResponderWith relayPrologue (niSecret ident) (niPublic ident) (AnyTransport tcp)
         case hs of
-            Just (ns, peer) -> do
-                ch <- newChannel (AnyTransport tcp) ns peer
+            Just (ns, _) -> do
+                ch <- newChannel (AnyTransport tcp) ns
                 _ <- recvFirstMsg ch
                 during
                 _ <- sendMsg ch (Refused RefuseUnavailable)

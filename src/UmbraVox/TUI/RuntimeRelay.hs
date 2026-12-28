@@ -4,12 +4,9 @@
 --
 -- * Waiting at relays for contacts and card holders: "UmbraVox.App.RelayPark".
 -- * Joining through relays: "UmbraVox.App.RelayJoin".
--- * Relaying for contacts (the @relay_for_contacts = <port>@ option): a relay
---   that parks only for our verified contacts' keys, offered to them in our
---   encrypted presence.
 --
 -- Nothing runs unless a relay is configured, ticked or known (the own relay,
--- "UmbraVox.App.OwnRelay") or relaying for contacts is on, and nothing is
+-- "UmbraVox.App.OwnRelay"), and nothing is
 -- published that the presence settings would not publish.
 module UmbraVox.TUI.RuntimeRelay
     ( relayHints
@@ -22,9 +19,7 @@ module UmbraVox.TUI.RuntimeRelay
     , joinViaRelaysNoting
     , joinCardViaRelays
     , joinCardViaRelaysAs
-    , recordRelayOffers
     , applyRelaySetting
-    , applyContactRelayPort
     , nudgeRelayRuntime
     , paddedSlotCount
     , parkRetryDelayUs
@@ -36,33 +31,30 @@ module UmbraVox.TUI.RuntimeRelay
 
 import Control.Concurrent.MVar (tryPutMVar)
 import Control.Exception (SomeException, displayException)
-import Control.Monad (unless, void, when)
+import Control.Monad (void, when)
 import Data.ByteString (ByteString)
 import Data.Char (isSpace)
-import Data.IORef (atomicModifyIORef', readIORef, writeIORef)
+import Data.IORef (readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word64)
 
 import UmbraVox.App.RelayJoin (Joined, dialCardOwner, dialContact, relayHandshakeTimeoutUs)
 import UmbraVox.App.RelayPark
-    ( ParkContext(..), cardParkInputs, paddedSlotCount, parkRelays, parkRetryDelayUs
+    ( ParkContext(..), cardParkInputs, paddedSlotCount, parkRetryDelayUs
     , relayRefusedStatus, startParking )
 import UmbraVox.App.Relays (relayInSight, usableRelays)
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.TUI.RuntimeBootstrap (noticeExpiry)
 import UmbraVox.App.Shutdown (epochCurrent, epochIdentity, networkEpoch, refuseStale, stopRelayRuntime)
 import UmbraVox.App.Switches (maxConfiguredRelays, storeRelays, withSaveNote)
-import UmbraVox.Crypto.ConstantTime (constantEq)
 import UmbraVox.Identity.Card (ContactCard)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey)
-import UmbraVox.Identity.Pin (Fingerprint(..), InvEndpoint(..))
-import UmbraVox.Identity.Store (StoredContact(..), identityStoreContacts)
+import UmbraVox.Identity.Pin (Fingerprint(..))
 import UmbraVox.Network.DHT.Transport (DHTNodeIdentity(..), genNodeIdentity)
 import UmbraVox.Network.Listener (ListenerCallbacks(..))
 import UmbraVox.Network.LiveRelay.Client
 import UmbraVox.Network.LiveRelay.Protocol
-import UmbraVox.Network.LiveRelay.Server
 import UmbraVox.Network.PresenceHint (PresenceHint(..))
 import UmbraVox.TUI.Draft (announceSession)
 import UmbraVox.TUI.Actions.Session (addSessionSince, sendRelayNotice)
@@ -108,17 +100,12 @@ tuiCallbacksSince g st = ListenerCallbacks
 nowSeconds :: IO Word64
 nowSeconds = floor <$> getPOSIXTime
 
--- | The relay hints our presence carries: every relay we park at, and our
--- relay for contacts when it runs.
+-- | The relay hints our presence carries: every relay we park at.
 relayHints :: AppConfig -> IO [PresenceHint]
-relayHints cfg = do
-    relays <- parkRelays cfg
-    mOwn <- readIORef (cfgContactRelay cfg)
-    pure (map (ViaRelay . fst) relays ++ maybe [] (\(_, e) -> [RelayOffer e]) mOwn)
+relayHints cfg = map ViaRelay <$> usableRelays cfg
 
 -- | Give an own record that this node could not publish to a relay the user
--- configured (never one a contact offered, nor one a card names), with a
--- fresh key: True when one accepted it.  Nothing is sent when offline,
+-- configured (never one a card names), with a fresh key: True when one accepted it.  Nothing is sent when offline,
 -- locked (or locked since generation @g@), relay-only (nothing is published
 -- then), with the direct-only path (no relay is used) or once the DHT service
 -- that held the record stopped (@running@).  All of it is asked again before
@@ -150,18 +137,8 @@ publishThroughRelays cfg g running value = do
                 Left e -> failed (displayException e) >> go rest
     failed why = logEvent cfg "relay.publish.failed" [("reason", why)]
 
--- | Remember the relays verified contacts offer us (from their presence);
--- an offer from anyone else is ignored.
-recordRelayOffers :: AppConfig -> StoredContact -> [PresenceHint] -> IO ()
-recordRelayOffers cfg c hints
-    | not (scVerified c) = pure ()
-    | otherwise = case [ e | RelayOffer e <- hints ] of
-        (e : _) -> atomicModifyIORef' (cfgRelayOffers cfg) (\m -> (Map.insert (scEd25519Public c) e m, ()))
-        [] -> atomicModifyIORef' (cfgRelayOffers cfg) (\m -> (Map.delete (scEd25519Public c) m, ()))
-
--- | Start the relay runtime when a relay is in sight ('relayInSight') or
--- relaying for contacts is on: our relay for contacts, and the parking at relays
--- ("UmbraVox.App.RelayPark").  Idempotent.
+-- | Start the parking at relays ("UmbraVox.App.RelayPark") when a relay is
+-- in sight ('relayInSight').  Idempotent.
 ensureRelayRuntime :: AppState -> IdentityKey -> IO ()
 ensureRelayRuntime st handed = do
     let cfg = asConfig st
@@ -169,20 +146,17 @@ ensureRelayRuntime st handed = do
     -- identity reset starts them again.
     (g, ik) <- epochIdentity cfg handed
     inSight <- relayInSight cfg
-    mPort <- readIORef (cfgContactRelayPort cfg)
     running <- readIORef (cfgRelayThread cfg)
     case running of
         Just _ -> pure ()
-        Nothing -> unless (not inSight && mPort == Nothing) $ do
-            mapM_ (startContactRelay st) mPort
+        Nothing -> when inSight $ do
             -- An expiry is said here too: with discovery off no watcher runs.
             let say = nowSeconds >>= noticeExpiry cfg
                     >>= mapM_ (\m -> applyRuntimeEvents st [EventSetStatus m])
             startParking (ParkContext cfg ik g (tuiCallbacksSince g st) nowSeconds say relayHandshakeTimeoutUs)
 
 -- | Re-plan the parking at once (security review 2026-12-17, F8): a
--- setting change takes effect now, not at the next minute; turning
--- relay-only on stops parking at relays contacts offered.
+-- setting change takes effect now, not at the next minute.
 nudgeRelayRuntime :: AppConfig -> IO ()
 nudgeRelayRuntime cfg = readIORef (cfgRelayThread cfg) >>= mapM_ (\(_, n) -> void (tryPutMVar n ()))
 
@@ -217,33 +191,6 @@ applyRelaySetting st ik raw = do
         (a, _) -> [a]
     trim = reverse . dropWhile isSpace . reverse . dropWhile isSpace
 
--- | Settings: the port of our relay for contacts; empty or "off" turns it
--- off.
-applyContactRelayPort :: AppState -> IdentityKey -> String -> IO ()
-applyContactRelayPort st ik raw =
-    case parsed of
-        Nothing -> emitStatus st "Invalid port (1-65535, or empty for off); nothing changed"
-        Just mPort -> do
-            writeIORef (cfgContactRelayPort (asConfig st)) mPort
-            restartRelayRuntime st ik
-            logEvent (asConfig st) "settings.relay_for_contacts" [("port", maybe "off" show mPort)]
-            case mPort of
-                Nothing -> emitStatus st "Relay for contacts off"
-                Just _ -> do
-                    mOwn <- readIORef (cfgContactRelay (asConfig st))
-                    case mOwn of
-                        Just (_, entry) -> emitStatus st
-                            ("Relay for contacts on " ++ renderRelayEntry entry)
-                        -- It did not start (startContactRelay said why): the
-                        -- setting must not show a relay that is not running.
-                        Nothing -> writeIORef (cfgContactRelayPort (asConfig st)) Nothing
-  where
-    v = filter (not . isSpace) raw
-    parsed
-        | null v || v == "off" = Just Nothing
-        | [(n, "")] <- reads v, n >= 1, n <= (65535 :: Int) = Just (Just n)
-        | otherwise = Nothing
-
 restartRelayRuntime :: AppState -> IdentityKey -> IO ()
 restartRelayRuntime st ik = do
     _ <- stopRelayRuntime (asConfig st)
@@ -251,39 +198,6 @@ restartRelayRuntime st ik = do
 
 -- 'stopRelayRuntime' lives in "UmbraVox.App.Shutdown" since WF-09 (the
 -- lock and Quit stop the relays through it); re-exported above.
-
--- | Our relay for contacts: parks only for verified contacts' keys, read
--- at each request.  Offered with the first advertised host; without one it
--- runs but is not offered (nobody could reach it).
-startContactRelay :: AppState -> Int -> IO ()
-startContactRelay st port = do
-    let cfg = asConfig st
-    ident <- genNodeIdentity
-    rs <- newRelayServer ident (RelayForKeys (isVerifiedContactKey cfg)) defaultRelayLimits (pure [])
-    r <- startRelayService rs port
-    advertised <- readIORef (cfgAdvertisedEndpoints cfg)
-    case r of
-        Left e -> do
-            logEvent cfg "relay.contacts.failed" [("reason", e)]
-            emitStatus st ("Relay for contacts did not start: " ++ e)
-        Right svc -> do
-            case advertised of
-                (ep : _) -> do
-                    let entry = RelayEntry (invHost ep) port (niPublic ident)
-                    writeIORef (cfgContactRelay cfg) (Just (svc, entry))
-                    logEvent cfg "relay.contacts.started" [("entry", renderRelayEntry entry)]
-                [] -> do
-                    stopRelayService svc
-                    emitStatus st "Relay for contacts needs an advertised endpoint"
-
-isVerifiedContactKey :: AppConfig -> ByteString -> IO Bool
-isVerifiedContactKey cfg key = do
-    mStore <- readIORef (cfgIdentityStore cfg)
-    case mStore of
-        Nothing -> pure False
-        Just store -> do
-            contacts <- identityStoreContacts store
-            pure (any (\c -> scVerified c && constantEq key (scX25519Public c)) contacts)
 
 -- | Reach a contact through the relays its presence names, with the pinned
 -- handshake.  'Right' names the relay used.

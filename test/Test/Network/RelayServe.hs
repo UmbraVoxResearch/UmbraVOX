@@ -35,7 +35,7 @@ rid2 = BS.replicate 32 0x62
 withRelay :: Int -> RelayLimits -> [HelperEntry] -> (RelayServer -> RelayEntry -> IO Bool) -> IO Bool
 withRelay port limits helpers act = do
     ident <- genNodeIdentity
-    rs <- newRelayServer ident RelayPublic limits (pure helpers)
+    rs <- newRelayServer ident limits (pure helpers)
     startRelayService rs port >>= \case
         Left e -> assertEq "relay service" "" e
         Right svc -> act rs (RelayEntry "127.0.0.1" port (niPublic ident))
@@ -113,7 +113,7 @@ gated rs = do
     hs <- noiseHandshakeInitiatorWhyWith relayPrologue (niSecret k) (niPublic k)
         (relayServerKey rs) (const (pure True)) (AnyTransport c)
     ns <- either (ioError . userError) pure hs
-    ch <- newChannel (AnyTransport c) ns (relayServerKey rs)
+    ch <- newChannel (AnyTransport c) ns
     pure (ch, gate)
 
 answer :: Channel -> IO (Maybe (Maybe RelayMsg))
@@ -164,7 +164,7 @@ testBlockedAcceptor = withRelay 19554 defaultRelayLimits { rlAcceptSeconds = 1 }
 testStop :: IO Bool
 testStop = do
     ident <- genNodeIdentity
-    rs <- newRelayServer ident RelayPublic defaultRelayLimits (pure [])
+    rs <- newRelayServer ident defaultRelayLimits (pure [])
     Right svc <- startRelayService rs 19555
     let entry = RelayEntry "127.0.0.1" 19555 (niPublic ident)
     Right parked <- parkAt entry [rid1]

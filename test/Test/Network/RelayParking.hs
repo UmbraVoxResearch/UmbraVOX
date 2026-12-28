@@ -135,7 +135,7 @@ endPeer p = do
 withRelay :: Int -> (RelayServer -> IORef RelayService -> RelayEntry -> IO Bool) -> IO Bool
 withRelay port act = do
     ident <- genNodeIdentity
-    rs <- newRelayServer ident RelayPublic defaultRelayLimits (pure [])
+    rs <- newRelayServer ident defaultRelayLimits (pure [])
     startRelayService rs port >>= \case
         Left e -> assertEq ("relay on " ++ show port ++ ": " ++ e) True False
         Right svc -> do
@@ -391,8 +391,8 @@ otherVersionRelay port act = do
     server <- forkIO . forever $ do
         t <- AnyTransport <$> TCP.accept listener
         void . forkIO $ noiseHandshakeResponderWith relayPrologue (niSecret ident) (niPublic ident) t
-            >>= mapM_ (\(ns, key) -> do
-                ch <- newChannel t ns key
+            >>= mapM_ (\(ns, _) -> do
+                ch <- newChannel t ns
                 _ <- recvFirstMsg ch
                 void (sendMsg ch (Refused RefuseVersion))
                 closeChannel ch)

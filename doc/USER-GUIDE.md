@@ -241,10 +241,8 @@ direct connection works. It cannot read them.
 
 Press F2, **Settings**, use the right arrow to the **Discovery** tab, press
 **7** and enter the relay entry (`host:port#key`, at most four, separated by
-commas). The list is kept in your store. (**8** needs an
-`advertised_endpoint`, see 5.6.) A relay keeps you reachable behind a
-home router. **8** on the same tab runs a relay for your own contacts, but
-apps of this version no longer wait there.
+commas). The list is kept in your store. A relay keeps you reachable behind a
+home router.
 **6** lists relays announced on the network. A listing is not trust: anyone
 can announce a relay.
 

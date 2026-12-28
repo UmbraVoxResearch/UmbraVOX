@@ -88,7 +88,7 @@ openRelay entry (sec, pub) = do
                 (trySync (noiseHandshakeInitiatorWhyWith relayPrologue sec pub (reKey entry) trust t))
                 `onException` anyClose t
             case hs of
-                Just (Right (Right ns)) -> Right <$> newChannel t ns (reKey entry)
+                Just (Right (Right ns)) -> Right <$> newChannel t ns
                 _ -> do
                     noteHandshakeFailure $ case hs of
                         Nothing -> "timeout"

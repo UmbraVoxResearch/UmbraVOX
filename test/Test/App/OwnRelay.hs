@@ -302,7 +302,7 @@ testCardOnlyNotes = do
 withCountedRelay :: DHTNodeIdentity -> Int -> [HelperEntry] -> IORef Int
                  -> (RelayServer -> IORef RelayService -> IO Bool) -> IO Bool
 withCountedRelay ident port helpers count act = do
-    rs <- newRelayServer ident RelayPublic defaultRelayLimits $ do
+    rs <- newRelayServer ident defaultRelayLimits $ do
         atomicModifyIORef' count (\n -> (n + 1, ()))
         pure helpers
     startRelayService rs port >>= \case

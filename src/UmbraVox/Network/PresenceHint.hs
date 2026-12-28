@@ -9,15 +9,15 @@
 --   * 'ViaRelay': reach me through this relay (entry version 2): the
 --     reader derives the rendezvous id of this slot for that relay and
 --     joins it;
---   * 'RelayOffer': I relay for you (entry version 3): the reader, who is
---     my verified contact, may park its reservations at my relay.
+--   * 'RelayOffer' (entry version 3): "I relay for you", which former
+--     versions sent.  It still decodes and is ignored; none is sent now.
 --
 -- Every hint is untrusted: an address still has to pass the pinned
 -- handshake, and a relay is authenticated by its key but trusted with
 -- nothing it can read.
 --
 -- > entry   = "UVEP1" || version(1) || hostLen(1) || host || BE16 port [|| key(32)]
--- > version 1: direct, no key;  2: via relay;  3: relay offer
+-- > version 1: direct, no key;  2: via relay;  3: relay offer (ignored)
 module UmbraVox.Network.PresenceHint
     ( PresenceHint(..)
     , encodeHints

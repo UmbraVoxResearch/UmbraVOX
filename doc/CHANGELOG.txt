@@ -1,4 +1,6 @@
 Interface round (2026-12-25; UNRELEASED)
+- The option to relay for your own contacts is removed (Settings, Discovery, 8,
+  and relay_for_contacts); apps no longer waited there.
 - After Send Request on a contact card the app keeps trying until they are
   online, also after a restart, and says "Waiting for ... to be online". It
   stops when they accept, when you remove them, when the card expires, or when

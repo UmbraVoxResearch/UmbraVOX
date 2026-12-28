@@ -62,7 +62,7 @@ stuckChannel :: IO (Stuck, Channel, MVar Bool)
 stuckChannel = do
     st <- Stuck <$> newEmptyMVar <*> newEmptyMVar <*> newIORef 0 <*> newIORef 0 <*> newIORef 0
     let zero = BS.replicate 32 0
-    ch <- newChannel (AnyTransport st) (NoiseState zero zero 0 0 zero) zero
+    ch <- newChannel (AnyTransport st) (NoiseState zero zero 0 0 zero)
     sent <- newEmptyMVar
     _ <- forkIO (sendMsg ch (Data (BS.replicate 100 7)) >>= putMVar sent)
     _ <- timeout stepUs (takeMVar (stEntered st))
@@ -146,7 +146,7 @@ stalledWriter srv cli = do
     _ <- noiseHandshakeInitiatorWhy (niSecret client) (niPublic client) (niPublic server)
             (const (pure True)) (AnyTransport cli)
     timeout stepUs (takeMVar ready) >>= \case
-        Just (Just (ns, peer)) -> closeUnderWriter =<< newChannel (AnyTransport srv) ns peer
+        Just (Just (ns, _)) -> closeUnderWriter =<< newChannel (AnyTransport srv) ns
         _ -> assertEq "handshake" True False
 
 closeUnderWriter :: Channel -> IO Bool

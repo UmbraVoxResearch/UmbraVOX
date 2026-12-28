@@ -30,6 +30,7 @@ runTests = do
         , testRelayAnnounceOffByDefault
         , testWriteConfigInit
         , testNoEnvironmentVariables
+        , testRemovedContactRelay
         ]
     pure (and results)
 
@@ -67,6 +68,18 @@ testFileValues = do
     assertEq "a file sets its keys (requests in lower case); an empty value is not set"
         (Right (Just ("r.example:7855#" ++ replicate 64 'a'), Just True, Just "card", Just True, Just 9000, Nothing))
         (view <$> r)
+
+-- | A file written for a former version still starts the app.
+testRemovedContactRelay :: IO Bool
+testRemovedContactRelay = do
+    let view o = (optPort o, optNotices o)
+        said = ["relay_for_contacts was removed; that line of the configuration is ignored"]
+    a <- assertEq "relay_for_contacts, removed, does not refuse the file: said once, the rest is read"
+        (Right (Just 9000, said)) (view <$> parsed "relay_for_contacts = 7855\nport = 9000\n")
+    b <- assertEq "twice or with any value the same; nothing said without the line"
+        (Right (Nothing, said), Right (Just 9000, []))
+        ( view <$> parsed "relay_for_contacts = x\nrelay_for_contacts =\n", view <$> parsed "port = 9000\n" )
+    pure (a && b)
 
 testSwitches :: IO Bool
 testSwitches = do

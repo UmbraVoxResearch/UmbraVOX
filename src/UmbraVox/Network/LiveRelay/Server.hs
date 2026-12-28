@@ -14,17 +14,14 @@
 -- "UmbraVox.Network.LiveRelay.Meeting"; design and limits:
 -- @doc/recovery/LIVE-RELAY.md@.
 --
--- Access policy: 'RelayPublic' parks for anyone; 'RelayForKeys' parks only
--- for clients whose handshake key passes the check (relaying for contacts).
--- Joining needs only the id, accepting only the token.
+-- Anyone may park; joining needs only the id, accepting only the token.
 --
 -- A connection is read and closed by its own thread only.  Other threads end
 -- it by shutting it down: a socket closed under its reader can have its
 -- descriptor number reused.  One table holds the open connections, and one
 -- sweeper thread ends those past their deadline or idle limit.
 module UmbraVox.Network.LiveRelay.Server
-    ( RelayPolicy(..)
-    , RelayLimits(..)
+    ( RelayLimits(..)
     , defaultRelayLimits
     , RelayServer
     , newRelayServer
@@ -74,11 +71,6 @@ import UmbraVox.Network.Noise (noiseHandshakeResponderWith)
 import UmbraVox.Network.Transport (TCPListener, accept, close, closeListener, listenOnBacklog)
 import UmbraVox.Network.TransportClass
     (AnyTransport(..), anyClose, anyInfo, anyRefuse, anyShutdown)
-
--- | Who may park a connection.
-data RelayPolicy
-    = RelayPublic
-    | RelayForKeys (ByteString -> IO Bool)
 
 -- | Limits of one relay.  Every limit closes or refuses; none is advisory.
 data RelayLimits = RelayLimits
@@ -154,7 +146,6 @@ data Peer = Peer
 
 data RelayServer = RelayServer
     { rsIdentity  :: !DHTNodeIdentity
-    , rsPolicy    :: !RelayPolicy
     , rsLimits    :: !RelayLimits
     , rsHelpers   :: !(IO [HelperEntry])
     , rsMeeting   :: !(Meeting Peer)
@@ -175,12 +166,11 @@ data RelayServer = RelayServer
     }
 
 -- | A relay.  @helpers@ lists the other relays HELPERS may name.
-newRelayServer :: DHTNodeIdentity -> RelayPolicy -> RelayLimits -> IO [HelperEntry]
-               -> IO RelayServer
-newRelayServer ident policy limits0 helpers = do
+newRelayServer :: DHTNodeIdentity -> RelayLimits -> IO [HelperEntry] -> IO RelayServer
+newRelayServer ident limits0 helpers = do
     places <- fitDescriptors (rlPlaces limits0)
     let limits = limits0 { rlPlaces = places }
-    RelayServer ident policy limits helpers <$> atomically newMeeting
+    RelayServer ident limits helpers <$> atomically newMeeting
         <*> newTVarIO Map.empty <*> newTVarIO 0 <*> newTVarIO False <*> newTVarIO False
         <*> newTVarIO 0 <*> newTVarIO 0 <*> newTVarIO noPlaces <*> newTVarIO 0
         <*> newTVarIO Map.empty <*> newIORef (pure Nothing) <*> randomBytes 32
@@ -368,8 +358,8 @@ session rs conn t identified = do
     mHs <- noiseHandshakeResponderWith relayPrologue (niSecret ident) (niPublic ident) t
     case mHs of
         Nothing -> noteClose rs "handshake failed"
-        Just (ns, peerKey) -> do
-            ch <- newChannel t ns peerKey
+        Just (ns, _) -> do
+            ch <- newChannel t ns
             let me = Peer conn ch Nothing
             (recvFirstMsg ch >>= \case
                 Nothing -> noteClose rs "first message unreadable"
@@ -397,13 +387,9 @@ refuse me why = void (sendMsg (prChannel me) (Refused why))
 -- kept only as a keyed tag); then the node's gate ('publishForClient').
 publish :: RelayServer -> Channel -> String -> ByteString -> IO ()
 publish rs ch info value = do
-    allowed <- case rsPolicy rs of
-        RelayPublic -> pure True
-        RelayForKeys mayUse -> mayUse (channelPeerKey ch)
     t <- floor <$> getPOSIXTime :: IO Int
     valid <- clientRecord value (fromIntegral t)
     answer <- case valid of
-        _ | not allowed -> pure (Refused RefuseNotAllowed)
         Nothing -> pure (Refused RefuseProtocol)
         Just _ -> readIORef (rsDHT rs) >>= id >>= \case
             Nothing -> pure (Refused RefuseUnavailable)
@@ -421,29 +407,22 @@ publish rs ch info value = do
 -- The parked side
 ------------------------------------------------------------------------
 
-mayPark :: RelayServer -> Peer -> IO Bool
-mayPark rs me = case rsPolicy rs of
-    RelayPublic -> pure True
-    RelayForKeys check' -> check' (channelPeerKey (prChannel me))
-
 -- | Serve a parked connection until it ends.  Silence ends it (the sweeper);
 -- its ids go with it, joins already waiting stay.
 serveParker :: RelayServer -> Peer -> IO () -> [ByteString] -> IO ()
 serveParker rs me identified ids = do
-    allowed <- mayPark rs me
-    if not allowed then refuse me RefuseNotAllowed else do
-        parker <- atomically (newParker me)
-        seen <- getMonotonicTime >>= newIORef
-        let silent = fromIntegral (rlParkedSilentSeconds (rsLimits rs))
-        writeIORef (cnDeadline (prConn me)) Nothing
-        writeIORef (cnIdle (prConn me)) (Just (silent, seen))
-        identified
-        atomically (modifyTVar' (rsParkers rs) (+ 1))
-        (do sent <- applyPark rs parker ids
-            when sent (parkedLoop rs parker seen Nothing))
-            `finally` atomically (do
-                unpark (rsMeeting rs) parker
-                modifyTVar' (rsParkers rs) (subtract 1))
+    parker <- atomically (newParker me)
+    seen <- getMonotonicTime >>= newIORef
+    let silent = fromIntegral (rlParkedSilentSeconds (rsLimits rs))
+    writeIORef (cnDeadline (prConn me)) Nothing
+    writeIORef (cnIdle (prConn me)) (Just (silent, seen))
+    identified
+    atomically (modifyTVar' (rsParkers rs) (+ 1))
+    (do sent <- applyPark rs parker ids
+        when sent (parkedLoop rs parker seen Nothing))
+        `finally` atomically (do
+            unpark (rsMeeting rs) parker
+            modifyTVar' (rsParkers rs) (subtract 1))
 
 -- | Replace the list, shut down what that leaves without an id, and confirm.
 applyPark :: RelayServer -> Parker Peer -> [ByteString] -> IO Bool
@@ -464,10 +443,8 @@ parkedLoop rs parker seen helped = do
             sent <- sendMsg (prChannel me) Pong
             when sent (parkedLoop rs parker seen helped)
         Just (Park ids) -> do
-            allowed <- mayPark rs me
-            if not allowed then refuse me RefuseNotAllowed else do
-                sent <- applyPark rs parker ids
-                when sent (parkedLoop rs parker seen helped)
+            sent <- applyPark rs parker ids
+            when sent (parkedLoop rs parker seen helped)
         Just Helpers -> do
             (sent, at) <- answerHelpers rs me helped
             when sent (parkedLoop rs parker seen at)

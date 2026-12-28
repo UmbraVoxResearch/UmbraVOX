@@ -33,7 +33,7 @@ import UmbraVox.Network.CardReach (cardReachCapability)
 import UmbraVox.Network.DHT.Transport (DHTNodeIdentity(..), genNodeIdentity)
 import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..), deriveRid, relayEpoch)
 import UmbraVox.Network.LiveRelay.Server
-    (RelayPolicy(..), defaultRelayLimits, newRelayServer, startRelayService, stopRelayService)
+    (defaultRelayLimits, newRelayServer, startRelayService, stopRelayService)
 import qualified UmbraVox.Network.Transport as TCP
 import UmbraVox.Network.TransportClass (AnyTransport(..), anyClose)
 import UmbraVox.TUI.Actions.Session (sendCurrentMessage)
@@ -322,7 +322,7 @@ parkImpostor entry cap ik = do
 withRelay :: Int -> (RelayEntry -> IO Bool) -> IO Bool
 withRelay port act = do
     ident <- genNodeIdentity
-    rs <- newRelayServer ident RelayPublic defaultRelayLimits (pure [])
+    rs <- newRelayServer ident defaultRelayLimits (pure [])
     started <- startRelayService rs port
     case started of
         Left _ -> assertEq "relay service starts" True False

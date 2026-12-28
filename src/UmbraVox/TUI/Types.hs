@@ -223,7 +223,6 @@ data RuntimeCommand
     | CmdLock
       -- ^ Lock screen (D25-07): cover it ("UmbraVox.TUI.Cover"); C C on
       -- the cover is the full lock (WF-09).
-    | CmdSetContactRelayPort String
     | CmdTogglePersistentStorage
     | CmdToggleAutoSave
     | CmdToggleDebugLogging

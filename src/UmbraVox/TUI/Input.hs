@@ -1620,9 +1620,9 @@ handleSettingsDlg st (KeyChar '7') = do
         else promptRetention st
 handleSettingsDlg st (KeyChar '8') = do
     tab <- currentSettingsTab st
-    if tab == TabDiscovery && not buildChasteOnly
-        then promptContactRelayPort st
-        else runRuntimeCommand st CmdToggleAutoSave
+    -- Discovery tab: no row 8 where 7 is the relays.
+    unless (tab == TabDiscovery && not buildChasteOnly) $
+        runRuntimeCommand st CmdToggleAutoSave
 handleSettingsDlg st (KeyChar '9') =
     -- Message storage: offered only where the profile offers it; the
     -- command behind the prompt is refused again by the dispatcher.
@@ -1784,13 +1784,6 @@ promptRetention st = do
                 let days = max 0 (d :: Int)
                 runRuntimeCommand st (CmdSetRetentionDays days)
             _ -> pure () ))
-
-promptContactRelayPort :: AppState -> IO ()
-promptContactRelayPort st = do
-    current <- readIORef (cfgContactRelayPort (asConfig st))
-    writeIORef (asDialogBuf st) (maybe "" show current)
-    writeIORef (asDialogMode st) (Just (DlgPrompt "Relay for contacts" $ \val ->
-        runRuntimeCommand st (CmdSetContactRelayPort val)))
 
 -- | The confirmation prompt of "Clear history": the command runs only on
 -- an explicit YES, and the dispatcher refuses it where the profile does.

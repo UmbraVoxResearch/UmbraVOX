@@ -64,7 +64,6 @@ module UmbraVox.Network.LiveRelay.Protocol
     , Channel
     , newChannel
     , channelTransport
-    , channelPeerKey
     , sendMsg
     , recvMsg
     , sendFirstMsg
@@ -361,21 +360,16 @@ data Channel = Channel
     { chTransport :: !AnyTransport
     , chState     :: !(MVar NoiseState)
     , chSendLock  :: !(MVar ())
-    , chPeerKey   :: !ByteString
     }
 
-newChannel :: AnyTransport -> NoiseState -> ByteString -> IO Channel
-newChannel t ns peer = do
+newChannel :: AnyTransport -> NoiseState -> IO Channel
+newChannel t ns = do
     st <- newMVar ns
     lock <- newMVar ()
-    pure (Channel t st lock peer)
+    pure (Channel t st lock)
 
 channelTransport :: Channel -> AnyTransport
 channelTransport = chTransport
-
--- | The peer's handshake-authenticated static key.
-channelPeerKey :: Channel -> ByteString
-channelPeerKey = chPeerKey
 
 -- | Send one message; 'False' when the session or the connection failed.
 sendMsg :: Channel -> RelayMsg -> IO Bool

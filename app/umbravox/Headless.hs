@@ -5,7 +5,7 @@ import System.Environment (getArgs)
 import System.Exit (ExitCode(..), exitWith)
 import System.IO (hPutStrLn, stderr)
 import UmbraVox.Runtime.Headless (headlessHelpRequested, headlessUsage, parseHeadlessArgs, runHeadlessNode)
-import UmbraVox.App.Options (loadOptions, setOptions)
+import UmbraVox.App.Options (Options(optNotices), loadOptions, setOptions)
 
 main :: IO ()
 main = do
@@ -26,7 +26,9 @@ runHeadless args = do
         Left e -> do
             hPutStrLn stderr ("umbravox-headless: configuration: " ++ e)
             exitWith (ExitFailure 2)
-        Right o -> setOptions o
+        Right o -> do
+            mapM_ (hPutStrLn stderr . ("umbravox-headless: " ++)) (optNotices o)
+            setOptions o
     case parseHeadlessArgs args of
         Left err -> do
             hPutStrLn stderr ("umbravox-headless: " ++ err)

@@ -224,14 +224,14 @@ round). Fixes follow 10d: part R in `build/test-tmp/interface-round/ui-round.md`
 | F server guide, service file, lab scenarios | drafted and reviewed, **no command tried yet** |
 | B2 the own relay | **on `main`**: build without warnings, the full `./uv test` (13 of 13 shards) and the fast checks passed; eight rules broken on purpose were each noticed. The review corrected two faults before the commit: relays could send lists of helpers unasked, and an inviter's relay could steer the choice of the own relay. **Strict profile and lab have not run.** No test drives a relay that sends two answers over a connection; adding a card starts the relay runtime since C2 |
 | C2 invitations | **on `main`**: a one-person card without "Ask me first" is accepted at once; a used card notes that somebody else tried it; the app tries until the other is online; a contact's newer card updates where to reach them. Build without warnings, the full `./uv test` (13 of 13 shards) and the fast checks passed; every rule broken on purpose was noticed, one only after its test was made stronger. **Strict profile and lab have not run.** Not tested: a card's relay dialled beside one set by the user; that a contact's relay in the local network is no longer dialled; the limit of three deliveries and the growing pauses in the running app. No screen makes invitations yet (E). Open for the owner's trial: the warning that another identity answers opens again at the next silent try after it was closed (its status line shows once) |
+| Removal of the relay for contacts and the relay offers | **on `main`**: `relay_for_contacts` in a configuration file is ignored with one notice (the command switch is gone); an offer in a former presence record still decodes. Build without warnings, the suites around it and the fast checks passed; the full `./uv test` runs with E. For step 2 (helping): the app must again leave its own helper out of the choice (`envOwnKeys`, `takeCode`'s key list; both are kept and empty now) |
 | E screens | drafted and reviewed, **not compiled**; `open.md` beside the draft and `c2/lead-notes.md` hold the lead's decisions |
 
 A card now needs a relay or an advertised address; before, one with neither could work through the DHT. An
 app that knows no relay and has no address cannot make a card: the app says so.
 
 The drafts are local, in `build/test-tmp/step1/{e,f}/` with a `wiring.md` each; if they are missing, STEP-1.md is
-enough to write them again. Order: removal of the dead relay offers (`viaOffer`, `bdAtContact`,
-`cfgRelayOffers`, `relay_for_contacts`; the same files), E, F, each compiled, tested, reviewed and committed by itself. They were written
+enough to write them again. Order: E, F, each compiled, tested, reviewed and committed by itself. They were written
 before A1 to A3 and D went in, so compare their base files first. Between the parts come the fixes of part R above.
 Open of A1 to A3: no test times the 3 s bound on Lock and Quit; the option `relay_helpers` does not exist yet and every relay
 names no helpers (F).

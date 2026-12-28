@@ -183,7 +183,7 @@ allSizes = [(24, 80), (30, 100), (60, 200)]
 titles :: [String]
 titles =
     [ "a title far too long for the border of a dialog at the smallest size, shown in the body"
-    , "Connect by address", "Relays", "Create group", "Relay for contacts", "Group", "Clear history?"
+    , "Connect by address", "Relays", "Create group", "Group", "Clear history?"
     , "Add Contact", "Import list", "Rename contact", "Selection color", "Import Identity Key"
     , "Invite to group", "Remove from group", "Unlock: enter the passphrase"
     , "Reset identity: enter the passphrase" ]

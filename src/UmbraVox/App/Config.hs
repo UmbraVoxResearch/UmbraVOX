@@ -34,7 +34,6 @@ import UmbraVox.Identity.LiveCards (LiveCard)
 import UmbraVox.Identity.Pin (Fingerprint, InvEndpoint(..))
 import UmbraVox.Network.Rendezvous.Client (RendezvousTarget(..))
 import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..))
-import UmbraVox.Network.LiveRelay.Server (RelayService)
 import UmbraVox.Protocol.Group (GroupId, GroupState)
 import UmbraVox.Network.ProviderCatalog
     ( CachedTransportProvider, ProviderManifest, TransportProvider )
@@ -216,15 +215,10 @@ data AppConfig = AppConfig
     , cfgRendezvousTarget    :: IORef (Maybe RendezvousTarget)
     , cfgPresenceThread      :: IORef (Maybe ThreadId)
     -- T04 package 1 (doc/recovery/LIVE-RELAY.md): relays this client parks
-    -- at for its contacts (configured; none by default), the port of its
-    -- own relay for contacts (off by default), that relay once running and
-    -- the entry it offers, offers learned from verified contacts' presence
-    -- (by their Ed25519 key), and one parking worker per relay.
+    -- at for its contacts (configured; none by default) and one parking
+    -- worker per relay.
     , cfgRelayEntries        :: IORef [RelayEntry]
     , cfgBootstrapRun        :: IORef BootstrapRun
-    , cfgContactRelayPort    :: IORef (Maybe Int)
-    , cfgContactRelay        :: IORef (Maybe (RelayService, RelayEntry))
-    , cfgRelayOffers         :: IORef (Map ByteString RelayEntry)
     , cfgRelayParked         :: IORef (Map ByteString ThreadId)
     , cfgRelayThread         :: IORef (Maybe (ThreadId, MVar ()))
       -- ^ the relay runtime's reconcile loop and its nudge (reconcile now)

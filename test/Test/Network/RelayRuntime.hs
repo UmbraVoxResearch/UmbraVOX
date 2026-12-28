@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- | Relays in the client (T04 package 1, item 3): parking per contact slot,
 -- joining through a relay with the pinned handshake, the inbound contact
--- binding, relaying for contacts, and the card's slot (A5, 2026-12-19: a
+-- binding, and the card's slot (A5, 2026-12-19: a
 -- card request through a relay, relay-only first contact).  Real localhost
 -- TCP, real identity stores, no DHT (presence hints travel in
 -- presence-sync).
@@ -28,7 +28,7 @@ import UmbraVox.Identity.Card
 import UmbraVox.App.Startup (addPersistentContact, markPersistentContactVerified)
 import UmbraVox.Crypto.SecureBytes (fromByteString, toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
-import UmbraVox.Identity.Pin (Fingerprint, InvEndpoint(..), deriveInvitationCapability, identityFingerprint)
+import UmbraVox.Identity.Pin (Fingerprint, deriveInvitationCapability, identityFingerprint)
 import UmbraVox.Identity.Store
     ( ContactState(..), StoredContact(..), createIdentityStore, identityStoreCancelCard
     , identityStoreCardToken, identityStoreContacts, identityStoreNewCard, identityStoreNewCardWith
@@ -62,7 +62,6 @@ runTests = withLoopback $ do
     putStrLn "Network.RelayRuntime"
     putStrLn (replicate 40 '-')
     a <- testParkAndJoin
-    b <- testRelayForContacts
     c <- testRelayNode
     i <- testRelayKeyRotation
     d <- testRelaySettings
@@ -79,7 +78,7 @@ runTests = withLoopback $ do
     j <- testPersonalSlot
     k <- testUsedCardSlot
     l <- Parking.runTests
-    pure (a && b && c && d && e && f && f2 && g && h && i && j && k && l)
+    pure (a && c && d && e && f && f2 && g && h && i && j && k && l)
 
 -- | A contact verified while the relay runtime runs is parked for at once,
 -- not at the loop's next 60 s round (the reconcile nudge).
@@ -90,7 +89,7 @@ testNudge = do
     mBob <- withStore "nudge-bob" bob
     mAliceFp <- fingerprintOf alice
     ident <- genNodeIdentity
-    rs <- newRelayServer ident RelayPublic defaultRelayLimits (pure [])
+    rs <- newRelayServer ident defaultRelayLimits (pure [])
     started <- startRelayService rs 19447
     case (mBob, mAliceFp, started) of
         (Just bobSt, Just aliceFp, Right svc) -> do
@@ -185,7 +184,7 @@ testParkAndJoin = do
     mAlice <- withStore "alice" alice
     fps <- mapM fingerprintOf [alice, bob, carol]
     ident <- genNodeIdentity
-    rs <- newRelayServer ident RelayPublic defaultRelayLimits (pure [])
+    rs <- newRelayServer ident defaultRelayLimits (pure [])
     started <- startRelayService rs 19441
     case (mBob, mAlice, fps, started) of
         (Just bobSt, Just aliceSt, [Just aliceFp, Just bobFp, Just carolFp], Right svc) -> do
@@ -240,49 +239,6 @@ testParkAndJoin = do
         closeSessions aliceSt
         stopRelayService svc
         threadDelay 100000
-
--- | Carol relays for her contacts: her presence offers the relay; Bob, her
--- verified contact, may park there with his identity key; a stranger may
--- not.
-testRelayForContacts :: IO Bool
-testRelayForContacts = do
-    bob <- genIdentity
-    carol <- genIdentity
-    mCarol <- withStore "carol" carol
-    mBobFp <- fingerprintOf bob
-    case (mCarol, mBobFp) of
-        (Just carolSt, Just bobFp) -> do
-            ok <- addContact carolSt bob bobFp BS.empty
-            writeIORef (cfgAdvertisedEndpoints (asConfig carolSt)) [InvEndpoint "127.0.0.1" 7853]
-            writeIORef (cfgContactRelayPort (asConfig carolSt)) (Just 19442)
-            ensureRelayRuntime carolSt carol
-            (`finally` stopRelayRuntime (asConfig carolSt)) $ do
-                threadDelay 100000
-                hints <- relayHints (asConfig carolSt)
-                case [ e | RelayOffer e <- hints ] of
-                    [offer] -> do
-                        a <- assertEq "contacts set up" True ok
-                        b <- assertEq "the offer names Carol's relay port" 19442 (rePort offer)
-                        stranger <- genNodeIdentity
-                        rStranger <- padded [BS.replicate 32 1]
-                            >>= parkAs offer (niSecret stranger, niPublic stranger)
-                        c <- assertEq "a stranger may not park at a contacts relay" True
-                            (refusedNotAllowed rStranger)
-                        bobSecret <- toByteString (ikX25519Secret bob)
-                        rBob <- padded [BS.replicate 32 2] >>= parkAs offer (bobSecret, ikX25519Public bob)
-                        d <- assertEq "a verified contact parks with its identity key" True
-                            (either (const False) (const True) rBob)
-                        either (const (pure ())) unparkAt rBob
-                        pure (a && b && c && d)
-                    other -> do
-                        putStrLn ("  FAIL: expected one relay offer, got " ++ show other)
-                        pure False
-        _ -> do
-            putStrLn "  FAIL: setup (store or fingerprint)"
-            pure False
-  where
-    refusedNotAllowed (Left (RelayRefusedWith RefuseNotAllowed)) = True
-    refusedNotAllowed _ = False
 
 -- | UAT-26: the relay's key is rotated by naming a new key file: the old
 -- file is left as it was, the old entry is refused by the new relay and the
@@ -382,8 +338,7 @@ isRight :: Either a b -> Bool
 isRight = either (const False) (const True)
 
 -- | Settings controls (item 3b): relay entries are all or nothing; the
--- relay for contacts starts on a valid port, stops on empty, and an invalid
--- port changes nothing.
+-- Discovery tab's row 7 asks for them and there is no row 8.
 testRelaySettings :: IO Bool
 testRelaySettings = do
     ik <- genIdentity
@@ -404,40 +359,23 @@ testRelaySettings = do
         applyRelaySetting st ik "  "
         none <- length <$> readIORef (cfgRelayEntries cfg)
         r3 <- assertEq "empty clears the relays" 0 none
-        applyContactRelayPort st ik "19444"
-        notAdvertised <- readIORef (cfgContactRelayPort cfg)
-        r4a <- assertEq "without an advertised endpoint the relay stays off" Nothing notAdvertised
-        writeIORef (cfgAdvertisedEndpoints cfg) [InvEndpoint "127.0.0.1" 19400]
-        applyContactRelayPort st ik "19444"
-        on <- readIORef (cfgContactRelayPort cfg)
-        running <- maybe False (const True) <$> readIORef (cfgContactRelay cfg)
-        r4 <- assertEq "relay for contacts started on the port" (Just 19444, True) (on, running)
-        applyContactRelayPort st ik "70000"
-        still <- readIORef (cfgContactRelayPort cfg)
-        r5 <- assertEq "an invalid port changes nothing" (Just 19444) still
-        applyContactRelayPort st ik ""
-        off <- readIORef (cfgContactRelayPort cfg)
-        stopped <- maybe True (const False) <$> readIORef (cfgContactRelay cfg)
-        r6 <- assertEq "empty turns the relay for contacts off" (Nothing, True) (off, stopped)
-        -- The Discovery tab routes 7 and 8 to these prompts.
+        -- The Discovery tab: 7 asks for the relays; 8 (the removed relay
+        -- for contacts) does nothing, also not another tab's row 8.
         writeIORef (asDialogTab st) 1
         writeIORef (asDialogMode st) (Just DlgSettings)
+        saving <- readIORef (cfgAutoSaveMessages cfg)
         handleSettingsDlg st (KeyChar '8')
-        dlg <- readIORef (asDialogMode st)
-        prompted <- case dlg of
-            Just (DlgPrompt title callback) -> do
-                callback "19445"
-                pure (title == "Relay for contacts")
-            _ -> pure False
-        viaKey <- readIORef (cfgContactRelayPort cfg)
-        r7 <- assertEq "Discovery tab key 8 sets the relay port" (True, Just 19445) (prompted, viaKey)
+        stays <- readIORef (asDialogMode st)
+        savingAfter <- readIORef (cfgAutoSaveMessages cfg)
+        r7 <- assertEq "Discovery tab key 8 does nothing" (True, saving)
+            (case stays of Just DlgSettings -> True; _ -> False, savingAfter)
         writeIORef (asDialogMode st) (Just DlgSettings)
         handleSettingsDlg st (KeyChar '7')
         dlg7 <- readIORef (asDialogMode st)
         r8 <- case dlg7 of
             Just (DlgPrompt title _) -> assertEq "Discovery tab key 7 asks for relays" "Relays" (take 6 title)
             _ -> assertEq "Discovery tab key 7 asks for relays" True False
-        pure (and [r1, r2, r3, r4a, r4, r5, r6, r7, r8]))
+        pure (and [r1, r2, r3, r7, r8]))
       `finally` stopRelayRuntime cfg
   where
     hexOf = concatMap (\w -> [digit (w `div` 16), digit (w `mod` 16)]) . BS.unpack
@@ -462,7 +400,7 @@ testCardSlot = do
     mAlice <- withStore "card-alice" alice
     mCarol <- withStore "card-carol" carol
     ident <- genNodeIdentity
-    rs <- newRelayServer ident RelayPublic defaultRelayLimits (pure [])
+    rs <- newRelayServer ident defaultRelayLimits (pure [])
     started <- startRelayService rs 19451
     case (mBob, mAlice, mCarol, started) of
         (Just bobSt, Just aliceSt, Just carolSt, Right svc) -> do
@@ -592,7 +530,7 @@ testPersonalSlot = do
     mCarol <- withStore "slot-carol" carol
     mBobFp <- fingerprintOf bob
     ident <- genNodeIdentity
-    rs <- newRelayServer ident RelayPublic defaultRelayLimits (pure [])
+    rs <- newRelayServer ident defaultRelayLimits (pure [])
     started <- startRelayService rs 19479
     case (mBob, mCarol, mBobFp, started) of
         (Just bobSt, Just carolSt, Just bobFp, Right svc) -> do
@@ -659,7 +597,7 @@ testStaleRelayWork = do
     mAliceFp <- fingerprintOf alice
     mBobFp <- fingerprintOf bob
     ident <- genNodeIdentity
-    rs <- newRelayServer ident RelayPublic defaultRelayLimits (pure [])
+    rs <- newRelayServer ident defaultRelayLimits (pure [])
     started <- startRelayService rs 19495
     case (mBob, mAlice, mCarol, mAliceFp, mBobFp, started) of
         (Just bobSt, Just aliceSt, Just carolSt, Just aliceFp, Just bobFp, Right svc) -> do
@@ -782,7 +720,7 @@ testUsedCardSlot = do
     mCarol <- withStore "used-carol" carol
     mBobFp <- fingerprintOf bob
     ident <- genNodeIdentity
-    rs <- newRelayServer ident RelayPublic defaultRelayLimits (pure [])
+    rs <- newRelayServer ident defaultRelayLimits (pure [])
     started <- startRelayService rs 19712
     case (mBob, mAlice, mCarol, mBobFp, started) of
         (Just bobSt, Just aliceSt, Just carolSt, Just bobFp, Right svc) -> do

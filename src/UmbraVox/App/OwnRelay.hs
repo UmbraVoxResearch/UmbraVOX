@@ -101,9 +101,8 @@ refreshOwnRelayWith probe cfg = withStore cfg $ \store -> do
     now <- nowSeconds
     dice <- newDice
     choose <- mayChoose cfg
-    own <- ownKeys cfg
     st <- identityStoreRelays store
-    first <- roundFor cfg (Round (Env now own (const Nothing)) dice hints choose) st
+    first <- roundFor cfg (Round (Env now [] (const Nothing)) dice hints choose) st
     -- Names are looked up only when a relay is about to be drawn.
     when (dcDrew (roundDecision first st) /= Nothing) $
         resolveCandidates probe cfg (rdEnv first) (applyHints now hints st)
@@ -126,10 +125,6 @@ mayChoose cfg = do
     named <- settingsNameRelay cfg
     pure (not offline && not locked && (relayOnly || path /= DirectOnly) && not named)
 
--- | This app's own relay, which it never uses.
-ownKeys :: AppConfig -> IO [ByteString]
-ownKeys cfg = maybe [] (\(_, e) -> [reKey e]) <$> readIORef (cfgContactRelay cfg)
-
 newDice :: IO Dice
 newDice = do
     bytes <- randomBytes 16
@@ -146,11 +141,10 @@ lookedUp cfg = fmap snd . brNames <$> readIORef (cfgBootstrapRun cfg)
 roundFor :: AppConfig -> Round -> RelayState -> IO Round
 roundFor cfg r st = do
     names <- lookedUp cfg
-    own <- ownKeys cfg
     let noted = applyHints (envNow (rdEnv r)) (rdHints r) st
         dead = [ krKey k | k <- rsKnown noted, Map.lookup (krHost k) names == Just Nothing
                          , FromUser `notElem` krSources k, Just (krKey k) /= fmap drKey (rsDrawn noted) ]
-        env = (rdEnv r) { envOwnKeys = own ++ dead, envResolve = \n -> Map.findWithDefault Nothing n names }
+        env = (rdEnv r) { envOwnKeys = dead, envResolve = \n -> Map.findWithDefault Nothing n names }
     pure r { rdEnv = env }
 
 resolveCandidates :: Probe -> AppConfig -> Env -> RelayState -> IO ()
@@ -210,10 +204,9 @@ takeEntryText cfg raw = entryCodeFromText raw >>= \case
         Nothing -> pure CodeNotSaved
         Just store -> do
             now <- nowSeconds
-            own <- ownKeys cfg
-            (result, _) <- takeCode now own code <$> identityStoreRelays store
+            (result, _) <- takeCode now [] code <$> identityStoreRelays store
             case result of
                 CodeTaken _ _ -> do
-                    saved <- change cfg store (snd . takeCode now own code)
+                    saved <- change cfg store (snd . takeCode now [] code)
                     pure (if saved then result else CodeNotSaved)
                 _ -> pure result

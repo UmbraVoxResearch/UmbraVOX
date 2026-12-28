@@ -50,7 +50,6 @@ import UmbraVox.Network.Discovery (DiscoveryManager(..))
 import UmbraVox.Network.LookupCache
 import UmbraVox.Network.PresenceHint (PresenceHint(..), decodeHints)
 import UmbraVox.Network.PresenceSync (ContactSlot(..), resolveContactPresenceUntil)
-import UmbraVox.TUI.RuntimeRelay (recordRelayOffers)
 import UmbraVox.TUI.Types
 
 -- | Bound on one leg of a lookup: a stalled DHT must not hold the dial.
@@ -162,7 +161,6 @@ lookupContactHints st fp@(Fingerprint fpBytes) c = do
                             resolveContactPresenceUntil Nothing Nothing mTarget slot
                         pure (maybe other (uncurry Found) (maybe Nothing id fromService))
             let hints = answeredHints (Just answer)
-            recordRelayOffers cfg c hints
             let relays = [ e | ViaRelay e <- hints ]
             if null relays then pure ()
                 else atomicModifyIORef' (cfgContactRelays cfg) (\m -> (Map.insert fpBytes relays m, ()))

@@ -182,7 +182,6 @@ newDefaultAppConfig = do
             , Just (host, port) <- [parseHostPort spec]
             ]
         relayEntries = [ e | spec <- commaList relaysEnv, Just e <- [parseRelayEntry spec] ]
-        contactRelayPort = optRelayForContacts opts
         rendezvousTarget = do
             spec <- rendezvousEnv
             (host, port) <- parseHostPort spec
@@ -242,9 +241,6 @@ newDefaultAppConfig = do
         <*> newIORef Nothing             -- cfgPresenceThread: rendezvous presence timer
         <*> newIORef relayEntries        -- cfgRelayEntries: configured relays only
         <*> (newMVar () >>= \l -> newIORef (BootstrapRun 0 Map.empty l Set.empty)) -- cfgBootstrapRun
-        <*> newIORef contactRelayPort    -- cfgContactRelayPort: off unless set
-        <*> newIORef Nothing             -- cfgContactRelay: started with the runtime
-        <*> newIORef Map.empty           -- cfgRelayOffers: from verified contacts
         <*> newIORef Map.empty           -- cfgRelayParked: parking workers
         <*> newIORef Nothing             -- cfgRelayThread: relay runtime loop and its nudge
         <*> newIORef RequestsNone     -- cfgRequestPolicy: requests none (contacts only) is the default

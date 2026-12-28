@@ -421,7 +421,7 @@ testPrivateReachesByRelay = do
     mAlice <- withStore "p-alice" alice
     fps <- mapM (\ik -> identityFingerprint (ikEd25519Public ik) (ikX25519Public ik)) [alice, bob]
     ident <- genNodeIdentity
-    rs <- newRelayServer ident RelayPublic defaultRelayLimits (pure [])
+    rs <- newRelayServer ident defaultRelayLimits (pure [])
     started <- startRelayService rs 19454
     case (mBob, mAlice, fps, started) of
         (Just bobSt, Just aliceSt, [Just aliceFp, Just bobFp@(Fingerprint bobFpBytes)], Right svc) -> do

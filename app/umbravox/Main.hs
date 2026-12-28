@@ -228,7 +228,10 @@ loadOrExit readFileToo switches = do
         Left e -> do
             hPutStrLn stderr ("umbravox: configuration: " ++ e)
             exitWith (ExitFailure 2)
-        Right opts -> setOptions opts >> pure opts
+        Right opts -> do
+            mapM_ (hPutStrLn stderr . ("umbravox: " ++)) (optNotices opts)
+            setOptions opts
+            pure opts
 
 -- | @--data DIR@ and @--config FILE@ out of an argument list, anywhere.
 -- The switches of the options the relay takes (@--data@, @--config@ and
@@ -480,8 +483,7 @@ runUi flags = do
     -- The rendezvous presence timer is a no-op without a configured target.
     startUiDiscovery cfg st
     -- Relays (doc/recovery/LIVE-RELAY.md): parking at the configured relays or
-    -- the own relay, and our relay for contacts; a no-op unless a relay is
-    -- set or known, or relay_for_contacts is set.
+    -- the own relay; a no-op unless a relay is set or known.
     ensureRelayRuntime st identity
     _ <- startChatKeeping defaultKeepTimes st
     _ <- startInviteWaiting defaultWaitTimes st

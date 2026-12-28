@@ -72,10 +72,12 @@ screen say why nothing is published.
 |---|---|
 | `relays = HOST:PORT#KEY,...` | Relays that keep you reachable behind a home router, at most 4. A relay sees your address and when you talk with whom, never the text. |
 | `relay_only = on` | Connect through relays only, for this run. It turns off Internet discovery, Find Nearby and direct connections, and needs a relay. |
-| `relay_for_contacts = PORT` | Act as a relay for your contacts on this port. Needs `advertised_endpoint`. |
 
-`requests`, `relay_only`, `relays` and `relay_for_contacts` apply to the
-current run and are not stored. To keep a setting, change it in the program.
+`requests`, `relay_only` and `relays` apply to the current run and are not
+stored. To keep a setting, change it in the program.
+
+`relay_for_contacts` was removed. A file that still holds it starts the app as
+before; the line is ignored and the app says so.
 
 ### Running a public relay
 

@@ -56,7 +56,6 @@ runTests = do
         , testRefusals
         , testReplayedPark
         , testCircuitsStayApart
-        , testPolicy
         , testNewestWins
         , testSilentParked
         , testByteBudget
@@ -76,11 +75,11 @@ runTests = do
         ]
     pure (and results)
 
--- | A relay service on @port@ with the given policy and limits.
-withRelay :: Int -> RelayPolicy -> RelayLimits -> (RelayServer -> RelayEntry -> IO Bool) -> IO Bool
-withRelay port policy limits act = do
+-- | A relay service on @port@ with the given limits.
+withRelay :: Int -> RelayLimits -> (RelayServer -> RelayEntry -> IO Bool) -> IO Bool
+withRelay port limits act = do
     ident <- genNodeIdentity
-    rs <- newRelayServer ident policy limits (pure [])
+    rs <- newRelayServer ident limits (pure [])
     started <- startRelayService rs port
     case started of
         Left e -> do
@@ -172,12 +171,18 @@ testHints = do
         (encodeHints [ViaRelay (RelayEntry "r" 1 (BS.pack [1]))])
     f <- assertEq "an empty host is not encoded" Nothing
         (encodeHints [DirectHint (InvEndpoint "" 1)])
-    pure (a && b && c && d && e && f)
+    -- Former versions offered a relay of their own (entry version 3); such
+    -- a record still decodes (the offer is ignored by its reader).
+    let offer = "UVEP1\x03\x01r" <> BS.pack [0x1e, 0xaf] <> key
+    let both = [DirectHint ep, RelayOffer (RelayEntry "r" 7855 key)]
+    g <- assertEq "a record with a former relay offer decodes" (Just both)
+        (decodeHints (encodeEndpointPayload ep <> offer))
+    pure (a && b && c && d && e && f && g)
 
 -- | Park, join, accept, both directions (one write larger than a DATA chunk),
 -- and the end of the circuit when one side closes.
 testCircuit :: IO Bool
-testCircuit = withRelay 19431 RelayPublic defaultRelayLimits $ \rs entry ->
+testCircuit = withRelay 19431 defaultRelayLimits $ \rs entry ->
     parkAt entry [rid1] >>= \case
         Left e -> failWith ("park: " ++ show e)
         Right p -> do
@@ -206,7 +211,7 @@ testCircuit = withRelay 19431 RelayPublic defaultRelayLimits $ \rs entry ->
 -- byte more, and the edge of its size class, as padded chat frames: over a
 -- direct connection and through the relay, whose records are smaller.
 testLargestMessage :: IO Bool
-testLargestMessage = withRelay 19471 RelayPublic defaultRelayLimits $ \_ entry ->
+testLargestMessage = withRelay 19471 defaultRelayLimits $ \_ entry ->
     parkAt entry [rid1] >>= \case
         Left e -> failWith ("park: " ++ show e)
         Right p -> do
@@ -252,7 +257,7 @@ largestOver label from to = do
 -- | Unknown ids, a token used twice, a second join of a parked id, and a
 -- wrong relay key.
 testRefusals :: IO Bool
-testRefusals = withRelay 19432 RelayPublic defaultRelayLimits $ \_ entry -> do
+testRefusals = withRelay 19432 defaultRelayLimits $ \_ entry -> do
     unknown <- relayJoin entry [rid2]
     a <- assertEq "unknown id refused" True (isRefusal RefuseUnavailable unknown)
     Right p <- parkAt entry [rid1]
@@ -275,7 +280,7 @@ testRefusals = withRelay 19432 RelayPublic defaultRelayLimits $ \_ entry -> do
 -- | UAT-20: the bytes of a parking connection, recorded on the way and sent
 -- to the relay again, park nothing.
 testReplayedPark :: IO Bool
-testReplayedPark = withRelay 19541 RelayPublic defaultRelayLimits $ \rs entry -> do
+testReplayedPark = withRelay 19541 defaultRelayLimits $ \rs entry -> do
     listener <- listenOn 19542
     recorded <- newIORef BS.empty
     _ <- forkIO (recordingProxy listener 19541 recorded)
@@ -317,7 +322,7 @@ recordingProxy listener port recorded = do
 
 -- | UAT-20: two circuits at once carry only their own bytes.
 testCircuitsStayApart :: IO Bool
-testCircuitsStayApart = withRelay 19543 RelayPublic defaultRelayLimits $ \_ entry -> do
+testCircuitsStayApart = withRelay 19543 defaultRelayLimits $ \_ entry -> do
     let open rid = do
             p <- parkAt entry [rid] >>= either (ioError . userError . show) pure
             meet entry p [rid] >>= either (ioError . userError . show) pure
@@ -332,27 +337,10 @@ testCircuitsStayApart = withRelay 19543 RelayPublic defaultRelayLimits $ \_ entr
     assertEq "each side reads its own circuit"
         [Just "first", Just "other", Just "reply1", Just "reply2"] got
 
--- | Relaying for contacts: only allowed keys may park; joining needs no key.
-testPolicy :: IO Bool
-testPolicy = do
-    allowedKeys <- freshKeys
-    let policy = RelayForKeys (\k -> pure (k == snd allowedKeys))
-    withRelay 19433 policy defaultRelayLimits $ \_ entry -> do
-        stranger <- parkAt entry [rid1]
-        a <- assertEq "stranger may not park" (Just (RelayRefusedWith RefuseNotAllowed))
-            (leftOf stranger)
-        padded [rid1] >>= parkAs entry allowedKeys >>= \case
-            Left e -> failWith ("allowed park: " ++ show e)
-            Right p -> do
-                met <- meet entry p [rid1]
-                b <- assertEq "anyone with the id may join" True (isRight met)
-                unparkAt p
-                pure (a && b)
-
 -- | A later PARK of the same id takes it over; the older connection keeps the
 -- rest of its list.
 testNewestWins :: IO Bool
-testNewestWins = withRelay 19434 RelayPublic defaultRelayLimits $ \_ entry -> do
+testNewestWins = withRelay 19434 defaultRelayLimits $ \_ entry -> do
     Right old <- parkAt entry [rid1]
     Right new <- parkAt entry [rid1]
     met <- meet entry new [rid1]
@@ -362,7 +350,7 @@ testNewestWins = withRelay 19434 RelayPublic defaultRelayLimits $ \_ entry -> do
 
 -- | A parked connection that says nothing is ended.
 testSilentParked :: IO Bool
-testSilentParked = withRelay 19436 RelayPublic defaultRelayLimits { rlParkedSilentSeconds = 1 } $
+testSilentParked = withRelay 19436 defaultRelayLimits { rlParkedSilentSeconds = 1 } $
     \rs entry -> do
         Right p <- parkAt entry [rid1]
         ended <- timeout stepUs (takeMVar (pdEnded p))
@@ -375,7 +363,7 @@ testSilentParked = withRelay 19436 RelayPublic defaultRelayLimits { rlParkedSile
 
 -- | A circuit ends when its byte budget is spent.
 testByteBudget :: IO Bool
-testByteBudget = withRelay 19437 RelayPublic defaultRelayLimits { rlCircuitBytes = 1000 } $
+testByteBudget = withRelay 19437 defaultRelayLimits { rlCircuitBytes = 1000 } $
     \_ entry -> do
         Right p <- parkAt entry [rid1]
         Right (joiner, parkedSide) <- meet entry p [rid1]
@@ -388,7 +376,7 @@ testByteBudget = withRelay 19437 RelayPublic defaultRelayLimits { rlCircuitBytes
 -- | A connection that never completes a handshake is closed at the
 -- first-message deadline.
 testFirstMessageDeadline :: IO Bool
-testFirstMessageDeadline = withRelay 19438 RelayPublic defaultRelayLimits { rlFirstMessageSeconds = 1 } $ \_ _ -> do
+testFirstMessageDeadline = withRelay 19438 defaultRelayLimits { rlFirstMessageSeconds = 1 } $ \_ _ -> do
     r <- try (connectWithTimeoutUs stepUs "127.0.0.1" 19438)
     case r of
         Left (e :: SomeException) -> failWith ("connect: " ++ show e)
@@ -400,7 +388,7 @@ testFirstMessageDeadline = withRelay 19438 RelayPublic defaultRelayLimits { rlFi
 -- (joiner) pins Bob; Bob (parked) accepts only Alice's key.  A circuit to
 -- Bob pinned to another identity fails.
 testPinnedHandshakeThroughRelay :: IO Bool
-testPinnedHandshakeThroughRelay = withRelay 19439 RelayPublic defaultRelayLimits $ \_ entry -> do
+testPinnedHandshakeThroughRelay = withRelay 19439 defaultRelayLimits $ \_ entry -> do
     alice <- genIdentity
     bob <- genIdentity
     carol <- genIdentity
@@ -433,7 +421,7 @@ testPinnedHandshakeThroughRelay = withRelay 19439 RelayPublic defaultRelayLimits
 -- it has accepted: the joiner must see CONNECTED before any data.  Twenty
 -- rounds.
 testFastJoin :: IO Bool
-testFastJoin = withRelay 19440 RelayPublic defaultRelayLimits $ \_ entry -> do
+testFastJoin = withRelay 19440 defaultRelayLimits $ \_ entry -> do
     results <- mapM (const (fastJoinRound entry)) [1 .. 20 :: Int]
     mapM_ (\(i, r) -> putStrLn ("  fast join round " ++ show i ++ ": " ++ r))
         [ (i, r) | (i, r) <- zip [1 :: Int ..] results, r /= "ok" ]
@@ -457,7 +445,7 @@ fastJoinRound entry = parkAt entry [rid1] >>= \case
 -- round under the step bound: a relayed handshake must never stall
 -- (relay-runtime saw one stall in about seven runs, 2026-12-17).
 testHandshakeRounds :: IO Bool
-testHandshakeRounds = withRelay 19446 RelayPublic defaultRelayLimits $ \_ entry -> do
+testHandshakeRounds = withRelay 19446 defaultRelayLimits $ \_ entry -> do
     alice <- genIdentity
     bob <- genIdentity
     mBobFp <- identityFingerprint (ikEd25519Public bob) (ikX25519Public bob)
@@ -560,8 +548,8 @@ shutdownOwner t sec pub ready seen mayClose closed = do
     mHs <- noiseHandshakeResponder sec pub t
     case mHs of
         Nothing -> putMVar ready (Left "responder handshake failed")
-        Just (ns, peer) -> do
-            ch <- newChannel t ns peer
+        Just (ns, _) -> do
+            ch <- newChannel t ns
             putMVar ready (Right ch)
             m <- recvMsg ch
             ok <- sendMsg ch Connected
@@ -577,7 +565,7 @@ initiatorChannel t responderKey = do
     hs <- noiseHandshakeInitiatorWhy sec pub responderKey (\_ -> pure True) t
     case hs of
         Left why -> pure (Left ("initiator handshake: " ++ why))
-        Right ns -> Right <$> newChannel t ns responderKey
+        Right ns -> Right <$> newChannel t ns
 
 -- | Whether a TCP transport's socket is still open (the network library
 -- sets the descriptor of a closed socket to -1).
@@ -641,7 +629,7 @@ leftOf = either Just (const Nothing)
 -- places in all: the second client's joins and the third client entirely
 -- were refused.
 testSharedAddress :: Int -> Int -> IO Bool
-testSharedAddress port n = withRelay port RelayPublic defaultRelayLimits $ \_ entry -> do
+testSharedAddress port n = withRelay port defaultRelayLimits $ \_ entry -> do
     let rid c i = BS.pack ([fromIntegral c, fromIntegral i] ++ replicate 30 0x77)
     parked <- mapM (\c -> parkAt entry (map (rid c) [1 .. 16 :: Int])) [1 .. n]
     let held = [ p | Right p <- parked ]
