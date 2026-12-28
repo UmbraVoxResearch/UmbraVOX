@@ -208,16 +208,16 @@ round). Fixes follow 10d: part R in `build/test-tmp/interface-round/ui-round.md`
 | A1, A2, A3 relay protocol 2; parking and joining moved to `App/` | **on `main`**: build without warnings, the full `./uv test` (13 of 13 shards) and the fast checks passed; five rules broken on purpose were each noticed; **strict profile and lab have not run**. Relays of the former protocol cannot be reached, and the app does not say why |
 | B1 entry code, choice of the own relay, store payload 11 | **on `main`** with C1: build without warnings, 34 affected suites and the fast checks passed, five rules broken on purpose were each noticed; the full `./uv test` passed with A1 to A3 on top; **strict profile and lab have not run**. No screen reads an entry code yet (B2) |
 | C1 card version 3, decision to accept at once | **on `main`**; `App/CardDecision.hs` is not wired in and a card's relays are not dialled yet (C2) |
-| D reconnecting | drafted and reviewed, **not compiled**; next to go in |
+| D reconnecting | **on `main`**: the full `./uv test` passed (13 of 13 shards); after it one fix of the review (the keys of a dropped row are zeroed when it moves into the new one), then 10 affected suites, build and fast checks again. Not tested: coming back through a relay; strict profile and lab. Open for the owner: whether chats come back by themselves after going offline and online again (now: no) |
 | F server guide, service file, lab scenarios | drafted and reviewed, **no command tried yet** |
 | B2, C2, E (own relay and entry code, cards and waiting, screens) | drafted and reviewed, **not compiled**; `open.md` beside each draft holds the lead's decisions |
 
 A card now needs a relay or an advertised address; before, one with neither could work through the DHT. Until B2 gives
 every app its own relay, a user with neither cannot make a card: the app says so.
 
-The drafts are local, in `build/test-tmp/step1/{d,b2,c2,e,f}/` with a `wiring.md` each; if they are missing, STEP-1.md is
-enough to write them again. Order: D, B2, C2, E, F, each compiled, tested, reviewed and committed by itself. They were written
-before A1 to A3 went in, so compare their base files first. Between the parts come the fixes of part R above.
+The drafts are local, in `build/test-tmp/step1/{b2,c2,e,f}/` with a `wiring.md` each; if they are missing, STEP-1.md is
+enough to write them again. Order: B2 (next), C2, E, F, each compiled, tested, reviewed and committed by itself. They were written
+before A1 to A3 and D went in, so compare their base files first. Between the parts come the fixes of part R above.
 Open of A1 to A3: no test times the 3 s bound on Lock and Quit; the option `relay_helpers` does not exist yet and every relay
 names no helpers (F); the app still parks at relays offered by contacts (B2 removes it).
 

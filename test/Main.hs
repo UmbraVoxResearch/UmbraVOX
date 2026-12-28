@@ -199,6 +199,7 @@ import qualified Test.Identity.EntryCode as IdentityEntryCode
 import qualified Test.Identity.RelayStore as IdentityRelayStore
 import qualified Test.App.CardOneUse as AppCardOneUse
 import qualified Test.App.CardUse as AppCardUse
+import qualified Test.App.KeepSession as AppKeepSession
 import qualified Test.BuildProfile as BuildProfile
 import qualified Test.Security as Security
 import qualified Test.App.RuntimeLog as AppRuntimeLog
@@ -663,6 +664,7 @@ coreSuites =
     , Suite "entry-code" IdentityEntryCode.runTests
     , Suite "relay-store" IdentityRelayStore.runTests
     , Suite "card-live" AppCardUse.runTests
+    , Suite "keep-session" AppKeepSession.runTests
     , Suite "card-once" AppCardOneUse.runTests
     , Suite "contact-card" IdentityCard.runTests
     , Suite "uri-link" IdentityLink.runTests
@@ -865,6 +867,7 @@ secureMVPSuites =
     , Suite "entry-code" IdentityEntryCode.runTests
     , Suite "relay-store" IdentityRelayStore.runTests
     , Suite "card-live" AppCardUse.runTests
+    , Suite "keep-session" AppKeepSession.runTests
     , Suite "card-once" AppCardOneUse.runTests
     , Suite "contact-card" IdentityCard.runTests
     , Suite "uri-link" IdentityLink.runTests
@@ -935,6 +938,7 @@ coreChatSuites =
     , Suite "entry-code" IdentityEntryCode.runTests
     , Suite "relay-store" IdentityRelayStore.runTests
     , Suite "card-live" AppCardUse.runTests
+    , Suite "keep-session" AppKeepSession.runTests
     , Suite "card-once" AppCardOneUse.runTests
     , Suite "contact-card" IdentityCard.runTests
     , Suite "uri-link" IdentityLink.runTests

@@ -43,6 +43,7 @@ module UmbraVox.App.Startup
     , expandHome
     ) where
 
+import UmbraVox.App.KeepTable (emptyKeepTable)
 import UmbraVox.App.Backoff (noMisses)
 import Control.Exception (SomeException, catch)
 import Control.Concurrent.MVar (newMVar, tryPutMVar)
@@ -271,6 +272,7 @@ newDefaultAppConfig = do
         <*> newIORef Nothing             -- cfgUnreachable
         <*> newIORef noMisses            -- cfgPassphraseMisses
         <*> newIORef False               -- cfgArrived
+        <*> newIORef emptyKeepTable      -- cfgKeep: nothing to keep yet
 
 initializeLocalIdentity :: AppConfig -> IO IdentityKey
 initializeLocalIdentity cfg = do

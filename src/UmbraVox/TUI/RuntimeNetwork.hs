@@ -5,6 +5,7 @@ module UmbraVox.TUI.RuntimeNetwork
     , connectToPeer
     , connectToContact
     , redialContact
+    , redialContactWaiting
     , connectWithCard
     , connectNearby
     , startListenerIfNeeded
@@ -54,8 +55,9 @@ import qualified Data.ByteString as BS
 import Data.IORef (atomicModifyIORef', newIORef, readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
-import Data.List (intercalate, nub, stripPrefix, (\\))
+import Data.List (intercalate, isPrefixOf, nub, stripPrefix, (\\))
 import UmbraVox.App.Defaults (inboundHandshakeTimeoutUs)
+import UmbraVox.App.State (CoreState(..))
 import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe)
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word64)
@@ -332,7 +334,8 @@ connectWithCard st ticked raw = do
         -- identity sends a request with the card (finding WF-01: a pending
         -- row no longer takes the contact path, which refused it).
         (Just card, Just fp)
-            | Just c <- lookupContact fp contacts, storedAccepted c -> contactConnect st asked fp
+            | Just c <- lookupContact fp contacts, storedAccepted c ->
+                contactConnect st (inBackground (asConfig st)) asked fp
             | otherwise -> cardDateRefusal card >>= maybe
                 (void (forkIO (dialCard st asked (usableCard ticked card) fp))) (emitStatus st)
         _ -> emitStatus st "Not a valid contact card (umbravox://card#...)"
@@ -1354,15 +1357,41 @@ rendezvousPresenceRound st = do
 -- Endpoints from the record are hints only, and so are the endpoints of
 -- the contact's stored row (also with no leg enabled).
 connectToContact :: AppState -> Fingerprint -> IO ()
-connectToContact st fp = askedNow st >>= \asked -> contactConnect st asked fp
+connectToContact st fp = askedNow st >>= \asked -> contactConnect st (inBackground (asConfig st)) asked fp
 
 -- | The same, not asked for just now (a reconnect after a setting): the
 -- selection stays where it is.
 redialContact :: AppState -> Fingerprint -> IO ()
-redialContact st fp = contactConnect st Nothing fp
+redialContact st fp = contactConnect st (inBackground (asConfig st)) Nothing fp
 
-contactConnect :: AppState -> Maybe Int -> Fingerprint -> IO ()
-contactConnect st asked fp = do
+-- | 'redialContact' that returns when the dial is over, and is silent: its
+-- progress and failures go to no status line and no empty pane, for the
+-- chat's own line tells the state.  A warning that another identity
+-- answered is still shown.
+redialContactWaiting :: AppState -> Fingerprint -> IO ()
+redialContactWaiting st fp = do
+    quiet <- newIORef ""
+    unreachable <- newIORef Nothing
+    let core = asCoreState st
+        cfg = (asConfig st) { cfgUnreachable = unreachable }
+    contactConnect st { asStatusMsg = quiet, asCoreState = core { csConfig = cfg } }
+        (Caller id id) Nothing fp
+    said <- readIORef quiet
+    when ("WARNING" `isPrefixOf` said) (emitStatus st said)
+
+-- | How a connect takes its work: the dial, and what may wait for a name
+-- lookup first.
+data Caller = Caller
+    { runDial   :: IO () -> IO ()
+    , runLookup :: IO () -> IO ()
+    }
+
+-- | For the interface, which must not wait.
+inBackground :: AppConfig -> Caller
+inBackground cfg = Caller (void . forkIO) (offCallerIfLookup cfg)
+
+contactConnect :: AppState -> Caller -> Maybe Int -> Fingerprint -> IO ()
+contactConnect st caller asked fp = do
     let cfg = asConfig st
     writeIORef (cfgUnreachable cfg) Nothing
     mStore <- readIORef (cfgIdentityStore cfg)
@@ -1385,8 +1414,8 @@ contactConnect st asked fp = do
                     | otherwise -> do
                         mode <- currentReachMode (cfg)
                         if mode == Penumbra
-                            then connectToContactPrivate st asked fp c
-                            else connectToContactFast st asked fp c
+                            then connectToContactPrivate st caller asked fp c
+                            else connectToContactFast st caller asked fp c
 
 -- | Connect to a pending contact: our request again, with the card it was
 -- imported from (its token and addresses were checked under the card's
@@ -1398,7 +1427,7 @@ requestPendingContact st asked c
     -- A nearby or typed address request has no card: dial the address
     -- again, where their accepted contact row answers with its notice.
     | BS.null (scCardToken c), not (null (scEndpoints c)) =
-        connectToContactFast st asked (scFingerprint c) c
+        connectToContactFast st (inBackground (asConfig st)) asked (scFingerprint c) c
     | BS.null (scCardToken c) = emitStatus st (shortFingerprint (scFingerprint c)
         ++ " has not accepted you yet and there is no card to send a request with; import its contact card")
     | otherwise = void . forkIO $ dialCard st asked ContactCard
@@ -1422,13 +1451,13 @@ knownContactRelays cfg c = do
 
 -- | Relay-only (Penumbra): no lookup, no direct endpoint; only the relays
 -- the contact is known to wait at.
-connectToContactPrivate :: AppState -> Maybe Int -> Fingerprint -> StoredContact -> IO ()
-connectToContactPrivate st asked fp c = do
+connectToContactPrivate :: AppState -> Caller -> Maybe Int -> Fingerprint -> StoredContact -> IO ()
+connectToContactPrivate st caller asked fp c = do
     let cfg = asConfig st
     -- Taken before a relay name is looked up: a lock or going offline
     -- meanwhile makes the dial stale.
     g <- networkEpoch cfg
-    offCallerIfLookup cfg $ do
+    runLookup caller $ do
         contactRelays <- knownContactRelays cfg c
         -- Finding (privacy review 2026-12-17, F2): Penumbra joined any relay
         --   the contact named, so a contact running its own relay saw our
@@ -1451,14 +1480,14 @@ connectToContactPrivate st asked fp c = do
             else do
                 name <- dialName cfg fp
                 emitStatus st ("Connecting to " ++ name ++ " through a relay...")
-                void $ forkIO (contactDialThread st
+                runDial caller (contactDialThread st
                     (newMismatchLog >>= \mismatches -> void (joinContactRelays st asked g fp known
                         ("Relays of " ++ name ++ " did not connect") mismatches)))
 
 -- | Fast, route order D22-37: the known addresses (cached, then stored), a
 -- lookup only when none of them connected, then the relays.
-connectToContactFast :: AppState -> Maybe Int -> Fingerprint -> StoredContact -> IO ()
-connectToContactFast st asked fp c = do
+connectToContactFast :: AppState -> Caller -> Maybe Int -> Fingerprint -> StoredContact -> IO ()
+connectToContactFast st caller asked fp c = do
     let cfg = asConfig st
         Fingerprint fpBytes = fp
     g <- networkEpoch cfg
@@ -1484,7 +1513,7 @@ connectToContactFast st asked fp c = do
     -- where it registers (WF-09).
     mismatches <- newMismatchLog
     unless (null known && not available && null relays && null cached) $
-        void $ forkIO (contactDialThread st (contactRoutes st asked fp c g mismatches cachedDirect known))
+        runDial caller (contactDialThread st (contactRoutes st asked fp c g mismatches cachedDirect known))
 
 -- | The routes of one connect to a contact.
 contactRoutes :: AppState -> Maybe Int -> Fingerprint -> StoredContact -> Int -> MismatchLog

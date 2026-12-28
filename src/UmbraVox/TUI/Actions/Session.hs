@@ -50,9 +50,11 @@ import UmbraVox.Protocol.CBOR (encodeMessage)
 import UmbraVox.Protocol.ControlPayload
     ( decodeAcceptNotice, decodeRelayNotice, encodeAcceptNotice, encodeRelayNotice, isAcceptNotice
     , isControlPayload, isRelayNotice, isSessionStart, sessionStartPayload
-    , decodeDeliveryAck, encodeDeliveryAck, isDeliveryAck, decodeNameNotice, encodeNameNotice, isNameNotice )
+    , decodeDeliveryAck, encodeDeliveryAck, isDeliveryAck, decodeNameNotice, encodeNameNotice, isNameNotice
+    , isKeepAlivePing, isKeepAlivePong, keepAlivePongPayload )
 import GHC.Clock (getMonotonicTimeNSec)
 import UmbraVox.App.Delivery
+import UmbraVox.App.KeepSession (noteHeard, noteSession, sessionLost)
 import UmbraVox.App.Startup (acceptPersistentContact, adoptContactName, nudgeRelayRuntime)
 import qualified UmbraVox.Chat.Contacts as Contacts
 import UmbraVox.Chat.Contacts (contactState)
@@ -171,7 +173,9 @@ addSessionSince g cfg t session peerName mFp = do
     -- The initiator (it knows the responder's ratchet key and has sent
     -- nothing) gives the responder its sending chain at once.
     let rs = csRatchet session
-    when (rsDHRecv rs /= Nothing && rsSendN rs == 0 && rsRecvN rs == 0) $ do
+        initiator = rsDHRecv rs /= Nothing && rsSendN rs == 0 && rsRecvN rs == 0
+    noteSession cfg sid initiator
+    when initiator $ do
         sId <- localSenderId cfg
         r <- sendToSession sId si sessionStartPayload
             `catch` \(_ :: SomeException) -> pure SendUnavailable
@@ -757,7 +761,7 @@ recvLoopTUI cfg sid peerName t ref lock histRef tracker = do
     go names = do
         lenBs <- anyRecv t 4
         if BS.length lenBs < 4
-            then markDisconnected "transport.peer_disconnected" "  [Peer disconnected]"
+            then markDisconnected True "transport.peer_disconnected" "  [Peer disconnected]"
             else do
                 -- The length is the peer's: checked before anything is read.
                 maybe refuseFrame (receive names) (frameLength lenBs)
@@ -776,11 +780,13 @@ recvLoopTUI cfg sid peerName t ref lock histRef tracker = do
                     Nothing -> addHistory histRef [noteEntry "  [Decryption failed]"] >> go names
                     Just plaintext | isControlPayload plaintext -> do
                         heard tracker
+                        noteHeard cfg sid
                         receiveControl cfg sid histRef tracker names plaintext
                         flushPending cfg sid
                         go names
                     Just plaintext -> do
                         heard tracker
+                        noteHeard cfg sid
                         now <- timestamp
                         let content = either (const "[invalid UTF-8 message]") id (payloadHistoryText plaintext)
                             line = peerEntry now content
@@ -793,28 +799,32 @@ recvLoopTUI cfg sid peerName t ref lock histRef tracker = do
                             noteReceived tracker mid >>= (`when` startAcks cfg sid tracker)
                         go names
     handler :: SomeException -> IO ()
-    handler _ = markDisconnected "transport.connection_lost" "  [Connection lost]"
+    handler _ = markDisconnected True "transport.connection_lost" "  [Connection lost]"
 
     refuseFrame = do
-        markDisconnected "transport.frame_refused"
+        markDisconnected False "transport.frame_refused"
             "[Connection closed: the other side sent something this version does not accept]"
         anyClose t `catch` \(_ :: SomeException) -> pure ()
 
-    markDisconnected :: String -> String -> IO ()
-    markDisconnected eventName banner = do
-        markSessionOffline cfg sid
+    markDisconnected :: Bool -> String -> String -> IO ()
+    markDisconnected mayKeep eventName banner = do
+        kept <- sessionOver cfg sid mayKeep
         -- A request whose peer left is gone.
         atomicModifyIORef' (cfgRequests cfg) (\m -> (Map.delete sid m, ()))
         logEvent cfg eventName
             [ ("session_id", show sid)
             , ("peer", peerName)
             ]
-        addHistory histRef [noteEntry banner]
+        if kept
+            then anyClose t `catch` \(_ :: SomeException) -> pure ()
+            else addHistory histRef [noteEntry banner]
 
 -- | A control payload: never shown; an unknown one is logged and dropped.
 receiveControl :: AppConfig -> SessionId -> IORef [HistoryEntry] -> Tracker -> IORef NameSeen
                -> BS.ByteString -> IO ()
 receiveControl cfg sid histRef tracker names plaintext
+    | isKeepAlivePing plaintext = answerKeepAlive cfg sid
+    | isKeepAlivePong plaintext = pure ()
     | isNameNotice plaintext = receiveNameNotice cfg sid names plaintext
     | isRelayNotice plaintext = receiveRelayNotice cfg sid plaintext
     | isAcceptNotice plaintext = receiveAcceptNotice cfg sid histRef plaintext
@@ -823,6 +833,24 @@ receiveControl cfg sid histRef tracker names plaintext
         Just ids -> acknowledged tracker ids >>= \ns -> setState histRef ns Delivered
     | otherwise = unless (isSessionStart plaintext) $
         logEvent cfg "session.control.unknown" [("session_id", show sid)]
+
+-- | Mark a session whose reader ended as offline; 'True' when it ended and
+-- is being brought back.  One taken from the list (offline, lock, Quit) has
+-- no transport there; a removed or blocked contact 'sessionLost' refuses.
+sessionOver :: AppConfig -> SessionId -> Bool -> IO Bool
+sessionOver cfg sid mayKeep = do
+    held <- maybe False (isJust . siTransport) . Map.lookup sid <$> readIORef (cfgSessions cfg)
+    markSessionOffline cfg sid
+    if mayKeep && held then sessionLost cfg sid else pure False
+
+-- | Answer a keepalive, in a session of the list only (a request gets
+-- nothing), without holding up the reader.
+answerKeepAlive :: AppConfig -> SessionId -> IO ()
+answerKeepAlive cfg sid = do
+    sessions <- readIORef (cfgSessions cfg)
+    forM_ (Map.lookup sid sessions) $ \si -> void $ forkIO $ do
+        sId <- localSenderId cfg
+        void (sendToSession sId si keepAlivePongPayload) `catch` \(_ :: SomeException) -> pure ()
 
 -- | What a session has already done about name notices, so that repeats
 -- write no store and no log line.

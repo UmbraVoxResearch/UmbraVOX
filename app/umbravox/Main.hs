@@ -45,6 +45,8 @@ import UmbraVox.TUI.Input (eventLoop)
 import UmbraVox.TUI.Terminal (alternateScreen, mouseOff)
 import UmbraVox.TUI.RuntimeNetwork
     (dhtBootstrapEntry, inboundPathOpen, startDHTParticipation, startListenerIfNeeded, startPresenceSync)
+import UmbraVox.App.KeepSession (defaultKeepTimes)
+import UmbraVox.TUI.KeepChats (startChatKeeping)
 import UmbraVox.TUI.RuntimeRelay (ensureRelayRuntime)
 import UmbraVox.TUI.StartupPrivacy (applyStartupPrivacy, startupEnvFromProcess)
 import UmbraVox.Runtime.RelayNode
@@ -479,6 +481,7 @@ runUi flags = do
     -- contact-offered relays and our relay for contacts; a no-op unless
     -- relays or relay_for_contacts is set (or the store holds relays).
     ensureRelayRuntime st identity
+    _ <- startChatKeeping defaultKeepTimes st
     -- Ask user about persistence mode before attempting DB download
     putStrLn ""
     putStrLn "  UmbraVOX - Post-Quantum Encrypted Messaging"

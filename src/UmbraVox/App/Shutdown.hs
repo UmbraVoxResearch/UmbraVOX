@@ -74,6 +74,7 @@ import UmbraVox.Network.LookupCache (clearLookupCache)
 import UmbraVox.Network.LocalNet (LanState(..))
 import UmbraVox.App.Config (AppConfig(..), BootstrapRun(..), SessionId)
 import UmbraVox.App.Delivery (endDelivery)
+import UmbraVox.App.KeepTable (KeepTable(..), emptyKeepTable)
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.App.Types (ContactStatus(..), SessionCrypto(..), SessionInfo(..), systemEntry)
 import UmbraVox.Chat.Contacts (emptyContacts)
@@ -176,6 +177,7 @@ releaseSecrets cfg = do
     writeIORef (cfgContacts cfg) emptyContacts
     writeIORef (ksKeys (cfgKnock cfg)) Map.empty
     writeIORef (cfgSessionPeers cfg) Map.empty
+    atomicModifyIORef' (cfgKeep cfg) (\t -> (emptyKeepTable { kbRunning = kbRunning t }, ()))
     writeIORef (cfgIdentityWarnings cfg) []
     writeIORef (cfgPendingPlain cfg) Map.empty
     writeIORef (cfgRelayOffers cfg) Map.empty

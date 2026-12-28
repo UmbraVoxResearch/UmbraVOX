@@ -14,6 +14,7 @@ module UmbraVox.App.Config
     ) where
 
 import UmbraVox.App.Backoff (Misses)
+import UmbraVox.App.KeepTable (KeepTable)
 import Control.Concurrent (ThreadId)
 import Control.Concurrent.MVar (MVar)
 import Data.ByteString (ByteString)
@@ -312,4 +313,6 @@ data AppConfig = AppConfig
       -- (the cover, the locked screen, Change passphrase, Reset identity).
     , cfgArrived             :: IORef Bool
       -- ^ A message arrived since the screen was covered.
+    , cfgKeep                :: IORef KeepTable
+      -- ^ What keeps chats up ('UmbraVox.App.KeepSession'); memory only.
     }

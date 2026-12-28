@@ -33,6 +33,7 @@ import UmbraVox.TUI.Render (showCursor)
 import UmbraVox.TUI.Handshake (genIdentity)
 import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
 import UmbraVox.App.RuntimeLog (logEvent)
+import UmbraVox.App.KeepSession (endKeeping)
 import UmbraVox.App.Shutdown (releaseSecrets, shutdownNetworking)
 
 -- Re-export submodules for backward compatibility
@@ -185,6 +186,7 @@ quitApp st = do
     let cfg = asConfig st
     writeIORef (asRunning st) False
     modifyIORef' (cfgLockGeneration cfg) (+ 1)
+    endKeeping cfg
     _ <- shutdownNetworking cfg "Session closed: quit"
     _ <- releaseSecrets cfg
     dropDrafts st

@@ -41,10 +41,18 @@
 --   exactly 7 + len; anything else is dropped whole.  A claim, never an
 --   identity.  Proposed wire value: T01/T03 review before the wire is
 --   frozen.
+--
+-- * Keepalive, @0xFF "UVKA" 0x01@ (are you there) and @0x02@ (yes), nothing
+--   after: sent in quiet sessions and answered by the peer
+--   ("UmbraVox.App.KeepSession").
 module UmbraVox.Protocol.ControlPayload
     ( isControlPayload
     , sessionStartPayload
     , isSessionStart
+    , keepAlivePingPayload
+    , keepAlivePongPayload
+    , isKeepAlivePing
+    , isKeepAlivePong
     , isRelayNotice
     , encodeRelayNotice
     , decodeRelayNotice
@@ -76,6 +84,14 @@ sessionStartPayload = BS.pack [0xFF, 0x55, 0x56, 0x53, 0x53, 0x01]
 
 isSessionStart :: ByteString -> Bool
 isSessionStart = (== sessionStartPayload)
+
+keepAlivePingPayload, keepAlivePongPayload :: ByteString
+keepAlivePingPayload = BS.pack [0xFF, 0x55, 0x56, 0x4B, 0x41, 0x01]
+keepAlivePongPayload = BS.pack [0xFF, 0x55, 0x56, 0x4B, 0x41, 0x02]
+
+isKeepAlivePing, isKeepAlivePong :: ByteString -> Bool
+isKeepAlivePing = (== keepAlivePingPayload)
+isKeepAlivePong = (== keepAlivePongPayload)
 
 acceptNoticeTag :: ByteString
 acceptNoticeTag = BS.pack [0xFF, 0x55, 0x56, 0x52, 0x41, 0x01]

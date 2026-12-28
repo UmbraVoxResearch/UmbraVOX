@@ -42,6 +42,7 @@ import UmbraVox.Identity.Store
     (BlockedKey(..), ContactState(..), StoreError(..), StoredContact(..), identityStoreBlock)
 import UmbraVox.Network.TransportClass (AnyTransport)
 import UmbraVox.App.Delivery (release)
+import UmbraVox.App.KeepSession (noteSession)
 import UmbraVox.TUI.Actions.Session
     (addRequestSince, adoptLabel, sendAcceptNotice, sendRelayNotice, startAcks)
 import UmbraVox.TUI.Types
@@ -117,6 +118,8 @@ acceptRequestShown cfg shown sid = do
             adoptContactName cfg fp name >>= \res -> logEvent cfg "request.name" [("result", adoptLabel res)]
         -- In this order: the requester takes our relays only
         -- once it has read that we accepted it.
+        -- Kept up from here on; they dialled it.
+        noteSession cfg sid False
         sendAcceptNotice cfg sid
         sendRelayNotice cfg sid
         -- After the notices: what was held is acknowledged now.

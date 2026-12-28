@@ -302,6 +302,8 @@ library
       UmbraVox.Protocol.Knock
       UmbraVox.App.KnockKeys
       UmbraVox.App.CardUse
+      UmbraVox.App.KeepSession
+      UmbraVox.App.KeepTable
       UmbraVox.App.LanConsent
       UmbraVox.App.Nearby
       UmbraVox.App.Connectivity
@@ -394,6 +396,7 @@ library
       UmbraVox.TUI.StartupPrivacy
       UmbraVox.TUI.Render
       UmbraVox.TUI.Input
+      UmbraVox.TUI.KeepChats
       UmbraVox.TUI.Actions
       UmbraVox.TUI.Actions.Session
       UmbraVox.TUI.Actions.Export
@@ -869,6 +872,7 @@ test-suite umbravox-test
     Test.Identity.EntryCode
     Test.Identity.RelayStore
     Test.App.CardUse
+    Test.App.KeepSession
     Test.App.CardOneUse
     Test.Identity.Link
     Test.Identity.Store
