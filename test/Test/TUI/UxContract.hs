@@ -157,7 +157,7 @@ dialogs =
                          , DlgPrivacy, DlgAnnouncedRelays, DlgInsertLink, DlgEmojiPicker ] ]
     ++ [ ("prompt", DlgPrompt "p" (\_ -> pure ()))
        , ("passphrase", DlgPassphrase "p" (\_ -> pure True))
-       , ("modal", DlgModal (Modal "m" "M" [] [] Nothing (pure ()) [] []))
+       , ("modal", DlgModal (Modal "m" "M" [] [] Nothing (pure ()) Nothing [] []))
        , ("full", DlgFull (FullView "f" (\_ _ -> []) [])) ]
 
 inDialog :: DialogMode -> InputEvent -> IO AppState
@@ -370,7 +370,7 @@ testSelectionWithoutColour = do
     let marked = any (('\x25B8' `elem`) . (\r -> textAt sc r 1 80)) [1 .. 24]
         button = modalLines (Modal
             { mdId = "m", mdTitle = "M", mdBody = [], mdActions = [("Go", pure ())]
-            , mdSelected = Just 1, mdClose = pure (), mdJoined = [], mdRows = [] })
+            , mdSelected = Just 1, mdClose = pure (), mdEdit = Nothing, mdJoined = [], mdRows = [] })
     assertEq "the selected row and button are marked by shape" (True, True)
         (marked, any ("*[ Go ]*" `isInfixOf`) button)
 
@@ -500,7 +500,7 @@ testPathLabelChanges = do
     -- The next tick, not a fresh screen.
     after <- unwords . screenLines (24, 100) <$> reshot st (24, 100)
     assertEq "the separator follows the transport of the selected chat" (True, True)
-        ("[direct]" `isInfixOf` before, "[via relay r.example:7]" `isInfixOf` after)
+        ("[direct]" `isInfixOf` before, "[1 helper]" `isInfixOf` after)
 
 testSmallHelp :: IO Bool
 testSmallHelp = do
@@ -528,8 +528,8 @@ testEmptyPane = do
     st <- mkTestState
     let pane = screenText (24, 80) st
     none <- pane
-    a <- assertEq "no contacts: how to add one" (True, True, False)
-        ("No contacts yet." `isInfixOf` none, "Press F4 to add one." `isInfixOf` none
+    a <- assertEq "no contacts: the two actions" (True, True, False)
+        ("Invite someone" `isInfixOf` none, "I have an invitation or entry code" `isInfixOf` none
         , "Locking" `isInfixOf` none)
     me <- mkPeer "empty-pane"
     dana@(_, fp) <- mkIdentity

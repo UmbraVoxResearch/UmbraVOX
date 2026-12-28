@@ -44,10 +44,13 @@ import qualified Data.Map.Strict as Map
 import Data.Maybe (catMaybes, fromMaybe, isNothing, listToMaybe)
 import qualified Data.Set as Set
 import Data.Word (Word64, Word8)
+import Data.Time.Clock.POSIX (getPOSIXTime)
 import GHC.Clock (getMonotonicTime)
 import System.Timeout (timeout)
 
 import UmbraVox.App.CardUse (cardParks)
+import UmbraVox.App.OwnRelayRules (countsAsFailure)
+import UmbraVox.App.RelayHealth (HealthMap, healthFailed, healthReached)
 import UmbraVox.Chat.Session (ChatSession)
 import UmbraVox.App.Config
     (AppConfig(..), PathMode(..), ReachMode(..), currentReachMode)
@@ -330,10 +333,16 @@ failedPark :: Worker -> RelayError -> IO ()
 failedPark w e = do
     let cfg = pxConfig (wkContext w)
     logEvent cfg "relay.park.failed" [("reason", show e)]
+    noteHealth cfg (if countsAsFailure e then healthFailed else healthReached) (reKey (wkRelay w))
     noteRelayFailed cfg (reKey (wkRelay w)) e
     when (e == RelayRefusedWith RefuseVersion) $ do
         said <- atomicModifyIORef' (wkOutdated w) (\v -> (True, v))
         unless said $ lcOnStatus (pxCallbacks (wkContext w)) updateNeeded
+
+noteHealth :: AppConfig -> (Word64 -> ByteString -> HealthMap -> HealthMap) -> ByteString -> IO ()
+noteHealth cfg f key = do
+    now <- floor <$> getPOSIXTime
+    atomicModifyIORef' (cfgRelayHealth cfg) (\m -> (f now key m, ()))
 
 awaitRound :: Worker -> Int -> IO ()
 awaitRound w seen = atomically (readTVar (wkBoard w) >>= \b -> check (bdRound b /= seen))
@@ -365,6 +374,7 @@ events :: Worker -> Park -> IORef Bool -> IORef Bool -> IORef IdLists -> ParkEve
 events w park awaited parked lists = ParkEvents
     { peParked = do
         writeIORef parked True
+        noteHealth cfg healthReached (reKey (wkRelay w))
         noteRelayReached cfg (reKey (wkRelay w))
         askHelpersHourly (askHelpers park) (wkAsked w) awaited
     , peIncoming = \rid token -> tracked w $ readIORef lists >>= mapM_ (acceptJoin w token) . slotForId rid

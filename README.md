@@ -16,13 +16,14 @@ Do not rely on it for anything that could hurt you if it failed.
   stored, neither on your disk nor on a server.
 - **No account.** Your identity is made on your computer and kept in an
   encrypted file. There is no phone number, e-mail address or registry.
-- **Contacts by card.** You share a signed contact card as a QR code, text or
-  link. Nobody becomes your contact until you accept them, and you can compare
-  a safety number to check who they are.
+- **Invite with one link.** Choose a name and a passphrase, press **Invite
+  someone**, send the link; your friend pastes it and you chat. With **Ask me
+  first** you decide yourself. Compare the safety number to check who it is.
 - **You choose how you are reached.** Discovery on the local network and
   discovery on the Internet (a distributed hash table) are off until you turn
-  them on. A relay is used when you set one, or when a contact card you add
-  names one.
+  them on. To reach each other over the Internet you use a relay, run by a
+  user: it is named by an invitation or an entry code, or set by you. It sees
+  addresses and who talks with whom, never the messages.
 
 Not included in this version: groups, files, voice, message history, offline
 delivery, and moving an identity to another device.
@@ -40,7 +41,7 @@ Known limits are listed in the
 ## Use it
 
 The [user guide](doc/USER-GUIDE.md) covers installing a package, the first
-start, adding contacts, and troubleshooting.
+start, inviting someone, and troubleshooting.
 
 ## Build it
 

@@ -183,6 +183,7 @@ releaseSecrets cfg = do
     clearLookupCache (cfgLookupCache cfg)
     writeIORef (cfgNameNotice cfg) Nothing
     writeIORef (cfgRelayDecoys cfg) []
+    writeIORef (cfgRelayHealth cfg) Map.empty
     writeIORef (cfgGroups cfg) Map.empty
     logEvent cfg "secrets.released"
         [("sessions", show (length taken)), ("identity", maybe "none" (const "zeroed") mIk)]

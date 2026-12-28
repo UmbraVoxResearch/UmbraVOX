@@ -224,17 +224,15 @@ testMenu = do
     st <- mkTestState
     handleNormal st KeyF4
     opened <- show <$> readIORef (asMenuOpen st)
-    handleMenu st KeyEnter
+    mapM_ (handleMenu st) (replicate 5 KeyDown ++ [KeyEnter])
     d1 <- readIORef (asDialogMode st)
     handleDialog st KeyEscape
     handleNormal st KeyF4
-    handleMenu st KeyDown
-    handleMenu st KeyDown
-    handleMenu st KeyEnter
+    mapM_ (handleMenu st) (replicate 7 KeyDown ++ [KeyEnter])
     t2 <- titleOf st
     a <- assertEq "F4 opens Contacts" "Just MenuContacts" opened
-    b <- assertEq "its first item asks for a link" True ("Add Contact" `isInfixOf` show d1)
-    c <- assertEq "its third item is Contact Requests" "Contact Requests" t2
+    b <- assertEq "Add Contact asks for a link" True ("Add Contact" `isInfixOf` show d1)
+    c <- assertEq "Contact Requests is reached" "Contact Requests" t2
     d <- assertEq "no contact item is left in Identity" []
         (filter ("Contact" `isInfixOf`) [ l | l <- menuTabItems MenuIdentity, l /= "Share My Card" ])
     pure (a && b && c && d)
@@ -248,9 +246,9 @@ testMenuMouse = do
         -- F4 Contacts 13.
         handleNormal st (KeyMouseLeft 1 (cols - 20))
         opened <- show <$> readIORef (asMenuOpen st)
-        handleNormal st (KeyMouseLeft 5 (cols - 20))
+        handleNormal st (KeyMouseLeft 10 (cols - 20))
         t <- titleOf st
-        assertEq ("click on F4 Contacts, then on its third row, at " ++ show cols)
+        assertEq ("click on F4 Contacts, then on Contact Requests, at " ++ show cols)
             ("Just MenuContacts", "Contact Requests") (opened, t)
     pure (and results)
 

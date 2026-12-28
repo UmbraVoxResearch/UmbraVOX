@@ -55,8 +55,11 @@ modalKey st close m key = case key of
     KeyUp -> select (-1)
     KeyEnter -> maybe (pure ()) (activate close m) (mdSelected m)
     KeyEscape -> close
+    KeyChar c -> typed (Typed [c])
+    KeyBackspace -> typed Erased
     _ -> pure ()
   where
+    typed t = mapM_ ($ t) (mdEdit m)
     n = rowCount m + length (modalLabels m)
     select d = do
         let chosen = maybe (if d > 0 then 0 else n - 1) (\i -> (i + d) `mod` n) (mdSelected m)

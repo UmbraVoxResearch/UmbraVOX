@@ -12,6 +12,9 @@ module UmbraVox.TUI.Render
     , paneNow
     ) where
 
+import UmbraVox.App.Connection (helperMark)
+import UmbraVox.TUI.HomeView (homeView)
+import UmbraVox.TUI.SafetyNotice (safetyNotice)
 import Control.Applicative ((<|>))
 import Control.Monad (filterM, forM_, when)
 import GHC.Clock (getMonotonicTimeNSec)
@@ -214,7 +217,7 @@ sessionPathLabel :: SessionInfo -> String
 sessionPathLabel si = case siTransport si of
     Nothing -> ""
     Just t -> case stripPrefix "relay:" (anyInfo t) of
-        Just via -> "[via relay " ++ via ++ "]"
+        Just _ -> helperMark
         Nothing -> "[direct]"
 
 -- | The separator's mark of a session whose peer is not verified.
@@ -371,7 +374,10 @@ renderPaneRow lay style grid entries quiet view sel richEnabled focus cScroll ro
 
 -- | The shown conversation as rows, at the current scroll position.
 paneNow :: AppState -> Layout -> Maybe (SessionId, SessionInfo) -> IO PaneView
-paneNow st lay mSel = do
+paneNow st lay mSel = homeView st lay >>= maybe (chatNow st lay mSel) pure
+
+chatNow :: AppState -> Layout -> Maybe (SessionId, SessionInfo) -> IO PaneView
+chatNow st lay mSel = do
     rich <- readIORef (asRichText st)
     none <- Map.null <$> readIORef (cfgSessions (asConfig st))
     empty <- if none then emptyPaneLines (asConfig st) else pure []
@@ -1074,7 +1080,7 @@ renderMain st rawRows rawCols lastToken = do
         let separator = midLabel lay title selSi
             -- The line above the message box; 'why' alone disables it.
             notice = why <|> if maybe False ((`elem` quiet) . fst) selectedEntry
-                then Just notConfirmedNotice else Nothing
+                then Just notConfirmedNotice else safetyNotice selSi
         let leftToken =
                 show (rows, cols, focus, sel', cScroll', maybe False (const True) mIk,
                       sessionTokens, showIdentity, quiet)

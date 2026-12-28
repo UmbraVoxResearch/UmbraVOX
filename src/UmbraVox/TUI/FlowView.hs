@@ -21,6 +21,7 @@ startOverlay now flow = do
         hint
             | flStep flow == UnlockStep = "Tab: choose  Ctrl+R: show"
             | isQuestion (flStep flow) = "y/N  Tab: choose  Enter: press"
+            | flStep flow == StartScreen = "Tab: choose  Enter: next  Ctrl+R: show"
             | flChange flow && flStep flow == ChoosePass = "Tab: choose  Enter: press  Esc: cancel"
             | otherwise = "Tab: choose  Enter: press  Esc: back"
     pure (Overlay title (body ++ [ "", row ]) 35 hint)
@@ -54,6 +55,8 @@ startEvent lay ov flow key = case key of
         | Just (ix, label) <- viewButtonAt shown row col
         , fst (dvRows shown !! ix) == dvLast shown =
             EPress <$> lookup label [ (buttonLabel flow b, b) | b <- flowButtons flow ]
+        | Just (ix, _) <- viewRowAt shown row col =
+            EFocus <$> lookup (fst (dvRows shown !! ix)) (startFieldRows flow)
         | otherwise = Nothing
       where
         shown = overlayView lay ov 0

@@ -48,14 +48,16 @@ The folder `share/doc/umbravox/` inside it holds `INSTALL.txt`,
 Your identity, contacts and settings go into the **data folder**,
 `~/.umbravox`. To use another one, add `--data FOLDER` at every start.
 
-On the first start the app asks a few things, one step at a time.
+The first start is one screen: your name, a passphrase (typed twice, or
+**Make one for me**), **Start** and **Quit**. Quit (also Ctrl+Q or Ctrl+C)
+leaves nothing behind. Nothing is opened or announced on the first day.
 
-### 3.1 Display name
+### 3.1 Your name
 
-Your contacts see it, your contact card carries it, and it goes with every
-request you send with somebody's card. Use plain ASCII, at most 64 characters. Leave it empty to get a random name. You can change it
-later (F2, Settings, 2). It is not proof of who you are: anyone can use any
-name.
+The name is filled in; typing replaces it. People you invite see it, and it
+goes with every request you send. Use plain ASCII, at most 64 characters. You
+can change it later (F2, Settings, 2). It is not proof of who you are: anyone
+can use any name.
 
 ### 3.2 Passphrase
 
@@ -68,20 +70,15 @@ keys, your contacts, your blocked list, your name and your settings.
   passphrase into a key with one fast step. Anyone who copies the file can try
   many passphrases very quickly. A slower method is planned for later.
 
-In a terminal the first start is five dialogs, "Step 1 of 5" to "Step 5 of
-5": welcome, your name, the passphrase, the confirmation and who may ask you.
-**Back** goes back and keeps what you typed, but a confirmation is asked
-again. **Quit** (also Ctrl+Q or Ctrl+C) leaves nothing behind. You have two
-choices for the passphrase.
+You have two choices.
 
-- **Make one for me (recommended).** It shows eight words. Write them down
-  and keep the paper safe. **Next**, then type all eight; **Back** shows them
-  again.
-- **Type my own.** Best is six or more random words, or 16 or more random
-  characters that mix letters with digits or symbols. Never use a sentence you
-  have read or used. A weak one (under 12 characters or about 60 bits of
-  strength) is used only if you press **y** or **Yes, use it**; **No** is
-  chosen. You type it twice.
+- **Type your own**, twice. Best is six or more random words, or 16 or more
+  random characters that mix letters with digits or symbols. Never use a
+  sentence you have read or used. A weak one (under 12 characters or about 60
+  bits of strength) is used only if you press **y** or **Yes, use it**; **No**
+  is chosen.
+- **Make one for me.** It shows eight words on the same screen. Write them
+  down, keep the paper safe and type all eight below them.
 
 Wherever you type a passphrase (the start, the unlock after a lock, resetting
 your identity, changing it) it shows as dots. **Show** (Ctrl+R or a click)
@@ -91,12 +88,31 @@ copy.
 Without a terminal the same questions are asked as plain text. A weak
 passphrase from a passphrase file is used, with a warning.
 
-### 3.3 Who may ask you
+### 3.3 Your first chat
 
-The last step asks whether people who have your contact card may ask to be
-your contact. Press **y** or **n**; **No** is chosen. You can change it
-later (F5). In **Share My Card**, **Take requests** and **Stop requests**
-change the same setting.
+With nobody there yet, the main screen offers two actions. Use Up, Down and
+Enter, or click.
+
+- **Invite someone.** Give the person a label (only you see it), then **Copy
+  link**, **Show QR** or **Save**, and send it to your friend. Keep UmbraVOX
+  running. **One person**: whoever opens it first is connected at once; tick
+  **Ask me first** to decide yourself. **Several people**: each one is asked
+  about. Making an invitation turns requests on, and the app says so.
+- **I have an invitation or entry code.** Paste what you were given, then
+  **Connect**. The app shows **Waiting for ... to be online** until your
+  friend is there.
+
+To get there you need a **helper**: a relay that passes on your traffic. It
+sees your internet address and who talks with whom, never what. An invitation
+names one. An **entry code** names one to four; get it from the project page,
+a friend or a local group, and only from a source you trust. If no helper is
+known, the Invite dialog says so and offers to take an entry code, to invite
+directly (your friend sees your address) or to find people nearby.
+
+The chat says **Not verified yet: compare the safety number** until you have
+done so (Ctrl+P, section 7). **F4, Invitations** lists what you made, with its
+state, and can cancel it. **F4, Connection** (or a click on the line above the
+messages) shows your helper and whether it answers.
 
 ### 3.4 Later starts
 
@@ -311,7 +327,11 @@ not given. It needs Internet discovery, and never runs in relay-only or
 offline. Switching it off stops it at once, but others may keep your address
 for about an hour, and whoever noted it keeps it.
 
-## 6. Add a contact
+## 6. Invitations and contact cards
+
+The simple way is **Invite someone** (section 3.3). An invitation is a
+contact card. The sections below describe the older card screens, which are
+still there.
 
 ### 6.1 Share your card
 

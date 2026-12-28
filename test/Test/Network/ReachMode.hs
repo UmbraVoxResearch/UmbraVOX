@@ -445,7 +445,7 @@ testPrivateReachesByRelay = do
                 up <- waitFor 15000 ((== 1) . Map.size <$> readIORef (cfgSessions (asConfig aliceSt)))
                 labels <- map sessionPathLabel . Map.elems <$> readIORef (cfgSessions (asConfig aliceSt))
                 b <- assertEq "Relay-only reaches the contact through its relay, shown as relayed"
-                    (True, True, True, ["[via relay 127.0.0.1:19454]"]) (okA && okB, parked, up, labels)
+                    (True, True, True, ["[1 helper]"]) (okA && okB, parked, up, labels)
                 pure (a && b)) `finally` (do
                     _ <- stopRelayRuntime (asConfig bobSt)
                     closeAll bobSt

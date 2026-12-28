@@ -228,6 +228,7 @@ import qualified Test.TUI.Cover as TUICover
 import qualified Test.TUI.Erase as TUIErase
 import qualified Test.TUI.Render as TUIRender
 import qualified Test.TUI.Composer as TUIComposer
+import qualified Test.TUI.SimpleStart as TUISimpleStart
 import qualified Test.TUI.UxContract as TUIUxContract
 import qualified Test.TUI.Confirm as TUIConfirm
 import qualified Test.TUI.Ascii as TUIAscii
@@ -705,6 +706,7 @@ coreSuites =
     , Suite "contacts" TUIContacts.runTests
     , Suite "contacts-manage" TUIContactsManage.runTests
     , Suite "ux-contract" TUIUxContract.runTests
+    , Suite "simple-start" TUISimpleStart.runTests
     , Suite "two-sided-accept" TUIConfirm.runTests
     , Suite "ascii-first-start" TUIAscii.runTests
     , Suite "nearby" TUINearby.runTests
@@ -914,6 +916,7 @@ secureMVPSuites =
     , Suite "contacts" TUIContacts.runTests
     , Suite "contacts-manage" TUIContactsManage.runTests
     , Suite "ux-contract" TUIUxContract.runTests
+    , Suite "simple-start" TUISimpleStart.runTests
     , Suite "two-sided-accept" TUIConfirm.runTests
     , Suite "ascii-first-start" TUIAscii.runTests
     , Suite "nearby" TUINearby.runTests
@@ -986,6 +989,7 @@ coreTUISuites =
     , Suite "contacts" TUIContacts.runTests
     , Suite "contacts-manage" TUIContactsManage.runTests
     , Suite "ux-contract" TUIUxContract.runTests
+    , Suite "simple-start" TUISimpleStart.runTests
     , Suite "two-sided-accept" TUIConfirm.runTests
     , Suite "ascii-first-start" TUIAscii.runTests
     , Suite "nearby" TUINearby.runTests

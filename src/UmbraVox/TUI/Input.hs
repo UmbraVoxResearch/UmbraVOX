@@ -9,6 +9,9 @@ module UmbraVox.TUI.Input
     , strip'
     ) where
 
+import UmbraVox.TUI.Home (homeClick, homeKey)
+import UmbraVox.TUI.ConnectionScreen (clickMark)
+import UmbraVox.TUI.SafetyNotice (clickNotice)
 import UmbraVox.TUI.PassphraseChange (changeEvent, openChangePassphrase)
 import UmbraVox.TUI.FlowView (startEvent)
 import UmbraVox.TUI.SecretEntry (secretKey, takeSecret, toggleShow, wipeDialogSecrets)
@@ -136,6 +139,7 @@ readKey = do
         '\x04' -> pure KeyCtrlD
         '\x02' -> pure KeyCtrlB
         '\x0B' -> pure KeyCtrlK
+        '\x10' -> pure KeyCtrlP
         '\x0C' -> pure KeyCtrlL
         '\x15' -> pure KeyCtrlU
         '\x14' -> pure KeyCtrlT
@@ -173,13 +177,17 @@ readCSI = do
 
 -- | Read a terminal's answer to its end and drop it: it may come long after
 -- it was asked for, and must not be taken as typing.  Gives up after a
--- pause (a lone Alt+] is no answer) or 512 characters.
+-- pause (a lone Alt+] is no answer) or 512 characters.  A pause of this
+-- program itself, on a busy computer, is none: what has arrived is read on.
 dropReply :: (Char -> Char -> Bool) -> IO InputEvent
 dropReply ends = go (512 :: Int) ' '
   where
     go 0 _ = pure KeyUnknown
-    go n before = timeout 300000 getChar >>= maybe (pure KeyUnknown)
+    go n before = timeout 300000 getChar >>= maybe (paused n before)
         (\c -> if ends before c then pure KeyUnknown else go (n - 1) c)
+    paused n before = do
+        arrived <- hReady stdin
+        if arrived then go n before else pure KeyUnknown
 
 -- | An operating system command ends with BEL, or ESC and a backslash.
 oscEnds :: Char -> Char -> Bool
@@ -565,7 +573,12 @@ handlePaste st raw = readIORef (asDialogMode st) >>= \dlg -> case dlg of
     _ -> pasteElsewhere st raw
 
 pasteElsewhere :: AppState -> String -> IO ()
-pasteElsewhere st raw = do
+pasteElsewhere st raw = readIORef (asDialogMode st) >>= \case
+    Just (DlgModal m) | Just typed <- mdEdit m -> typed (Pasted raw)
+    _ -> pasteToTarget st raw
+
+pasteToTarget :: AppState -> String -> IO ()
+pasteToTarget st raw = do
     target <- pasteTarget st
     case target of
         Nothing -> note noFieldNote
@@ -635,6 +648,11 @@ joinBreaks [] = []
 -- Normal key handling -----------------------------------------------------
 handleNormal :: AppState -> InputEvent -> IO ()
 handleNormal st key = do
+    home <- homeKey st key
+    unless home (handlePaneKey st key)
+
+handlePaneKey :: AppState -> InputEvent -> IO ()
+handlePaneKey st key = do
     focus <- readIORef (asFocus st)
     case key of
         KeyMouseLeft row col -> handleMouseClick st row col
@@ -654,6 +672,7 @@ handleNormal st key = do
         -- main screen and a status-bar click).
         KeyF5    -> runRuntimeCommand st CmdOpenPrivacy
         KeyCtrlL -> runRuntimeCommand st CmdLock
+        KeyCtrlP -> runRuntimeCommand st CmdOpenVerify
         KeyEscape -> do
             dlg <- readIORef (asDialogMode st)
             case dlg of
@@ -932,6 +951,7 @@ handlePaneClick st lay row col = do
     richEnabled <- readIORef (asRichText st)
     let (toolbarRow0, _, _, _) = Layout.inputToolbarBounds lay
     case gridRegionAt lay Nothing row col of
+        _ | row == lChatH lay + 2, col > lLeftW lay -> clickMark st
         Just RegionContacts -> handleContactsRegionClick st lay row col
         Just RegionActions -> pure ()  -- actions area is now blank
         Just RegionChat -> handleChatRegionClick st lay richEnabled row col toolbarRow0
@@ -961,7 +981,9 @@ handleContactsRegionClick st lay row col = do
 handleChatRegionClick :: AppState -> Layout -> Bool -> Int -> Int -> Int -> IO ()
 handleChatRegionClick st lay richEnabled row col toolbarRow0 = do
     writeIORef (asFocus st) ChatPane
-    if row == toolbarRow0
+    used <- homeClick st lay row col
+    notice <- if row == toolbarRow0 + 1 then clickNotice st else pure False
+    unless (used || notice) $ if row == toolbarRow0
         then handleToolbarClick st lay richEnabled col
         else do
             -- Check if click is on the bottom border Send/Clear buttons
@@ -1250,7 +1272,7 @@ handleOwnDialog st key = do
         Just DlgKeys   -> handleScrollableInteractive st key (handleKeysDlg st key)
         Just DlgVerify -> handleScrollableReadOnly st key DlgVerify
         Just (DlgModal m) -> case key of
-            KeyChar c | toLower c == 's' -> saveWhenSmall st m
+            KeyChar c | toLower c == 's', isNothing (mdEdit m) -> saveWhenSmall st m
             KeyPageUp -> scrollDialogPage st (DlgModal m) True
             KeyPageDown -> scrollDialogPage st (DlgModal m) False
             _ -> modalKey st (closeDialog st) m key

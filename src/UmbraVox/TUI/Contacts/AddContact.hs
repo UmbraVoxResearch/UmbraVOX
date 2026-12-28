@@ -4,7 +4,7 @@
 -- is stored, and nothing is connected, until the user chooses.  Sending a
 -- request is its own action.
 module UmbraVox.TUI.Contacts.AddContact
-    ( openAddContact, isOldInviteLink, oldInviteRefusal
+    ( openAddContact, previewCard, isOldInviteLink, oldInviteRefusal
     ) where
 
 import Data.Char (isSpace)

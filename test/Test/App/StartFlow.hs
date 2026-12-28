@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: Apache-2.0
--- | The start dialogs (D25-28 to D25-31): the steps, what they keep, the
+-- | The start screen (D25-64) and the unlock: the fields, what they keep, the
 -- unlock's waits, and how they are drawn and clicked at 80x24.
 module Test.App.StartFlow (runTests) where
 
@@ -19,9 +19,9 @@ import UmbraVox.TUI.Types (InputEvent(..), Layout)
 
 runTests :: IO Bool
 runTests = do
-    putStrLn "[start-flow] first start dialogs and unlock"
+    putStrLn "[start-flow] first start screen and unlock"
     and <$> sequence
-        [ testGenerated, testTyped, testBack, testQuit, testUnlockWaits, testField, testDrawn
+        [ testGenerated, testTyped, testKept, testQuit, testUnlockWaits, testField, testDrawn
         , testYesNoKeys, testWaitQuit ]
 
 send :: Flow -> [Event] -> IO (Flow, Outcome)
@@ -38,57 +38,49 @@ passphraseOf = secretText . chosenPassphrase
 
 testGenerated :: IO Bool
 testGenerated = do
-    f <- at [EEnter, EType "Ada", EEnter, EEnter]
-    a <- assertEq "Make one for me is the default: the words are shown" ShowWords (flStep f)
+    -- From the passphrase field: Tab, Tab, Tab is "Make one for me".
+    f <- at [ETab, ETab, ETab, EEnter]
+    a <- assertEq "the words are on the same screen" (StartScreen, False) (flStep f, flOwn f)
     words' <- maybe (pure "") secretText (flWords f)
     b <- assertEq "eight words" 8 (length (words words'))
-    (g, _) <- send f [EEnter, EType "not the words", EEnter]
-    c <- assertEq "they must be typed back" TypeWords (flStep g)
-    (h, _) <- send g [EType words', EEnter]
-    d <- assertEq "then who may ask you, default no" (AskWho, "No (default)")
-        (flStep h, buttonLabel h (buttons AskWho !! flFocus h))
-    (i, o) <- send h [EEnter]
-    pass <- passphraseOf i
-    e <- assertEq "done with the words and no requests" (Done, False, words', "Ada")
-        (o, flAllow i, pass, lnText (flName i))
-    pure (a && b && c && d && e)
+    (g, o) <- send f [EType "not the words", EEnter]
+    c <- assertEq "they must be typed back" (Going, 0) (o, secretLength (flAgain g))
+    (h, o') <- send g [EType words', EEnter]
+    pass <- passphraseOf h
+    d <- assertEq "done with the words" (Done, words') (o', pass)
+    pure (a && b && c && d)
 
 testTyped :: IO Bool
 testTyped = do
-    f <- at [EEnter, EEnter, ETab, EEnter]
-    a <- assertEq "Type my own" TypePass (flStep f)
-    (w, _) <- send f [EType "1234", EEnter]
+    (f, o) <- firstStartNamed "Quiet Heron" >>= \x -> send x [EType strong, EEnter, EType strong, EEnter]
+    pass <- passphraseOf f
+    a <- assertEq "passphrase, Enter, again, Enter" (Done, strong, "Quiet Heron") (o, pass, lnText (flName f))
+    w <- at [EType "1234", EEnter, EType "1234", EEnter]
     b <- assertEq "a weak one asks, No chosen" (WeakPass, "No")
         (flStep w, buttonLabel w (buttons WeakPass !! flFocus w))
-    -- A new flow for No: the buffers of a flow are wiped as it goes on.
-    (y, _) <- send w [ETab, EEnter, EType "1234", EEnter]
-    d <- assertEq "yes: confirmed and on" AskWho (flStep y)
-    v <- at [EEnter, EEnter, ETab, EEnter, EType "1234", EEnter]
-    (n, _) <- send v [EEnter]
-    c <- assertEq "no: typed again from empty" (TypePass, 0) (flStep n, secretLength (flPass n))
-    f' <- at [EEnter, EEnter, ETab, EEnter]
-    (g, _) <- send f' [EType strong, EEnter, EType "different", EEnter]
-    e <- assertEq "a different second entry stays and is asked again" (ConfirmPass, 0)
-        (flStep g, secretLength (flAgain g))
-    (h, o) <- send g [EType strong, EEnter, ETab, EEnter]
-    pass <- passphraseOf h
-    i <- assertEq "yes to requests" (Done, True, strong) (o, flAllow h, pass)
-    pure (a && b && c && d && e && i)
+    (_, y) <- send w [EType "y"]
+    c <- assertEq "yes starts" Done y
+    v <- at [EType "1234", EEnter, EType "1234", EEnter]
+    (n, _) <- send v [EType "n"]
+    d <- assertEq "no: back, both empty" (StartScreen, 0, 0)
+        (flStep n, secretLength (flPass n), secretLength (flAgain n))
+    pure (a && b && c && d)
 
-testBack :: IO Bool
-testBack = do
-    f <- at [EEnter, EType "Ada", EEnter, ETab, EEnter, EType strong, EEnter, EType strong, EEnter, EEsc]
-    a <- assertEq "Back from the last step: confirm again, from empty" (ConfirmPass, 0, strong)
-        . (,,) (flStep f) (secretLength (flAgain f)) =<< secretText (flPass f)
-    (g, _) <- send f [EEsc, EEsc, EEsc]
-    b <- assertEq "Back to the name keeps it" (NameStep, "Ada") (flStep g, lnText (flName g))
+testKept :: IO Bool
+testKept = do
+    f <- firstStartNamed "Quiet Heron" >>= \x -> fst <$> send x [EType strong, EEnter, EType "different", EEnter]
+    pass <- secretText (flPass f)
+    a <- assertEq "a mistake keeps the first entry and the name, on the second field"
+        (strong, 0, "Quiet Heron", 2) (pass, secretLength (flAgain f), lnText (flName f), flFocus f)
+    g <- firstStartNamed "Quiet Heron" >>= \x -> fst <$> send x [EBackTab, EType "Ada"]
+    b <- assertEq "typing replaces the filled-in name" "Ada" (lnText (flName g))
     pure (a && b)
 
 testQuit :: IO Bool
 testQuit = do
-    states <- mapM at [[], [EEnter], [EEnter, EEnter], [EEnter, EEnter, EEnter]]
+    states <- mapM at [[], [EType "a", EEnter], [EType "1", EEnter, EType "1", EEnter]]
     outcomes <- mapM (\f -> snd <$> update 0 EQuit f) states
-    assertEq "Quit ends it at any step" (replicate 4 Quit) outcomes
+    assertEq "Quit ends it anywhere" (replicate 3 Quit) outcomes
 
 testUnlockWaits :: IO Bool
 testUnlockWaits = do
@@ -121,8 +113,8 @@ testField = do
     (s, _) <- send g [EShow]
     v' <- view 0 s
     c <- assertEq "Show reveals it" True (any ("ab" `isInfixOf`) (vwBody v'))
-    (t, _) <- at [EEnter, EEnter, ETab, EEnter] >>= \x -> send x [EType strong, EShow, EEnter]
-    d <- assertEq "leaving the step hides it" False (flShown t)
+    (t, _) <- at [EType strong, EShow, EEnter] >>= \x -> pure (x, Going)
+    d <- assertEq "leaving the field hides it" False (flShown t)
     pure (a && b && c && d)
 
 lay80 :: Layout
@@ -130,12 +122,9 @@ lay80 = calcLayout 24 80
 
 testDrawn :: IO Bool
 testDrawn = do
-    words' <- at [EEnter, EEnter, EEnter]
-    weak <- at [EEnter, EEnter, ETab, EEnter, EType "1234", EEnter]
+    weak <- at [EType "1234", EEnter, EType "1234", EEnter]
     flows <- sequence
-        [ firstStart, at [EEnter], at [EEnter, EEnter], at [EEnter, EEnter, ETab, EEnter]
-        , pure weak, at [EEnter, EEnter, ETab, EEnter, EType strong, EEnter], pure words'
-        , fst <$> send words' [EEnter], at [EEnter, EEnter, ETab, EEnter, EType strong, EEnter, EType strong, EEnter]
+        [ firstStart, at [ETab, ETab, ETab, EEnter], pure weak
         , unlockStart >>= wrongEntry 0 >>= wrongEntry 0 >>= wrongEntry 0 ]
     fits <- mapM (\f -> do
         ov <- startOverlay 0 f
@@ -150,32 +139,26 @@ testDrawn = do
             (r0, c0, w, h) = dvBox shown
             found = [ e | row <- [r0 .. r0 + h], col <- [c0 .. c0 + w]
                         , Just e <- [startEvent lay80 ov f (KeyMouseLeft row col)] ]
-        pure (all (\btn -> EPress btn `elem` found) (buttons (flStep f)) && EQuit `elem` found)) flows
+        pure (all (\btn -> EPress btn `elem` found) (flowButtons f) && EQuit `elem` found)) flows
     b <- assertEq "every button and [X] can be clicked" (replicate (length flows) True) clicks
     pure (a && b)
 
--- | y and n answer the two questions; a paste never does.
+-- | y and n answer the question; a paste never does.
 testYesNoKeys :: IO Bool
 testYesNoKeys = do
-    let weak = at [EEnter, EEnter, ETab, EEnter, EType "1234", EEnter]
-        who = at [EEnter, EEnter, ETab, EEnter, EType strong, EEnter, EType strong, EEnter]
-        answer flow key = flow >>= \f -> send f [key]
-    y <- mapM (fmap (flStep . fst) . answer weak . EType) ["y", "Y", "n", "N", "x"]
-    a <- assertEq "weak: y yes, n no" [ConfirmPass, ConfirmPass, TypePass, TypePass, WeakPass] y
-    p <- mapM (fmap (flStep . fst) . answer weak . EPaste) ["y", "n", "yes"]
+    let weak = at [EType "1234", EEnter, EType "1234", EEnter]
+        answer key = weak >>= \f -> send f [key]
+    y <- mapM (fmap (\(f, o) -> (flStep f, o)) . answer . EType) ["y", "Y", "n", "N", "x"]
+    a <- assertEq "weak: y yes, n no"
+        [(WeakPass, Done), (WeakPass, Done), (StartScreen, Going), (StartScreen, Going), (WeakPass, Going)] y
+    p <- mapM (fmap (flStep . fst) . answer . EPaste) ["y", "n", "yes"]
     b <- assertEq "weak: a paste does nothing" (replicate 3 WeakPass) p
-    w <- mapM (fmap (\(f, o) -> (o, flAllow f)) . answer who . EType) ["y", "Y", "n", "N", "x"]
-    c <- assertEq "who may ask: y yes, n no"
-        [(Done, True), (Done, True), (Done, False), (Done, False), (Going, False)] w
-    v <- fmap (snd) (answer who (EPaste "y"))
-    d <- assertEq "who may ask: a paste does nothing" Going v
-    hints <- mapM (\f -> ovHint <$> (f >>= startOverlay 0)) [weak, who]
-    e <- assertEq "both show y/N" [True, True] (map ("y/N" `isInfixOf`) hints)
-    w' <- who
-    ov <- startOverlay 0 w'
-    f <- assertEq "a paste is told from a typed key" (Just (EPaste "y"))
-        (startEvent lay80 ov w' (KeyPaste "y"))
-    pure (a && b && c && d && e && f)
+    w <- weak
+    ov <- startOverlay 0 w
+    c <- assertEq "it shows y/N" True ("y/N" `isInfixOf` ovHint ov)
+    d <- assertEq "a paste is told from a typed key" (Just (EPaste "y"))
+        (startEvent lay80 ov w (KeyPaste "y"))
+    pure (a && b && c && d)
 
 -- | While the wait runs the keyboard can still choose and press Quit.
 testWaitQuit :: IO Bool

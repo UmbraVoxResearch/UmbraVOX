@@ -46,7 +46,7 @@ leaveModal st = do
 plainModal :: String -> String -> [String] -> [(String, IO ())] -> Modal
 plainModal view title body actions = Modal
     { mdId = view, mdTitle = title, mdBody = body, mdActions = actions
-    , mdSelected = Nothing, mdClose = pure (), mdJoined = [], mdRows = [] }
+    , mdSelected = Nothing, mdClose = pure (), mdEdit = Nothing, mdJoined = [], mdRows = [] }
 
 -- | Say that the body rows showing @rows@ are one value, to be copied with
 -- @sep@ between them.

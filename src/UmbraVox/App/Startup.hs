@@ -258,6 +258,7 @@ newDefaultAppConfig = do
         <*> newIORef False               -- cfgOffline: online
         <*> newKnockState                -- cfgKnock: start minute, replay cache, keys
         <*> newIORef Map.empty           -- cfgDirectDials: none in flight
+        <*> newIORef Map.empty           -- cfgRelayHealth: nothing tried yet
         <*> newIORef []                  -- cfgRelayDecoys: made when first needed
         <*> newIORef []                  -- cfgReachFillers: likewise
         <*> newIORef Map.empty           -- cfgRequests: no contact request pending

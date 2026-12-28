@@ -31,6 +31,7 @@ module UmbraVox.TUI.Types
     , emptyComposer
     , DialogMode(..)
     , Modal(..)
+    , Typed(..)
     , FullView(..)
     , IdentityWarning(..)
     , RequestPolicy(..)
@@ -150,7 +151,10 @@ allMenuEntries MenuIdentity =
     , ("Import Keys", CmdOpenImportKey)
     ]
 allMenuEntries MenuContacts =
-    [ ("Add Contact", CmdAddContact), ("Find Nearby", CmdFindNearby), ("Contact Requests", CmdOpenRequests)
+    [ ("Invite Someone", CmdInvite), ("I Have an Invitation or Code", CmdPasteInvite)
+    , ("Invitations", CmdInvitations), ("Connection", CmdConnection)
+    , ("Compare Safety Number", CmdOpenVerify), ("Add Contact", CmdAddContact)
+    , ("Find Nearby", CmdFindNearby), ("Contact Requests", CmdOpenRequests)
     , ("Manage Contacts", CmdManageContacts), ("Blocked Contacts", CmdBlockedContacts)
     , ("Remove Contact", CmdRemoveContact), ("Reconnect Contacts", CmdReconnect)
     , ("Reconnect all", CmdReconnectAll)
@@ -161,6 +165,10 @@ allMenuEntries MenuQuit =
 -- | A command the interface dispatches (menu, shortcut, mouse, prompt).
 data RuntimeCommand
     = CmdOpenNewConversation
+    | CmdInvite
+    | CmdPasteInvite
+    | CmdInvitations
+    | CmdConnection
     | CmdOpenBrowse
     | CmdOpenVerify
     | CmdShowHelp
@@ -443,6 +451,8 @@ data Modal = Modal
     , mdActions  :: [(String, IO ())]
     , mdSelected :: Maybe Int       -- ^ keyboard selection (0 is Close)
     , mdClose    :: IO ()           -- ^ run when the dialog is closed
+    , mdEdit     :: Maybe (Typed -> IO ())
+      -- ^ set when the dialog has one text field: what typing does
     , mdRows     :: [(Int, IO ())]
       -- ^ body lines that can be chosen, and what choosing one does
     , mdJoined   :: [(Int, String)]
@@ -532,6 +542,9 @@ data Paint = Paint
 data ScrollTarget = ScrollDialog | ScrollContacts | ScrollChat | ScrollInput
     deriving stock (Eq, Show)
 
+-- | What goes into the text field of a 'Modal'.
+data Typed = Typed String | Pasted String | Erased
+
 data InputEvent = KeyPaste String | KeyPasteLost | KeyPasteEnd
     | KeyChar Char | KeyEnter | KeyTab | KeyBackspace | KeyEscape
     | KeyUp | KeyDown | KeyLeft | KeyRight | KeyHome | KeyEnd
@@ -545,6 +558,8 @@ data InputEvent = KeyPaste String | KeyPasteLost | KeyPasteEnd
     | KeyWordLeft | KeyWordRight | KeyShiftWordLeft | KeyShiftWordRight
     | KeyShiftTab
     | KeyShiftUp | KeyShiftDown
+    | KeyCtrlP
+      -- ^ Compare the safety number.
     | KeyCtrlL
       -- ^ Ctrl+L: lock (WF-09; no other binding reads \x0C).
     | KeyMouseLeft Int Int        -- row, col (1-based terminal coordinates)
@@ -568,6 +583,7 @@ data EditUi = EditUi
     , euPick  :: Maybe Pick      -- ^ selected messages or dialog text
     , euHeld  :: (Int, Int)      -- ^ where the dragging pointer is
     , euSecret :: SecretEntry    -- ^ the open passphrase field
+    , euHome :: Int              -- ^ the chosen action of the empty main screen
     }
 
 -- | A passphrase field ('UmbraVox.TUI.SecretEntry'); 'Nothing' is empty.
@@ -591,7 +607,7 @@ data Pick = PickChat Int Pos Pos | PickMessages Int Int Int | PickDialog Pos Pos
     deriving stock (Eq, Show)
 
 emptyEdit :: EditUi
-emptyEdit = EditUi "" Nothing Nothing (FieldCursor "" 0 0 Nothing) Nothing (0, 0) noSecret
+emptyEdit = EditUi "" Nothing Nothing (FieldCursor "" 0 0 Nothing) Nothing (0, 0) noSecret 0
 
 -- | The cover's state and its own passphrase field.
 data CoverUi = CoverUi

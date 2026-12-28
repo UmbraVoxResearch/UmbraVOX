@@ -332,9 +332,8 @@ readAnswer :: IO (Maybe String)
 readAnswer = either (const Nothing) Just <$> (try getLine :: IO (Either IOException String))
 
 -- | The shared core, started: its configuration and identity, whether the
--- store is new, whether the start dialogs were used and what they answered
--- about contact requests.
-data Started = Started AppConfig IdentityKey Bool Bool Bool
+-- store is new and whether the start dialogs were used.
+data Started = Started AppConfig IdentityKey Bool Bool
 
 startCore :: IO Started
 startCore = do
@@ -353,7 +352,7 @@ startCore = do
         textNewStore c = writeIORef newStore True >> askDisplayName promptName putStrLn c
         dialogNewStore c = do
             writeIORef newStore True
-            flow <- runFirstStart startSize
+            flow <- runFirstStart startSize =<< readIORef (cfgDisplayName c)
             writeIORef firstFlow (Just flow)
             askDisplayName (pure (Just (lnText (flName flow)))) (const (pure ())) c
         dialogPrompt = do
@@ -369,18 +368,17 @@ startCore = do
             }
     (cfg, identity) <- initCoreRuntimeWith Nothing (Just (if dialogs then dialogUI else textUI))
         (if dialogs then dialogNewStore else textNewStore)
-    allowRequests <- maybe False flAllow <$> readIORef firstFlow
     readIORef firstFlow >>= mapM_ wipeFlow
     readIORef unlockFlow >>= wipeFlow
     isNew <- readIORef newStore
-    pure (Started cfg identity isNew dialogs allowRequests)
+    pure (Started cfg identity isNew dialogs)
 
--- | A new store at a terminal is asked once, before anything starts.
-askRequests :: Bool -> Bool -> Bool -> AppState -> IO ()
-askRequests isNew dialogs allowRequests st = do
+-- | A new store started in plain text is asked once, before anything
+-- starts.  The start screen asks nothing (D25-64): requests go on with the
+-- first invitation.
+askRequests :: Bool -> Bool -> AppState -> IO ()
+askRequests isNew dialogs st = do
     terminal <- hIsTerminalDevice stdin
-    when (isNew && dialogs) $
-        firstStartQuestion (pure (Just (if allowRequests then "y" else "n"))) (const (pure ())) st
     when (isNew && terminal && not dialogs) $
         firstStartQuestion (hFlush stdout >> readAnswer) putStrLn st
 
@@ -397,7 +395,7 @@ runUi flags = do
     -- Layer 3: CLI flags override config file values.
     -- The identity store passphrase is prompted with no echo; headless
     -- deployments instead set passphrase_file (configuration).
-    Started cfg identity newStore dialogs allowRequests <- startCore
+    Started cfg identity newStore dialogs <- startCore
     applyUiFlags flags cfg
     -- After the flags: an ephemeral run keeps its name for the run only.
     keepDisplayName cfg >>= either (hPutStrLn stderr . ("WARNING: display name not saved: " ++)) pure
@@ -457,7 +455,7 @@ runUi flags = do
             Just n -> do
                 putStrLn ("  Privacy: " ++ n)
                 writeIORef (asStatusMsg st) n
-    askRequests newStore dialogs allowRequests st
+    askRequests newStore dialogs st
     activeListenPort <- readIORef (cfgListenPort cfg)
     putStrLn ""
     -- A listener only with an inbound path, never with relay-only on

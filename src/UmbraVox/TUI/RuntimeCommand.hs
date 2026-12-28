@@ -6,6 +6,10 @@ module UmbraVox.TUI.RuntimeCommand
     , wrapSelectionMarkersLink, writeComposer
     ) where
 
+import UmbraVox.TUI.ConnectionScreen (openConnection)
+import UmbraVox.TUI.Invitations (openInvitations)
+import UmbraVox.TUI.Invite (openInvite)
+import UmbraVox.TUI.PasteInvite (openPaste)
 import Data.Maybe (listToMaybe)
 import UmbraVox.Edit.Markup (links)
 import UmbraVox.TUI.Composer (whenComposer)
@@ -192,6 +196,10 @@ dispatchCommand st cmd = case cmd of
     CmdOpenImportKey       -> openImportKeyDialog st
     CmdToggleKeyInfo       -> toggleKeyInfoDisplay st
     CmdAddContact          -> openAddContact st
+    CmdInvite              -> openInvite st (openPaste st)
+    CmdPasteInvite         -> openPaste st
+    CmdInvitations         -> openInvitations st
+    CmdConnection          -> openConnection st
     CmdOpenBootstrap       -> openBootstrap st
     CmdManageContacts      -> openManageContacts st
     CmdBlockedContacts     -> openBlockedContacts st

@@ -71,9 +71,10 @@ finish :: Flow -> Outcome -> IO Flow
 finish flow Quit = wipeFlow flow >> exitSuccess
 finish flow _ = pure flow
 
--- | The first start's five steps; Quit ends the program with nothing made.
-runFirstStart :: IORef (Int, Int) -> IO Flow
-runFirstStart size = firstStart >>= run size >>= uncurry finish
+-- | The first start's one screen, @name@ filled in; Quit ends the program
+-- with nothing made.
+runFirstStart :: IORef (Int, Int) -> String -> IO Flow
+runFirstStart size name = firstStartNamed name >>= run size >>= uncurry finish
 
 -- | The unlock dialog, kept between tries so that wrong entries count.
 newUnlockDialog :: IO (IORef Flow)

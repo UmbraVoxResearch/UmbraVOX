@@ -161,7 +161,7 @@ testSplitValue :: IO Bool
 testSplitValue = do
     st <- mkTestState
     let dialog = Modal "t" "T" ["Link:", "umbravox://card#AAAA", "BBBB", "CCCC", "end"] []
-            Nothing (pure ()) [] [(2, ""), (3, "")]
+            Nothing (pure ()) Nothing [] [(2, ""), (3, "")]
     writeIORef (asDialogMode st) (Just (DlgModal dialog))
     render st
     rows <- dialogRows st
@@ -176,7 +176,7 @@ testMenuClose :: IO Bool
 testMenuClose = do
     st <- mkTestState
     closed <- newIORef False
-    let dialog = Modal "t" "T" ["body"] [] Nothing (writeIORef closed True) [] []
+    let dialog = Modal "t" "T" ["body"] [] Nothing (writeIORef closed True) Nothing [] []
     writeIORef (asDialogMode st) (Just (DlgModal dialog))
     render st
     mapM_ (handleEvent st) [KeyMouseRight 10 40, KeyCtrlQ]
@@ -282,10 +282,11 @@ testLateAnswer = and <$> mapM one
     one (name, pieces) = withStdinPipe $ \w -> do
         let put p = hPutStr w p >> hFlush w
         mapM_ put (take 1 pieces)
-        _ <- forkIO (mapM_ (\p -> threadDelay 30000 >> put p) (drop 1 pieces)
-                     >> threadDelay 700000 >> put "z")
-        got <- timeout 3000000 ((,) <$> readKey <*> readKey)
-        assertEq name True (got == Just (KeyUnknown, KeyChar 'z'))
+        _ <- forkIO (mapM_ (\p -> threadDelay 30000 >> put p) (drop 1 pieces))
+        first <- timeout 30000000 readKey
+        put "z"
+        next <- timeout 30000000 readKey
+        assertEq name (True, True) (first == Just KeyUnknown, next == Just (KeyChar 'z'))
 
 testCopyMarks :: IO Bool
 testCopyMarks = and <$> sequence

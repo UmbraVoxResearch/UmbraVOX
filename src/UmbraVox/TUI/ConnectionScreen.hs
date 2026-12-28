@@ -1,0 +1,53 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- | The Connection page ("UmbraVox.App.Connection").
+module UmbraVox.TUI.ConnectionScreen
+    ( openConnection
+    , clickMark
+    ) where
+
+import Data.IORef (readIORef, writeIORef)
+
+import UmbraVox.App.Connection
+import UmbraVox.App.PasteField (looksWhole)
+import UmbraVox.TUI.Contacts.View
+import UmbraVox.TUI.Draft (syncComposer)
+import UmbraVox.TUI.PasteInvite (takeCodeText)
+import UmbraVox.TUI.RuntimeRelay (applyRelaySetting)
+import UmbraVox.TUI.RuntimeNetwork (getOrCreateIdentity)
+import UmbraVox.Network.TransportClass (anyInfo)
+import UmbraVox.TUI.Types
+
+chatNow :: AppState -> IO ChatNow
+chatNow st = syncComposer st >>= \case
+    Nothing -> pure NoChat
+    Just (_, si) -> do
+        status <- readIORef (siStatus si)
+        pure $ case (status, anyInfo <$> siTransport si) of
+            (Online, Just info) -> if take 6 info == "relay:" then ChatHelped else ChatDirect
+            (Offline, _) -> ChatDown
+            _ -> NoChat
+
+openConnection :: AppState -> IO ()
+openConnection st = do
+    offline <- readIORef (cfgOffline (asConfig st))
+    helper <- helperNow (asConfig st)
+    chat <- chatNow st
+    let clean h = h { hnName = safeText 56 (hnName h) }
+    showModal st (plainModal "connection" "Connection" (connectionLines offline (clean <$> helper) chat)
+        [("Name my own helper", nameOwn st)])
+
+-- | An entry code, or the relay as its program prints it.
+nameOwn :: AppState -> IO ()
+nameOwn st = do
+    writeIORef (asDialogBuf st) ""
+    writeIORef (asDialogScroll st) 0
+    writeIORef (asDialogMode st) . Just $ DlgPrompt "My helper: entry code or relay" $ \typed ->
+        if looksWhole typed then takeCodeText st typed
+        else getOrCreateIdentity (asConfig st) >>= \ik -> applyRelaySetting st ik typed
+
+-- | A click on the separator opens the page when the shown chat is carried
+-- by a helper.
+clickMark :: AppState -> IO ()
+clickMark st = chatNow st >>= \case
+    ChatHelped -> openConnection st
+    _ -> pure ()

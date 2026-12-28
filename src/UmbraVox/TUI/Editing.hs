@@ -532,7 +532,7 @@ openMenu st send = do
         Just (DlgFull _) -> pure ()
         Just (DlgModal m) | mdId m == "edit-menu" -> pure ()
         _ -> writeIORef (asDialogMode st) (Just (DlgModal
-            (Modal "edit-menu" "Edit" [] items Nothing back [] [])))
+            (Modal "edit-menu" "Edit" [] items Nothing back Nothing [] [])))
 
 -- | Copy, cut, paste, the menu and Esc on a selection.  'True' when the key
 -- is used up.
@@ -666,7 +666,7 @@ openSelectedLink st = do
 openLinkView :: AppState -> String -> IO ()
 openLinkView st url = do
     writeIORef (asDialogScroll st) 0
-    writeIORef (asDialogMode st) (Just (DlgModal (Modal "link" "Link" body actions Nothing (pure ()) [] [])))
+    writeIORef (asDialogMode st) (Just (DlgModal (Modal "link" "Link" body actions Nothing (pure ()) Nothing [] [])))
   where
     body =
         [ shownAddress url, ""

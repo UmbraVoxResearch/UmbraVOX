@@ -99,7 +99,8 @@ testMenus = do
     let contacts = menuTabItems MenuContacts
         identity = menuTabItems MenuIdentity
     a <- assertEq "F4 holds management, not Verify"
-        ["Add Contact", "Find Nearby", "Contact Requests", "Manage Contacts", "Blocked Contacts"
+        ["Invite Someone", "I Have an Invitation or Code", "Invitations", "Connection", "Compare Safety Number"
+        , "Add Contact", "Find Nearby", "Contact Requests", "Manage Contacts", "Blocked Contacts"
         , "Remove Contact", "Reconnect Contacts", "Reconnect all"]
         contacts
     b <- assertEq "Identity shares the card instead of Create Invitation" (True, False)
@@ -108,7 +109,7 @@ testMenus = do
         (Just CmdShowContactCard, Just CmdAddContact)
         -- By its label: the strict profile leaves refused rows out.
         ( elemIndex "Share My Card" identity >>= commandForMenuItem MenuIdentity
-        , commandForMenuItem MenuContacts 0 )
+        , elemIndex "Add Contact" contacts >>= commandForMenuItem MenuContacts )
     pure (a && b && c)
 
 testPendingLimits :: IO Bool

@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
--- | The start dialogs (D25-28 to D25-31) without their drawing: the first
--- start in five steps and the unlock of a later start.  Nothing is written
+-- | The start dialogs without their drawing: the first start on one screen
+-- (D25-64), the unlock of a later start and Change passphrase.  Nothing is written
 -- here; 'update' takes one event and says whether the flow goes on.
 module UmbraVox.App.StartFlow
     ( Flow(..)
@@ -10,6 +10,10 @@ module UmbraVox.App.StartFlow
     , Outcome(..)
     , View(..)
     , firstStart
+    , firstStartNamed
+    , Item(..)
+    , items
+    , startFieldRows
     , unlockStart
     , changeStart
     , flowButtons
@@ -35,8 +39,8 @@ import qualified UmbraVox.Identity.Passphrase as Policy
 import UmbraVox.ReviewMark (reviewNoticeLines)
 
 data Step
-    = Welcome | NameStep | ChoosePass | TypePass | WeakPass | ConfirmPass
-    | ShowWords | TypeWords | AskWho | UnlockStep
+    = StartScreen | ChoosePass | TypePass | WeakPass | ConfirmPass
+    | ShowWords | TypeWords | UnlockStep
     deriving stock (Eq, Show)
 
 data Button = BBack | BNext | BMake | BOwn | BShow | BNo | BYes | BUnlock | BQuit
@@ -48,6 +52,7 @@ data Event
     | EBackspace | EDelete | ELeft | ERight | EHome | EEnd
     | ETab | EBackTab | EEnter | EEsc | EShow | EQuit
     | EPress Button         -- ^ a click
+    | EFocus Int            -- ^ a click on a field of the start screen
     deriving stock (Eq, Show)
 
 data Outcome = Going | Quit | Done
@@ -64,7 +69,6 @@ data Flow = Flow
     , flShown :: Bool
     , flNote :: [String]
     , flMisses :: Misses
-    , flAllow :: Bool                -- ^ who may ask: card holders
     , flChange :: Bool               -- ^ Change passphrase (D25-42)
     }
 
@@ -75,11 +79,31 @@ blank step = do
     pure (at step Flow
         { flStep = step, flFocus = 0, flName = Line "" 0 Nothing, flPass = pass, flAgain = again
         , flWords = Nothing, flOwn = True, flShown = False, flNote = [], flMisses = noMisses
-        , flAllow = False, flChange = False })
+        , flChange = False })
 
 firstStart, unlockStart :: IO Flow
-firstStart = blank Welcome
+firstStart = firstStartNamed ""
 unlockStart = blank UnlockStep
+
+-- | The first start with @name@ filled in and selected, so that typing in
+-- the field replaces it; the cursor starts in the passphrase field.
+firstStartNamed :: String -> IO Flow
+firstStartNamed name = do
+    flow <- blank StartScreen
+    let anchor = if null name then Nothing else Just 0
+    pure flow { flName = Line name (length name) anchor }
+
+-- | What Tab walks: the fields of the start screen, then the buttons.
+data Item = IName | IPass | IAgain | IButton Button
+    deriving stock (Eq, Show)
+
+items :: Flow -> [Item]
+items flow = fields ++ map IButton (flowButtons flow)
+  where
+    fields
+        | flStep flow /= StartScreen = []
+        | flOwn flow = [IName, IPass, IAgain]
+        | otherwise = [IName, IAgain]
 
 -- | The choice of a new passphrase alone, for Change passphrase (D25-42):
 -- it ends once the new one is confirmed.
@@ -90,19 +114,18 @@ changeStart = at ChoosePass . (\f -> f { flChange = True }) <$> blank ChoosePass
 flowButtons :: Flow -> [Button]
 flowButtons flow
     | flChange flow && flStep flow == ChoosePass = [BMake, BOwn, BQuit]
+    | flStep flow == StartScreen = [BShow, if flOwn flow then BMake else BOwn, BNext, BQuit]
     | otherwise = buttons (flStep flow)
 
 buttons :: Step -> [Button]
 buttons step = case step of
-    Welcome -> [BNext, BQuit]
-    NameStep -> [BBack, BNext, BQuit]
+    StartScreen -> [BShow, BMake, BNext, BQuit]
     ChoosePass -> [BBack, BMake, BOwn, BQuit]
     TypePass -> [BBack, BShow, BNext, BQuit]
     WeakPass -> [BNo, BYes, BQuit]
     ConfirmPass -> [BBack, BShow, BNext, BQuit]
     ShowWords -> [BBack, BNext, BQuit]
     TypeWords -> [BBack, BShow, BNext, BQuit]
-    AskWho -> [BBack, BNo, BYes, BQuit]
     UnlockStep -> [BShow, BUnlock, BQuit]
 
 -- | The button chosen when a step opens.
@@ -110,27 +133,36 @@ primary :: Step -> Button
 primary step = case step of
     ChoosePass -> BMake
     WeakPass -> BNo
-    AskWho -> BNo
     UnlockStep -> BUnlock
     _ -> BNext
 
 buttonLabel :: Flow -> Button -> String
 buttonLabel flow b = case b of
     BBack -> "Back"
-    BNext -> "Next"
+    BNext -> if flStep flow == StartScreen then "Start" else "Next"
     BMake -> "Make one for me"
     BOwn -> "Type my own"
-    BShow -> if flShown flow then "Hide" else "Show"
-    BNo -> if flStep flow == WeakPass then "No" else "No (default)"
-    BYes -> if flStep flow == WeakPass then "Yes, use it" else "Yes"
+    BShow -> showLabel flow
+    BNo -> "No"
+    BYes -> "Yes, use it"
     BUnlock -> "Unlock"
     BQuit -> if flChange flow then "Cancel" else "Quit"
 
--- | Go to @step@: its button chosen, nothing shown, no note.
+showLabel :: Flow -> String
+showLabel flow
+    | flStep flow == StartScreen && not (flOwn flow) = if flShown flow then "Hide words" else "Show words"
+    | flShown flow = "Hide"
+    | otherwise = "Show"
+
+-- | Go to @step@: its button (or the passphrase field) chosen, nothing
+-- shown, no note.
 at :: Step -> Flow -> Flow
 at step flow =
     let there = flow { flStep = step, flShown = False, flNote = [] }
-    in there { flFocus = length (takeWhile (/= primary step) (flowButtons there)) }
+        first
+            | step == StartScreen = 1
+            | otherwise = length (takeWhile (/= primary step) (flowButtons there))
+    in there { flFocus = first }
 
 -- | A confirmation is asked again whenever its step is entered.
 fresh :: Flow -> IO Flow
@@ -164,12 +196,24 @@ wrongEntry now flow = do
         , flNote = [ "Wrong passphrase. Nothing was changed."
                    , "Check the keyboard layout and Caps Lock." ] }
 
--- | The field the step types into.
-field :: Step -> Maybe (Flow -> Secret, Secret -> Flow -> Flow)
-field step
-    | step `elem` [TypePass, UnlockStep] = Just (flPass, \s f -> f { flPass = s })
-    | step `elem` [ConfirmPass, TypeWords] = Just (flAgain, \s f -> f { flAgain = s })
+-- | The item Tab is on.
+focused :: Flow -> Item
+focused flow = items flow !! flFocus flow
+
+-- | The secret field typed into now.
+field :: Flow -> Maybe (Flow -> Secret, Secret -> Flow -> Flow)
+field flow
+    | flStep flow == StartScreen = startField (focused flow)
+    | flStep flow `elem` [TypePass, UnlockStep] = Just passField
+    | flStep flow `elem` [ConfirmPass, TypeWords] = Just againField
     | otherwise = Nothing
+  where
+    startField item = case item of
+        IPass -> Just passField
+        IAgain -> Just againField
+        _ -> Nothing
+    passField = (flPass, \s f -> f { flPass = s })
+    againField = (flAgain, \s f -> f { flAgain = s })
 
 update :: Double -> Event -> Flow -> IO (Flow, Outcome)
 update now event flow
@@ -179,16 +223,34 @@ update now event flow
     | otherwise = case event of
         ETab -> move 1 flow
         EBackTab -> move (-1) flow
-        EEnter -> press (flowButtons flow !! flFocus flow) flow
+        EEnter -> enter flow
+        EFocus i -> stay (focusOn i flow)
         EEsc -> escape flow
         EShow -> pressKnown BShow flow
         EPress b -> pressKnown b flow
         EType [c] | isQuestion (flStep flow), Just b <- yesNo c -> press b flow
         _ -> edit event flow
 
--- | The two steps that ask y/N.
+-- | Enter on a field goes to the next one; on the last it starts.
+enter :: Flow -> IO (Flow, Outcome)
+enter flow = case focused flow of
+    IButton b -> press b flow
+    IAgain -> press BNext flow
+    _ -> move 1 flow
+
+focusOn :: Int -> Flow -> Flow
+focusOn i flow
+    | i == flFocus flow = flow
+    | isField i = flow { flFocus = i, flShown = flShown flow && not (flOwn flow) }
+    | otherwise = flow { flFocus = i }
+  where
+    isField n = case drop n (items flow) of
+        (IButton _ : _) -> False
+        rest -> not (null rest)
+
+-- | The question that takes y/N.
 isQuestion :: Step -> Bool
-isQuestion step = step == WeakPass || step == AskWho
+isQuestion step = step == WeakPass
 
 -- | A typed y or n; a paste is another event and answers nothing.
 yesNo :: Char -> Maybe Button
@@ -198,14 +260,14 @@ waiting :: Event -> Flow -> IO (Flow, Outcome)
 waiting event flow = case event of
     ETab -> move 1 flow
     EBackTab -> move (-1) flow
-    EEnter | flowButtons flow !! flFocus flow == BQuit -> pure (flow, Quit)
+    EEnter | focused flow == IButton BQuit -> pure (flow, Quit)
     _ -> stay flow
 
 stay :: Flow -> IO (Flow, Outcome)
 stay f = pure (f, Going)
 
 move :: Int -> Flow -> IO (Flow, Outcome)
-move d f = stay f { flFocus = (flFocus f + d) `mod` length (flowButtons f) }
+move d f = stay (focusOn ((flFocus f + d) `mod` length (items f)) f)
 
 -- | Esc goes back; at the weak question it says no.
 escape :: Flow -> IO (Flow, Outcome)
@@ -223,8 +285,9 @@ pressKnown b flow
 -- | A key that goes to the field of the step, if it has one.
 edit :: Event -> Flow -> IO (Flow, Outcome)
 edit event flow
-    | flStep flow == NameStep = stay flow { flName = editName event (flName flow), flNote = [] }
-    | Just (get, set) <- field (flStep flow) = do
+    | flStep flow == StartScreen && focused flow == IName =
+        stay flow { flName = editName event (flName flow), flNote = [] }
+    | Just (get, set) <- field flow = do
         new <- editSecret event (get flow)
         stay (set new flow) { flNote = [] }
     | event == ELeft = move (-1) flow
@@ -256,51 +319,100 @@ editSecret event s = case event of
     _ -> pure s
 
 press :: Button -> Flow -> IO (Flow, Outcome)
-press b flow = case (b, flStep flow) of
-    (BShow, _) -> stay flow { flShown = not (flShown flow) }
-    (BQuit, _) -> pure (flow, Quit)
-    (BBack, step) -> back step flow
-    (BNext, step) -> next step flow
-    (BOwn, ChoosePass) -> go TypePass flow { flOwn = True }
-    (BMake, ChoosePass) -> do
-        words' <- maybe generate pure (flWords flow)
-        go ShowWords flow { flOwn = False, flWords = Just words' }
-    (BNo, WeakPass) -> do
-        f <- clearPass flow
-        stay (at TypePass f) { flNote = [ "Not used. " ++ Policy.passphraseRemedy ] }
-    (BYes, WeakPass) -> go ConfirmPass =<< fresh flow
-    (BNo, AskWho) -> pure (flow { flAllow = False }, Done)
-    (BYes, AskWho) -> pure (flow { flAllow = True }, Done)
-    (BUnlock, UnlockStep)
-        | secretLength (flPass flow) == 0 -> stay flow { flNote = [ "Enter your passphrase." ] }
-        | otherwise -> pure (flow { flNote = [] }, Done)
+press b flow = case b of
+    BShow -> stay flow { flShown = not (flShown flow) }
+    BQuit -> pure (flow, Quit)
+    BBack -> back (flStep flow) flow
+    BNext -> next (flStep flow) flow
+    BOwn -> ownChosen flow
+    BMake -> makeChosen flow
+    BNo | flStep flow == WeakPass -> refuseWeak flow
+    BYes | flStep flow == WeakPass -> useWeak flow
+    BUnlock | flStep flow == UnlockStep -> unlock flow
     _ -> stay flow
+
+ownChosen :: Flow -> IO (Flow, Outcome)
+ownChosen flow = case flStep flow of
+    ChoosePass -> go TypePass flow { flOwn = True }
+    StartScreen -> go StartScreen =<< fresh flow { flOwn = True }
+    _ -> stay flow
+
+makeChosen :: Flow -> IO (Flow, Outcome)
+makeChosen flow = case flStep flow of
+    ChoosePass -> made ShowWords flow
+    StartScreen -> made StartScreen =<< fresh =<< clearPass flow
+    _ -> stay flow
+  where
+    made step f = do
+        words' <- maybe generate pure (flWords f)
+        go step f { flOwn = False, flWords = Just words' }
+
+-- | The one screen had it typed twice already.
+useWeak :: Flow -> IO (Flow, Outcome)
+useWeak flow
+    | flChange flow = go ConfirmPass =<< fresh flow
+    | otherwise = pure (flow, Done)
+
+unlock :: Flow -> IO (Flow, Outcome)
+unlock flow
+    | secretLength (flPass flow) == 0 = stay flow { flNote = [ "Enter your passphrase." ] }
+    | otherwise = pure (flow { flNote = [] }, Done)
+
+refuseWeak :: Flow -> IO (Flow, Outcome)
+refuseWeak flow = do
+    cleared <- clearPass flow
+    let note = [ "Not used. " ++ Policy.passphraseRemedy ]
+    if flChange flow
+        then stay (at TypePass cleared) { flNote = note }
+        else do
+            f <- fresh cleared
+            stay (at StartScreen f) { flNote = note }
 
 go :: Step -> Flow -> IO (Flow, Outcome)
 go step f = stay (at step f)
 
 back :: Step -> Flow -> IO (Flow, Outcome)
 back step flow = case step of
-    NameStep -> go Welcome flow
-    ChoosePass -> go NameStep flow
     ShowWords -> go ChoosePass flow
     TypeWords -> go ShowWords =<< fresh flow
     TypePass -> go ChoosePass flow
     ConfirmPass -> go TypePass =<< fresh flow
-    AskWho -> go (if flOwn flow then ConfirmPass else TypeWords) =<< fresh flow
     _ -> stay flow
 
 next :: Step -> Flow -> IO (Flow, Outcome)
 next step flow = case step of
-    Welcome -> go NameStep flow
-    NameStep -> case checkDisplayName (lnText (flName flow)) of
-        Left why -> stay flow { flNote = [ "Not used: " ++ why ++ "." ] }
-        Right _ -> go ChoosePass flow
+    StartScreen -> start flow
     ShowWords -> go TypeWords =<< fresh flow
     TypeWords -> checkWords flow
     TypePass -> checkTyped flow
     ConfirmPass -> checkAgain flow
     _ -> stay flow
+
+-- | Start: what is wrong is said and the cursor put there; nothing else
+-- that was typed is lost.
+start :: Flow -> IO (Flow, Outcome)
+start flow = case checkDisplayName (lnText (flName flow)) of
+    Left why -> stay (focusOn 0 flow) { flNote = [ "Name not used: " ++ why ++ "." ] }
+    Right _
+        | flOwn flow -> startTyped flow
+        | otherwise -> checkWords flow
+
+startTyped :: Flow -> IO (Flow, Outcome)
+startTyped flow
+    | secretLength (flPass flow) == 0 =
+        stay (focusOn 1 flow) { flNote = [ "Type a passphrase, or press Make one for me." ] }
+    | secretLength (flAgain flow) == 0 =
+        stay (focusOn 2 flow) { flNote = [ "Type the passphrase again." ] }
+    | otherwise = do
+        same <- sameSecret (flPass flow) (flAgain flow)
+        if same then strength flow else do
+            f <- fresh flow
+            stay (focusOn 2 f) { flNote = [ "The passphrases differ. Type the second one again." ] }
+
+strength :: Flow -> IO (Flow, Outcome)
+strength flow = weakness (flPass flow) >>= \case
+    Nothing -> pure (flow, Done)
+    Just why -> stay (at WeakPass flow) { flNote = [ "Weak: " ++ Policy.weaknessText why ++ "." ] }
 
 checkWords :: Flow -> IO (Flow, Outcome)
 checkWords flow = do
@@ -328,12 +440,9 @@ checkAgain flow = do
             f <- fresh flow
             stay f { flNote = [ "The passphrases differ. Type it again." ] }
 
--- | The new passphrase is confirmed: a change is done, a first start goes
--- on to its last question.
+-- | The new passphrase is confirmed.
 confirmed :: Flow -> IO (Flow, Outcome)
-confirmed flow
-    | flChange flow = pure (flow, Done)
-    | otherwise = go AskWho flow
+confirmed flow = pure (flow, Done)
 
 generate :: IO Secret
 generate = do
@@ -359,24 +468,67 @@ data View = View
 
 view :: Double -> Flow -> IO View
 view now flow = do
-    typed <- case field (flStep flow) of
-        Just (get, _) -> do
-            let s = get flow
-            chars <- if flShown flow then secretText s else pure (replicate (secretLength s) '\x25CF')
-            pure [ fieldWindow 60 chars (secretCursor s) ]
-        Nothing -> pure []
-    shownWords <- case (flStep flow, flWords flow) of
-        (ShowWords, Just w) -> do
-            ws <- words <$> secretText w
-            pure (map (("    " ++) . unwords) (chunks 4 ws))
-        _ -> pure []
+    body <- if flStep flow == StartScreen then startBody flow else stepBody flow
     let wait = remaining now (flMisses flow)
         notes = flNote flow ++ [ "Wait " ++ show wait ++ " seconds." | wait > 0 ]
-        name = [ fieldWindow 60 (lnText (flName flow)) (lnCursor (flName flow)) | flStep flow == NameStep ]
-    pure (View (if flChange flow then changeTitle (flStep flow) else title (flStep flow))
-        (text (flStep flow) ++ shownWords ++ name ++ typed ++ (if null notes then [] else "" : notes)))
+        heading = if flChange flow then changeTitle (flStep flow) else title (flStep flow)
+    pure (View heading (body ++ (if null notes then [] else "" : notes)))
+
+stepBody :: Flow -> IO [String]
+stepBody flow = do
+    typed <- case field flow of
+        Just (get, _) -> (: []) <$> masked (flShown flow) (get flow)
+        Nothing -> pure []
+    shownWords <- if flStep flow == ShowWords then wordLines flow else pure []
+    pure (text (flStep flow) ++ shownWords ++ typed)
+
+masked :: Bool -> Secret -> IO String
+masked shown s = do
+    chars <- if shown then secretText s else pure (replicate (secretLength s) '\x25CF')
+    pure (fieldWindow 60 chars (secretCursor s))
+
+wordLines :: Flow -> IO [String]
+wordLines flow = case flWords flow of
+    Just w -> map (("    " ++) . unwords) . chunks 4 . words <$> secretText w
+    Nothing -> pure []
   where
     chunks n xs = if null xs then [] else take n xs : chunks n (drop n xs)
+
+-- | The lines above the name field: the review notice.
+startHead :: [String]
+startHead = reviewNoticeLines ++ [ "" | not (null reviewNoticeLines) ]
+
+-- | (line of the body, item) for each field of the start screen.
+startFieldRows :: Flow -> [(Int, Int)]
+startFieldRows flow
+    | flStep flow /= StartScreen = []
+    | flOwn flow = [ (top + 1, 0), (top + 3, 1), (top + 5, 2) ]
+    | otherwise = [ (top + 1, 0), (top + 6, 1) ]
+  where
+    top = length startHead
+
+startBody :: Flow -> IO [String]
+startBody flow = do
+    again <- masked (flShown flow && flOwn flow) (flAgain flow)
+    let mark item line = (if focused flow == item then "> " else "  ") ++ line
+        name = [ "Your name (people you invite see it):"
+               , mark IName (fieldWindow 60 (lnText (flName flow)) (lnCursor (flName flow))) ]
+    rest <- if flOwn flow
+        then do
+            pass <- masked (flShown flow) (flPass flow)
+            pure [ "Passphrase (it locks this computer's copy; it cannot be recovered):", mark IPass pass
+                 , "The passphrase again:", mark IAgain again ]
+        else do
+            shown <- wordsIfShown flow
+            pure ("Write these eight words down, in order:" : shown
+                 ++ [ "Type them here (they are hidden while you type):", mark IAgain again ])
+    pure (startHead ++ name ++ rest)
+
+-- | The words are on screen until typing starts, and again with Show words.
+wordsIfShown :: Flow -> IO [String]
+wordsIfShown flow
+    | flShown flow || secretLength (flAgain flow) == 0 = wordLines flow
+    | otherwise = pure [ "    (hidden)", "" ]
 
 changeTitle :: Step -> String
 changeTitle step = case step of
@@ -388,26 +540,14 @@ changeTitle step = case step of
 
 title :: Step -> String
 title step = case step of
-    Welcome -> "Step 1 of 5: welcome"
-    NameStep -> "Step 2 of 5: your name"
-    ChoosePass -> "Step 3 of 5: passphrase"
-    TypePass -> "Step 3 of 5: passphrase"
-    WeakPass -> "Step 3 of 5: weak passphrase"
-    ConfirmPass -> "Step 4 of 5: confirm"
-    ShowWords -> "Step 3 of 5: your words"
-    TypeWords -> "Step 4 of 5: confirm"
-    AskWho -> "Step 5 of 5: who may ask you"
+    StartScreen -> "Start"
+    WeakPass -> "Weak passphrase"
     UnlockStep -> "Unlock"
+    _ -> changeTitle step
 
 text :: Step -> [String]
 text step = case step of
-    Welcome -> reviewNoticeLines ++ (if null reviewNoticeLines then [] else [""]) ++
-        [ "No account or registration is needed."
-        , "Your identity and contacts are kept encrypted on this device."
-        , "Messages are not kept. A lost passphrase cannot be recovered." ]
-    NameStep ->
-        [ "People you send a request to, and your contacts, see your"
-        , "display name. Leave it empty for a random one.", "" ]
+    StartScreen -> []
     ChoosePass ->
         [ "A passphrase locks your identity on this device. Anyone who copies"
         , "the store file can try passphrases very quickly, so the best one is"
@@ -421,10 +561,4 @@ text step = case step of
     ConfirmPass -> [ "Type the passphrase again.", "" ]
     ShowWords -> [ "Write these eight words down, in order:", "" ]
     TypeWords -> [ "Type all eight words, with a space between them.", "" ]
-    AskWho ->
-        [ "Your contact card is what you give to people so that they can reach"
-        , "you. May people who have your contact card ask to be your contact?"
-        , "Anyone who gets a copy of the card can ask; nobody is added until you"
-        , "accept. Find Nearby and Internet discovery are off. You can change all"
-        , "of this later (F5)." ]
     UnlockStep -> [ "Enter your passphrase.", "" ]

@@ -1,4 +1,9 @@
 Interface round (2026-12-25; UNRELEASED)
+- A simpler way in: the first start is one screen, and the empty main screen
+  offers "Invite someone" and "I have an invitation or entry code". One link
+  from you, pasted by your friend, starts the chat. New: F4 Invitations (with
+  Cancel), F4 Connection, the "Not verified yet" line (Ctrl+P), and a message
+  when none of the helpers in an entry code can be reached.
 - The option to relay for your own contacts is removed (Settings, Discovery, 8,
   and relay_for_contacts); apps no longer waited there.
 - After Send Request on a contact card the app keeps trying until they are

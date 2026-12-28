@@ -13,6 +13,7 @@ module UmbraVox.App.Config
     , PendingRequest(..)
     ) where
 
+import UmbraVox.App.RelayHealth (HealthMap)
 import UmbraVox.App.Backoff (Misses)
 import UmbraVox.App.KeepTable (KeepTable)
 import Control.Concurrent (ThreadId)
@@ -273,6 +274,8 @@ data AppConfig = AppConfig
     , cfgDirectDials         :: IORef (Map ThreadId ())
       -- ^ Direct dials in flight, aborted when the stop becomes Penumbra
       -- or the user goes offline (security review 2026-12-17, H1).
+    , cfgRelayHealth         :: IORef HealthMap
+      -- ^ What this run knows of the relays it waited at.
     , cfgRelayDecoys         :: IORef [StoredContact]
       -- ^ Decoy slots (random capabilities, this run only) that pad the
       -- reservations at each relay (privacy review 2026-12-17, F9).

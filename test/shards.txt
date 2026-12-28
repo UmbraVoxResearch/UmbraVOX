@@ -133,6 +133,7 @@ privacy-switches
 options
 mvp-scope
 ux-contract
+simple-start
 two-sided-accept
 ascii-first-start
 review-mark

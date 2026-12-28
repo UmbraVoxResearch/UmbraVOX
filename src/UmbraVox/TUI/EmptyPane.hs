@@ -12,6 +12,8 @@ import Data.List (intercalate)
 import Data.Maybe (fromMaybe, isJust)
 
 import UmbraVox.App.Config (AppConfig(..))
+import UmbraVox.App.InviteWait (pendingWaits, waitLine)
+import UmbraVox.Identity.Store (StoredContact(..))
 import UmbraVox.App.SessionTrust (contactShownName)
 import UmbraVox.Chat.Contacts (Contact(..), ContactList, contactListToList, lookupContact)
 import UmbraVox.Identity.Pin (Fingerprint, shortFingerprint)
@@ -23,7 +25,9 @@ emptyPaneLines cfg = do
     closed <- readIORef (cfgLockClosed cfg)
     autoSave <- readIORef (cfgAutoSaveMessages cfg)
     saved <- (autoSave &&) . isJust <$> readIORef (cfgAnthonyDB cfg)
-    pure (fromMaybe (openLines closed saved contacts) (unreachable >>= unreachableLines contacts))
+    waits <- pendingWaits cfg
+    let waiting = [ waitLine (contactShownName contacts (scFingerprint c)) False | (c, _) <- waits ]
+    pure (waiting ++ fromMaybe (openLines closed saved contacts) (unreachable >>= unreachableLines contacts))
 
 openLines :: Bool -> Bool -> ContactList -> [String]
 openLines closed saved contacts
