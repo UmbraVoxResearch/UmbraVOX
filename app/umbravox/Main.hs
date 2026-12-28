@@ -47,6 +47,8 @@ import UmbraVox.TUI.RuntimeNetwork
     (dhtBootstrapEntry, inboundPathOpen, startDHTParticipation, startListenerIfNeeded, startPresenceSync)
 import UmbraVox.App.KeepSession (defaultKeepTimes)
 import UmbraVox.TUI.KeepChats (startChatKeeping)
+import UmbraVox.App.InviteWait (defaultWaitTimes)
+import UmbraVox.TUI.InviteWaiting (startInviteWaiting)
 import UmbraVox.TUI.RuntimeRelay (ensureRelayRuntime)
 import UmbraVox.TUI.StartupPrivacy (applyStartupPrivacy, startupEnvFromProcess)
 import UmbraVox.Runtime.RelayNode
@@ -482,6 +484,7 @@ runUi flags = do
     -- set or known, or relay_for_contacts is set.
     ensureRelayRuntime st identity
     _ <- startChatKeeping defaultKeepTimes st
+    _ <- startInviteWaiting defaultWaitTimes st
     -- Ask user about persistence mode before attempting DB download
     putStrLn ""
     putStrLn "  UmbraVOX - Post-Quantum Encrypted Messaging"

@@ -1,4 +1,13 @@
 Interface round (2026-12-25; UNRELEASED)
+- After Send Request on a contact card the app keeps trying until they are
+  online, also after a restart, and says "Waiting for ... to be online". It
+  stops when they accept, when you remove them, when the card expires, or when
+  the request has reached them three more times without an answer.
+- The card of somebody who is already your contact updates where to reach
+  them, also when it names only a relay. An older card changes nothing; the
+  name and the verification stay.
+- A contact's relay in your local network is no longer used unless you set it
+  yourself.
 - A chat that drops now comes back by itself, in the same conversation. It says
   "Reconnecting...", later "Waiting for ... to be online". Quiet chats are
   checked, so a dead connection is noticed. Both people need this version.

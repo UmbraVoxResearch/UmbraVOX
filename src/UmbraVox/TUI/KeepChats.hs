@@ -7,7 +7,7 @@ module UmbraVox.TUI.KeepChats
 
 import Control.Concurrent (ThreadId)
 import Control.Monad (forM_, void)
-import Data.IORef (readIORef)
+import Data.IORef (newIORef, readIORef)
 import qualified Data.Map.Strict as Map
 
 import UmbraVox.App.KeepSession (KeepActions(..), KeepTimes, startKeeper)
@@ -17,10 +17,12 @@ import UmbraVox.TUI.RuntimeNetwork (redialContactWaiting)
 import UmbraVox.TUI.Types
 
 startChatKeeping :: KeepTimes -> AppState -> IO ThreadId
-startChatKeeping times st = startKeeper times (asConfig st) KeepActions
-    { kaPing = ping
-    , kaDial = redialContactWaiting st
-    }
+startChatKeeping times st = do
+    warned <- newIORef []
+    startKeeper times (asConfig st) KeepActions
+        { kaPing = ping
+        , kaDial = redialContactWaiting warned st
+        }
   where
     ping sid = do
         sessions <- readIORef (cfgSessions (asConfig st))

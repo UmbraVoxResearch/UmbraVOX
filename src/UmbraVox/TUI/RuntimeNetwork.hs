@@ -52,7 +52,7 @@ import Control.Exception (SomeException, catch, displayException, finally, fromE
 import Control.Monad (forM_, unless, void, when)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
-import Data.IORef (atomicModifyIORef', newIORef, readIORef, writeIORef)
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Data.List (intercalate, isPrefixOf, nub, stripPrefix, (\\))
@@ -87,10 +87,12 @@ import UmbraVox.Network.BootstrapPeers (effectiveNodes, joinSources, listedSpecs
 import UmbraVox.Identity.Pin
     ( Fingerprint(..), InvEndpoint(..), InvRelay(..), parseFingerprint, shortFingerprint
     , deriveInvitationCapability, identityFingerprint )
-import UmbraVox.Identity.Card (CardDates(..), CardKind(..), ContactCard(..), cardFingerprint, parseContactCardURI)
+import UmbraVox.Identity.Card
+    ( CardDates(..), CardKind(..), CardRelay(..), ContactCard(..), cardFingerprint, cardMaxRelays
+    , parseContactCardURI )
 import UmbraVox.Identity.CardAddress (guardedCardHost, publicDialHost, recordRelayRoutes)
 import UmbraVox.Identity.Store
-    ( ContactState(..), IdentityStore, StoreError(..), StoredContact(..), identityStoreAcceptedContacts
+    ( ContactState(..), IdentityStore, StoredContact(..), identityStoreAcceptedContacts
     , identityStoreBootstrap, identityStoreContacts, identityStoreDHTSecret, identityStoreIdentity
     , identityStoreSetDHTSecret, lookupContact, storedAccepted )
 import UmbraVox.Network.AddressLearn (LearnInputs(..), learnAddress, observersOf)
@@ -121,7 +123,9 @@ import UmbraVox.Network.ProviderRuntime
 import UmbraVox.Network.TransportClass (AnyTransport, anyClose, anyInfo)
 import UmbraVox.Protocol.Encoding (defaultPorts, parseHostPort, renderHostPort)
 import UmbraVox.TUI.Draft (announceSession, askedNow)
+import UmbraVox.App.CardImport (Imported(..), importCard, updateKnownContact)
 import UmbraVox.App.Startup (addPendingContact)
+import UmbraVox.App.InviteWait (registerWait)
 import qualified UmbraVox.Chat.Contacts as Contacts
 import UmbraVox.TUI.Actions.Session (addSessionSince, directDialAllowed, sendCardName, withDirectDial)
 import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..))
@@ -134,10 +138,10 @@ import UmbraVox.TUI.Handshake
     , handshakeInitiatorPinned
     , handshakeInitiatorTo )
 import UmbraVox.Protocol.Handshake (handshakeProbe)
-import UmbraVox.TUI.ContactCard (cardDateRefusal, cardStoredContact, usableCard)
+import UmbraVox.TUI.ContactCard (cardDateRefusal, usableCard)
 import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
 import UmbraVox.TUI.RuntimeRelay
-    ( joinCardViaRelaysAs, joinViaRelaysNoting, publishThroughRelays, relayHints, tuiCallbacks
+    ( ensureRelayRuntime, joinCardViaRelaysAs, joinViaRelaysNoting, publishThroughRelays, relayHints, tuiCallbacks
     , tuiCallbacksSince )
 import UmbraVox.TUI.RuntimeLan (restartLan)
 import UmbraVox.TUI.Types
@@ -334,8 +338,13 @@ connectWithCard st ticked raw = do
         -- identity sends a request with the card (finding WF-01: a pending
         -- row no longer takes the contact path, which refused it).
         (Just card, Just fp)
-            | Just c <- lookupContact fp contacts, storedAccepted c ->
-                contactConnect st (inBackground (asConfig st)) asked fp
+            | Just c <- lookupContact fp contacts, storedAccepted c -> cardDateRefusal card >>= \case
+                -- An old or expired card adds nothing; the contact is
+                -- connected to all the same.
+                Just _ -> contactConnect st (inBackground (asConfig st)) asked fp
+                Nothing -> do
+                    _ <- updateKnownContact (asConfig st) (usableCard ticked card) fp
+                    contactConnect st (inBackground (asConfig st)) asked fp
             | otherwise -> cardDateRefusal card >>= maybe
                 (void (forkIO (dialCard st asked (usableCard ticked card) fp))) (emitStatus st)
         _ -> emitStatus st "Not a valid contact card (umbravox://card#...)"
@@ -390,21 +399,33 @@ dialCardChecked st asked card fp = do
     case (mode, configured) of
         (Penumbra, []) -> emitStatusIfCurrent st g cardRelayOnlyRefused
         _ -> do
-            stored <- addPendingContact cfg (cardStoredContact card fp)
+            stored <- importCard cfg card fp
             case stored of
-                Left why | why /= StoreDuplicateContact -> emitStatusIfCurrent st g
+                Left why -> emitStatusIfCurrent st g
                     ("Contact card not stored (" ++ show why ++ "): nothing was sent")
-                _ -> do
+                Right imported -> do
+                    -- A card put together from a stored row has no dates.
+                    let till = cdExpires (ccDates card)
+                    -- Only for the request the user sends: a silent repeat must not
+                    -- start the relay runtime with its muted status line.
+                    when (till /= 0) $ do
+                        registerWait cfg fp till
+                        getOrCreateIdentity cfg >>= ensureRelayRuntime st
                     -- The identity was stored before: our request waits.
-                    let again = stored == Left StoreDuplicateContact
+                    let again = imported /= ImportedNew
                     mismatches <- newMismatchLog
                     let known = nub (publishedFor card (fromMaybe [] cached) ++ ccEndpoints card)
                     if mode == Penumbra
-                        then cardViaRelays st again asked card fp g configured mismatches
+                        then cardViaRelays st again asked card fp g configured mismatches ""
                         else do
                             unless (null known) $ emitStatus st
                                 ("Connecting with a contact card to " ++ shortFingerprint fp ++ "...")
                             cardRoutes st again asked card fp g mismatches cached known
+
+-- | A relay the card names: dialled for this contact also when this app
+-- does not use it, under 'recordRelayRoutes' (never in the local network).
+entryOfCard :: CardRelay -> RelayEntry
+entryOfCard r = RelayEntry (crHost r) (fromIntegral (crPort r)) (crKey r)
 
 -- | The addresses a card reach record adds to a card.  A published address
 -- that is local is used only if the user ticked the same one in the card.
@@ -442,12 +463,17 @@ cardRoutes st again asked card fp g mismatches cached known = do
                     path <- readIORef (cfgPathMode cfg)
                     configured <- usableRelays cfg
                     let recordRelays = [ e | ViaRelay e <- answeredHints mReach ]
+                            ++ [ entryOfCard r | open, r <- ccRelays card ]
+                        -- What the address routes said, kept when the relays fail too.
+                        addresses
+                            | null known && null new = "; " ++ noCardAddressStatus mReach
+                            | otherwise = notLooked mReach
                         relays = if path == DirectOnly then [] else nub (recordRelays ++ configured)
                     case (relays, null known && null new) of
                         ([], True) -> emitStatusIfCurrent st g (noCardAddressStatus mReach)
                         ([], False) -> dialFailed st g fp mismatches
                             ("Failed: " ++ fromMaybe "no address answered" (newErr <|> knownErr) ++ notLooked mReach)
-                        _ -> cardViaRelays st again asked card fp g relays mismatches
+                        _ -> cardViaRelays st again asked card fp g relays mismatches addresses
 
 -- | The status of a request sent with a card: session @sid@ to the card's
 -- identity through @via@.
@@ -537,8 +563,9 @@ dialOpen cfg fp g = do
 -- @relays@ with the card's knock, pinned to the card's keys; the peer sees
 -- a request.  Nothing of a dial that spans a lock is shown (WF-09).
 cardViaRelays
-    :: AppState -> Bool -> Maybe Int -> ContactCard -> Fingerprint -> Int -> [RelayEntry] -> MismatchLog -> IO ()
-cardViaRelays st again asked card fp g relays mismatches = do
+    :: AppState -> Bool -> Maybe Int -> ContactCard -> Fingerprint -> Int -> [RelayEntry] -> MismatchLog
+    -> String -> IO ()
+cardViaRelays st again asked card fp g relays mismatches addresses = do
     let cfg = asConfig st
     emitStatus st ("Connecting with a contact card to " ++ shortFingerprint fp ++ " through a relay...")
     ik <- getOrCreateIdentity cfg
@@ -558,7 +585,7 @@ cardViaRelays st again asked card fp g relays mismatches = do
         Right (Left why) -> do
             logEvent cfg "connect.card.relay.failed" [("reason", why)]
             dropLookup cfg (cardLookupKey card)
-            dialFailed st g fp mismatches (cardRelayFailed fp)
+            dialFailed st g fp mismatches (cardRelayFailed fp ++ addresses)
         Left (ex :: SomeException)
             | isStaleWork ex -> logEvent cfg "connect.card.ignored" [("reason", "lock")]
             | otherwise -> emitStatusIfCurrent st g ("Failed: " ++ renderRuntimeError ex)
@@ -1367,9 +1394,10 @@ redialContact st fp = contactConnect st (inBackground (asConfig st)) Nothing fp
 -- | 'redialContact' that returns when the dial is over, and is silent: its
 -- progress and failures go to no status line and no empty pane, for the
 -- chat's own line tells the state.  A warning that another identity
--- answered is still shown.
-redialContactWaiting :: AppState -> Fingerprint -> IO ()
-redialContactWaiting st fp = do
+-- answered is still shown, once: @shown@ keeps what the caller's repeats
+-- have said.
+redialContactWaiting :: IORef [String] -> AppState -> Fingerprint -> IO ()
+redialContactWaiting shown st fp = do
     quiet <- newIORef ""
     unreachable <- newIORef Nothing
     let core = asCoreState st
@@ -1377,7 +1405,19 @@ redialContactWaiting st fp = do
     contactConnect st { asStatusMsg = quiet, asCoreState = core { csConfig = cfg } }
         (Caller id id) Nothing fp
     said <- readIORef quiet
-    when ("WARNING" `isPrefixOf` said) (emitStatus st said)
+    when ("WARNING" `isPrefixOf` said) (showOnce shown st said)
+
+-- | What a request that went through adds to a warning differs at each
+-- try, so it is left out of the comparison.  Behind the cover nothing is
+-- shown, and so nothing is kept as said.
+showOnce :: IORef [String] -> AppState -> String -> IO ()
+showOnce shown st said = do
+    let warning = unwords (takeWhile (/= "Request") (words said))
+    hidden <- behindCover st
+    unless hidden $ do
+        new <- atomicModifyIORef' shown (\seen ->
+            if warning `elem` seen then (seen, False) else (warning : seen, True))
+        when new (emitStatus st said)
 
 -- | How a connect takes its work: the dial, and what may wait for a name
 -- lookup first.
@@ -1410,7 +1450,7 @@ contactConnect st caller asked fp = do
                 -- its card request again (finding WF-01), or says what is
                 -- missing.
                 Just c
-                    | not (storedAccepted c) -> requestPendingContact st asked c
+                    | not (storedAccepted c) -> requestPendingContact st caller asked c
                     | otherwise -> do
                         mode <- currentReachMode (cfg)
                         if mode == Penumbra
@@ -1422,18 +1462,20 @@ contactConnect st caller asked fp = do
 -- signature at import).  Without a card there is no request path.  A card
 -- with no address is no dead end since WF-06 (2026-12-19): 'dialCard'
 -- looks the owner's published address up first.
-requestPendingContact :: AppState -> Maybe Int -> StoredContact -> IO ()
-requestPendingContact st asked c
+requestPendingContact :: AppState -> Caller -> Maybe Int -> StoredContact -> IO ()
+requestPendingContact st caller asked c
     -- A nearby or typed address request has no card: dial the address
     -- again, where their accepted contact row answers with its notice.
     | BS.null (scCardToken c), not (null (scEndpoints c)) =
-        connectToContactFast st (inBackground (asConfig st)) asked (scFingerprint c) c
+        connectToContactFast st caller asked (scFingerprint c) c
     | BS.null (scCardToken c) = emitStatus st (shortFingerprint (scFingerprint c)
         ++ " has not accepted you yet and there is no card to send a request with; import its contact card")
-    | otherwise = void . forkIO $ dialCard st asked ContactCard
+    | otherwise = runDial caller $ dialCard st asked ContactCard
         { ccEd25519Public = scEd25519Public c, ccX25519Public = scX25519Public c
         , ccToken = scCardToken c, ccDates = CardDates 0 0, ccName = scName c, ccEndpoints = scEndpoints c
-        , ccSignature = BS.empty, ccKind = CardOneUse, ccRelays = [] } (scFingerprint c)
+        , ccSignature = BS.empty, ccKind = CardOneUse
+        , ccRelays = [ CardRelay (irHost r) (irPort r) (irKey r) (BS.replicate 32 0)
+                     | r <- take cardMaxRelays (scRelays c) ] } (scFingerprint c)
 
 -- | The relays a contact waits at: from a relay notice
 -- (stored), and from its presence in this run; stored ones first.
@@ -1540,7 +1582,10 @@ contactRoutes st asked fp c g mismatches cachedDirect known = do
             unless (null new) $ dropLookup cfg key
             -- Direct only (owner decision 2026-12-18): no relay is joined.
             path <- readIORef (cfgPathMode cfg)
-            relays <- if path == DirectOnly then pure [] else knownContactRelays cfg c
+            relays <- if path == DirectOnly then pure [] else do
+                configured <- usableRelays cfg
+                -- A relay somebody else named: never one in the local network.
+                knownContactRelays cfg c >>= recordRelayRoutes (dialOpen cfg fp g) publicDialHost configured
             if not (null relays)
                 then do
                     emitStatusIfCurrent st g ("Connecting to " ++ name ++ " through a relay...")

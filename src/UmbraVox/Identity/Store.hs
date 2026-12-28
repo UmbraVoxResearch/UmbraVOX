@@ -131,6 +131,12 @@ module UmbraVox.Identity.Store
     , CardUse(..)
     , unconfirmedContact
     , identityStoreNoteCardTried
+    , identityStoreNoteCardTriedOnce
+      -- * Where to reach a contact, from its cards
+    , identityStoreUpdateRoutes
+    , ContactRoutes(..)
+    , routesKey
+    , identityStoreChangeSetting
     , identityStoreAddPending
     , identityStoreSetContactRelays
     , identityStoreSetContactEndpoints
@@ -218,6 +224,7 @@ import System.Directory
     ( doesFileExist )
 
 import UmbraVox.App.DurableFile (Steps, realSteps, replaceFile)
+import UmbraVox.App.SettingRows (lookupRow, putRow, rowBytes, rowKeyLen, rowsOf)
 import qualified UmbraVox.Crypto.Generated.FFI.GCM as GCMFFI
 import qualified UmbraVox.Crypto.Generated.FFI.HKDF as HKDFFFI
 import UmbraVox.Crypto.Random (randomBytes)
@@ -1349,6 +1356,69 @@ identityStoreSetSettings store changes = changeAndWrite store (isSettings store)
         then Right new
         else Left (StoreCorrupted "invalid setting")
 
+-- | Change one setting from its present value, in one write.
+identityStoreChangeSetting
+    :: IdentityStore -> String -> (Maybe ByteString -> Maybe ByteString) -> IO (Either StoreError ())
+identityStoreChangeSetting store k f = changeAndWrite store (isSettings store) $ \old ->
+    let new = maybe (Map.delete k old) (\v -> Map.insert k v old) (f (Map.lookup k old))
+    in if validSettingKey k && settingsValid new then Right new else Left (StoreCorrupted "invalid setting")
+
+------------------------------------------------------------------------
+-- Routes a card names
+------------------------------------------------------------------------
+
+-- | What one card says of where its owner is.
+data ContactRoutes = ContactRoutes
+    { rtIssued    :: !Word32          -- ^ the card's issue minute
+    , rtToken     :: !ByteString      -- ^ its token, kept while pending
+    , rtEndpoints :: ![InvEndpoint]   -- ^ empty: keep what is stored
+    , rtRelays    :: ![InvRelay]      -- ^ likewise
+    }
+
+-- | The setting with the issue time of the card each contact's routes came
+-- from: rows of eight bytes of the fingerprint and the minute.
+routesKey :: String
+routesKey = "card.routes"
+
+issuedOf :: ByteString -> Maybe ByteString -> Word32
+issuedOf fp v = maybe 0 number (lookupRow fp (rowsOf (rowKeyLen + 4) v))
+  where
+    number = BS.foldl' (\acc b -> acc * 256 + fromIntegral b) 0 . BS.drop rowKeyLen
+
+stampIssued :: ByteString -> Word32 -> Maybe ByteString -> Maybe ByteString
+stampIssued fp at v = rowBytes (putRow row (rowsOf (rowKeyLen + 4) v))
+  where
+    row = BS.take rowKeyLen fp <> BS.pack [ fromIntegral (at `div` d) | d <- [16777216, 65536, 256, 1] ]
+
+-- | Take where to reach a stored contact from a card with its keys, unless a
+-- newer card was already taken ('Right' 'False').  Name, verification and
+-- state stay; a pending row also takes the newer card's token.
+identityStoreUpdateRoutes :: IdentityStore -> Fingerprint -> ContactRoutes -> IO (Either StoreError Bool)
+identityStoreUpdateRoutes store fp@(Fingerprint bytes) routes
+    | length (rtEndpoints routes) > endpointMaxCount || length (rtRelays routes) > invitationMaxRelays =
+        pure (Left (StoreInvalidContact "too many endpoints or relays"))
+    | otherwise = withMVar (isLock store) $ \() -> do
+        old <- readIORef (isContacts store)
+        settings <- readIORef (isSettings store)
+        let stamp = Map.lookup routesKey settings
+            stamped = maybe (Map.delete routesKey settings) (\v -> Map.insert routesKey v settings)
+                (stampIssued bytes (rtIssued routes) stamp)
+            new = map (\c -> if scFingerprint c == fp then applyRoutes routes c else c) old
+        case lookupContact fp old of
+            Nothing -> pure (Left (StoreInvalidContact "contact not found"))
+            Just _ | rtIssued routes < issuedOf bytes stamp -> pure (Right False)
+                   | new == old && stamped == settings -> pure (Right False)
+                   | not (settingsValid stamped) -> pure (Left (StoreCorrupted "invalid setting"))
+                   | otherwise -> fmap (const (new /= old)) <$> commit store
+                        (writeIORef (isContacts store) new >> writeIORef (isSettings store) stamped)
+                        (writeIORef (isContacts store) old >> writeIORef (isSettings store) settings)
+
+applyRoutes :: ContactRoutes -> StoredContact -> StoredContact
+applyRoutes r c = c
+    { scEndpoints = if null (rtEndpoints r) then scEndpoints c else rtEndpoints r
+    , scRelays = if null (rtRelays r) then scRelays c else rtRelays r
+    , scCardToken = if storedAccepted c || BS.null (rtToken r) then scCardToken c else rtToken r }
+
 ------------------------------------------------------------------------
 -- Bootstrap lists (payload version 9)
 
@@ -1478,6 +1548,16 @@ identityStoreDeleteCard store = changeCards store . deleteCard
 -- | Somebody else tried a used card; saved.
 identityStoreNoteCardTried :: IdentityStore -> ByteString -> IO (Either StoreError ())
 identityStoreNoteCardTried store = changeCards store . (\token -> Right . noteCardTried token)
+
+-- | 'identityStoreNoteCardTried', saying whether this was the first time.
+identityStoreNoteCardTriedOnce :: IdentityStore -> ByteString -> IO (Either StoreError Bool)
+identityStoreNoteCardTriedOnce store token = withMVar (isLock store) $ \() -> do
+    old <- readIORef (isCards store)
+    let new = noteCardTried token old
+    if new == old
+        then pure (Right False)
+        else fmap (const True)
+            <$> commit store (writeIORef (isCards store) new) (writeIORef (isCards store) old)
 
 changeCards
     :: IdentityStore -> ([OwnCard] -> Either CardRefusal [OwnCard]) -> IO (Either StoreError ())

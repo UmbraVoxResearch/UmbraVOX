@@ -31,9 +31,10 @@ import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Identity.Pin (Fingerprint, InvEndpoint(..), deriveInvitationCapability, identityFingerprint)
 import UmbraVox.Identity.Store
     ( ContactState(..), StoredContact(..), createIdentityStore, identityStoreCancelCard
-    , identityStoreCardToken, identityStoreContacts, identityStoreNewCard )
+    , identityStoreCardToken, identityStoreContacts, identityStoreNewCard, identityStoreNewCardWith
+    , unconfirmedContact )
 import UmbraVox.App.CardUse (cardParks)
-import UmbraVox.Identity.Cards (CardKind(..), NewCard(..), OwnCard(..))
+import UmbraVox.Identity.Cards (CardKind(..), CardTerms(..), NewCard(..), OwnCard(..))
 import UmbraVox.Identity.LiveCards (LiveCard(..))
 import UmbraVox.Network.CardReach (cardReachCapability)
 import UmbraVox.Network.DHT.Transport (DHTNodeIdentity(..), genNodeIdentity)
@@ -535,6 +536,8 @@ testCardSlot = do
                         accepted <- answerFirst 0 acceptRequest bobCfg
                         aliceAccepted <- waitForStoredContact aliceSt bob ((== ContactAccepted) . scState) 10000
                         warned <- waitFor 10000 (saidUnverified aliceSt)
+                        -- The importers park too; only the owner is counted.
+                        mapM_ (stopRelayRuntime . asConfig) [aliceSt, carolSt]
                         reparked <- idsParked rs (paddedSlotCount 1)
                         checks <- sequence
                             [ assertEq "a card without an address; requests none: decoys only, not its slot"
@@ -788,7 +791,7 @@ testUsedCardSlot = do
                 parkedFull = waitFor 60000 ((== 16) <$> relayParkedIds rs)
             Just store <- readIORef (cfgIdentityStore bobCfg)
             now <- currentCardMinute
-            own <- identityStoreNewCard store now (NewCard "label" CardOneUse 7)
+            own <- identityStoreNewCardWith store now (NewCard "label" CardOneUse 7) (CardTerms True [])
                 >>= either (ioError . userError . show) pure
             sec <- toByteString (ikEd25519Secret bob)
             let relay = CardRelay (reHost entry) (fromIntegral (rePort entry)) (reKey entry) (BS.replicate 32 0)
@@ -815,6 +818,9 @@ testUsedCardSlot = do
                     -- What is sent to Alice from here on is never read.
                     sent <- waitFor 60000 (any (isJust . siRecvTid) . Map.elems
                         <$> readIORef (cfgSessions (asConfig aliceSt)))
+                    -- Importing started the importer's runtime; it parks
+                    -- too, and only the owner is counted.
+                    importerParked <- stopRelayRuntime (asConfig aliceSt)
                     infos <- Map.elems <$> readIORef (cfgSessions (asConfig aliceSt))
                     mapM_ (mapM_ killThread . siRecvTid) infos
                     _ <- answerFirst 0 acceptRequest bobCfg
@@ -831,12 +837,19 @@ testUsedCardSlot = do
                     accepted <- waitForStoredContact aliceSt bob ((== ContactAccepted) . scState) 60000
                     said <- readIORef (asStatusMsg aliceSt)
                     unless (isJust accepted) $ putStrLn ("  requester's status: " ++ said)
-                    givenUp <- waitFor 90000 (not <$> idParked entry slot)
+                    -- A used card keeps its slot until it expires, so
+                    -- that a later try is seen.  Once confirmed the card is
+                    -- served no longer; only its use keeps the slot.  The slot
+                    -- may be there only until the next round, so the store is
+                    -- asked too.
+                    _ <- waitForStoredContact bobSt alice (not . unconfirmedContact) 60000
+                    keptUsed <- map fst <$> cardParks bobCfg (ikX25519Public bob)
+                    stillParked <- waitFor 90000 (idParked entry slot)
                     stillFull <- parkedFull
-                    assertEq "used card: slot kept in 16; stranger refused; sent again gets in; slot given up"
+                    assertEq "used card: slot kept in 16; stranger refused; resent gets in; slot kept once confirmed"
                         (True, True, True, True, True, True, True)
-                        ( parked, arrived && sent, kept == [ocToken own] && reparked
+                        ( parked, importerParked && arrived && sent, kept == [ocToken own] && reparked
                         , either (const True) (const False) refused
-                        , isJust accepted, givenUp, stillFull )
+                        , isJust accepted, keptUsed == [ocToken own] && stillParked, stillFull )
                 _ -> assertEq "setup (card)" True False
         _ -> assertEq "setup (stores, fingerprint, relay on 19712)" True False

@@ -51,6 +51,7 @@ import Control.Monad (unless, void, when)
 import Data.Char (isSpace, toLower)
 import Data.IORef (atomicModifyIORef', atomicWriteIORef, newIORef, readIORef, writeIORef, modifyIORef')
 import Data.List (dropWhileEnd, isInfixOf)
+import Data.Maybe (isJust, isNothing)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as C8
 import qualified Data.Map.Strict as Map
@@ -840,8 +841,11 @@ acceptPersistentContact cfg = acceptPersistentRequest cfg Nothing
 -- | 'acceptPersistentContact' for a request that uses up a one-use card
 -- ('identityStoreAcceptRequest').
 acceptPersistentRequest :: AppConfig -> Maybe CardUse -> StoredContact -> IO (Either StoreError ())
-acceptPersistentRequest cfg use c =
-    contactChange cfg (\store -> identityStoreAcceptRequest store use c) (upsertAccepted (toContact c))
+acceptPersistentRequest cfg use c = do
+    closed <- isNothing <$> readIORef (cfgIdentityStore cfg)
+    -- A card is used up only by a write: a lock meanwhile refuses.
+    if closed && isJust use then pure (Left StoreReleased)
+    else contactChange cfg (\store -> identityStoreAcceptRequest store use c) (upsertAccepted (toContact c))
   where
     upsertAccepted new cl = case Contacts.lookupContact (contactFingerprint new) cl of
         Just old -> contactListFromList (old { contactState = ContactAccepted }

@@ -46,7 +46,7 @@ import UmbraVox.TUI.Layout (calcLayout)
 import UmbraVox.TUI.Modal (modalLines)
 import UmbraVox.TUI.RuntimeNetwork
     ( connectGroupPeers, connectToContact, connectToPeer, connectWithCard, redialContact
-    , startListenerIfNeeded )
+    , redialContactWaiting, startListenerIfNeeded )
 import UmbraVox.TUI.Text (displayWidth)
 import UmbraVox.TUI.Types
 
@@ -55,7 +55,7 @@ runTests = withLoopback $ do
     putStrLn "[identity-warning] pinned dial paths, blocked identities, safety number"
     and <$> sequence
         [ testTypedMismatch, testTypedUnknownStillLearns, testGoodRouteAfterBad, testOnlyBadRoute
-        , testContactRelay, testCardDirect, testCardRelay, testGroupPeer, testBlockedNeverDialled
+        , testContactRelay, testCardDirect, testSilentRepeat, testCardRelay, testGroupPeer, testBlockedNeverDialled
         , testBlockDuringDial, testUnreachable, testUnreachableBesideChat, testClosedDialNoLookup, testWarningDialog
         , testWarningWaitsAndLock
         , testSafetyNumberAgrees ]
@@ -387,6 +387,29 @@ testCardDirect = do
             closeSessions me2
             good <- assertEq "the card's good address is used" (True, 1, True) (noticed, n, null ws)
             pure (refused && good)
+
+-- | A silent repeat says nothing of a failed try, and each warning once,
+-- however often it is raised again.
+testSilentRepeat :: IO Bool
+testSilentRepeat = do
+    me <- mkPeer "silent-me"
+    bob <- mkPeer "silent-bob"
+    carol <- mkPeer "silent-carol"
+    uri <- cardOf bob [local 19616]
+    addContactFromCard (pSt me) [] uri
+    shown <- newIORef []
+    let again = do
+            writeIORef (cfgIdentityWarnings (asConfig (pSt me))) []
+            writeIORef (asDialogMode (pSt me)) Nothing
+            writeIORef (asStatusMsg (pSt me)) "Waiting"
+            redialContactWaiting shown (pSt me) (pFp bob)
+            status me
+    unanswered <- again
+    withImpostor 19616 (pIk carol) (pure ()) $ \_ -> do
+        first <- again
+        second <- again
+        assertEq "no line for a failed try; the warning once, not at every try" ("Waiting", True, "Waiting")
+            (unanswered, "WARNING" `isPrefixOf` first, second)
 
 -- | A card request through a relay where another identity waits on the
 -- card's slot.

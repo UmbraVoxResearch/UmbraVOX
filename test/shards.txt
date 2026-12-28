@@ -148,6 +148,7 @@ identity-store
 cards
 card-live
 card-once
+invite-connect
 keep-session
 contact-card
 chat-session

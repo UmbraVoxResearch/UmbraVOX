@@ -363,12 +363,16 @@ your contacts can connect.
    Your display name goes with the request; the preview shows it.
 
 For a request to arrive, they must be running, with Requests set to CARD, and
-you must be able to reach them (section 5). The request is not kept for later:
-if it fails, try again with F4, **Contact Requests**, **View**, **Send
-again**.
+you must be able to reach them (section 5). After **Send Request** the app
+keeps trying and shows **Waiting for ... to be online**; it goes on after you
+unlock or restart it. After a few minutes without success it adds that the
+card may have been used already. It stops when they accept, when you remove
+them, when the card expires, or when the request has reached them three more
+times without an answer.
 
-If the person is already your contact, **Update addresses** replaces their
-stored addresses only. Old invitation links (`umbravox://invite#...`) are no
+If the person is already your contact, **Update addresses** replaces only where
+to reach them (addresses and relays), if the card is newer than what you have.
+Their name and your verification stay. Old invitation links (`umbravox://invite#...`) are no
 longer used.
 
 ### 6.3 Answer requests

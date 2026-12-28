@@ -871,8 +871,10 @@ testUpdateAddresses = do
             threadDelay 500000
             now <- contactsOf me
             n <- readIORef count
+            -- A pending row also takes the newer card's token.
+            let token r = if state == ContactPending then BS.replicate 16 9 else scCardToken r
             c <- assertEq (kind ++ ": only the addresses change, nothing is connected")
-                (True, map (\r -> r { scEndpoints = new }) was, 0) (pressed, now, n)
+                (True, map (\r -> r { scEndpoints = new, scCardToken = token r }) was, 0) (pressed, now, n)
             pure (a && b && c && fitted)
     pure (and results)
 
@@ -906,7 +908,9 @@ testUpdateRefused = do
     bareLabels <- labelsOf (pSt me)
     handleDialog (pSt me) KeyEscape
     updateContactAddresses (pSt me) [] bare
-    c <- assertEq "no address: no update offered or made" (False, was)
+    let relayed = [InvRelay "relay.invalid" 7855 (BS.replicate 32 7)]
+    c <- assertEq "relay only: the update is offered and changes the relays alone"
+        (True, map (\r -> r { scRelays = relayed }) was)
         . (,) ("Update addresses" `elem` bareLabels) =<< contactsOf me
     good <- cardOf (fst them) Nothing new
     addLink (pSt me) good

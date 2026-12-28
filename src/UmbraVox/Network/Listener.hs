@@ -16,6 +16,7 @@ module UmbraVox.Network.Listener
     , InboundDecision(..)
     , inboundDecision
     , registerRequestInbound
+    , registerInvitedInbound
     , requestNotice
     , registerInboundPeer
       -- * Per-peer rate limiting (M23.1.1h)
@@ -33,7 +34,7 @@ import Control.Exception
     )
 import Control.Monad (unless, void, when)
 import Data.ByteString (ByteString)
-import Data.Maybe (isNothing)
+import Data.Maybe (isJust, isNothing)
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
 import Data.Time.Clock.POSIX (getPOSIXTime)
@@ -51,7 +52,10 @@ import UmbraVox.Crypto.ConstantTime (constantEq)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Identity.Pin (Fingerprint(..))
 import UmbraVox.Identity.Store
-    (StoredContact(..), identityStoreAcceptedContacts, identityStoreIdentity, identityStoreIsBlocked)
+    ( IdentityStore, StoredContact(..), identityStoreAcceptedContacts, identityStoreCards, identityStoreContacts
+    , identityStoreIdentity, identityStoreIsBlocked, storedAccepted )
+import UmbraVox.Identity.Cards (CardKind(..), CardTerms(..), OwnCard(..))
+import UmbraVox.App.CardDecision
 import UmbraVox.Network.ProviderCatalog (TransportProviderId, providerIdLabel)
 import UmbraVox.Network.ProviderRuntime
     ( ProviderListener, activeRuntimeProvider, acceptWithProvider
@@ -64,7 +68,7 @@ import UmbraVox.Network.TransportClass (AnyTransport, anyClose, anyInfo, anyRefu
 import UmbraVox.Chat.Session (ChatSession)
 import UmbraVox.App.CardUse (closeSpentRequests, requestCard)
 import UmbraVox.App.KnockKeys (knockPolicyForStop)
-import UmbraVox.Identity.LiveCards (LiveCard, cardQueueFull)
+import UmbraVox.Identity.LiveCards (LiveCard(..), cardQueueFull)
 import UmbraVox.App.Nearby (gaveLine, nearbyAllowed, nearbyGate, nearbyOpen, releaseNearby)
 import UmbraVox.App.RequestClose (closeRequestsWhere)
 import UmbraVox.Protocol.Handshake
@@ -89,6 +93,9 @@ data ListenerCallbacks = ListenerCallbacks
                      -> (SessionInfo -> PendingRequest) -> IO SessionId
       -- ^ Register a contact request (CONTACT-CARD.md section 4), out of
       --   the session list ('UmbraVox.TUI.Requests.registerRequest').
+    , lcAcceptNow    :: AppConfig -> SessionId -> IO ()
+      -- ^ Accept a request just registered, as the user's Accept does: the
+      --   knock of a one-person invitation ("UmbraVox.App.CardDecision").
     }
 
 -- | No-op callbacks suitable for headless / test contexts.
@@ -98,6 +105,7 @@ noopCallbacks = ListenerCallbacks
     , lcOnNewSession = \_ -> pure ()
     , lcAddSession   = \_ _ _ _ _ -> pure 0
     , lcAddRequest   = \_ t _ _ _ -> anyClose t >> ioError (userError "no requests here")
+    , lcAcceptNow    = \_ _ -> pure ()
     }
 
 --------------------------------------------------------------------------------
@@ -263,6 +271,7 @@ inboundHandshake cfg cbs ik port at peerHost reach = do
                 d <- readIORef decisionRef
                 case d of
                     AcceptRequest p -> registerRequestInbound cfg cbs at session p
+                    AcceptInvited p -> registerInvitedInbound cfg cbs at session p
                     -- The user's own identity completed a handshake: the probe
                     -- of a learned address (WF-08).  Nothing is registered.
                     CompleteAndClose -> do
@@ -300,16 +309,27 @@ requestNotice = "New request: F4, Contact Requests"
 -- | Register a contact request: out of the session list, shown in Contact
 -- Requests for the user to accept, decline or block.
 registerRequestInbound :: AppConfig -> ListenerCallbacks -> AnyTransport -> ChatSession -> InboundPeer -> IO ()
-registerRequestInbound cfg cbs at session p = do
+registerRequestInbound = registerKnock False
+
+-- | 'registerRequestInbound' for a knock that is accepted without the user.
+-- It is a request for a moment, so that the acceptance is the one Accept
+-- makes: contact and card in one store write, or neither.
+registerInvitedInbound :: AppConfig -> ListenerCallbacks -> AnyTransport -> ChatSession -> InboundPeer -> IO ()
+registerInvitedInbound = registerKnock True
+
+registerKnock
+    :: Bool -> AppConfig -> ListenerCallbacks -> AnyTransport -> ChatSession -> InboundPeer -> IO ()
+registerKnock invited cfg cbs at session p = do
     card <- requestCard cfg (ipCard p)
     -- A card that ended while the handshake ran: closed, nothing said.
     if ipKnock p == KnockedWithCard && isNothing card
         then anyClose at `catch` \(_ :: SomeException) -> pure ()
-        else registerCardRequest cfg cbs at session p card
+        else registerCardRequest invited cfg cbs at session p card
 
 registerCardRequest
-    :: AppConfig -> ListenerCallbacks -> AnyTransport -> ChatSession -> InboundPeer -> Maybe LiveCard -> IO ()
-registerCardRequest cfg cbs at session p card = do
+    :: Bool -> AppConfig -> ListenerCallbacks -> AnyTransport -> ChatSession -> InboundPeer -> Maybe LiveCard
+    -> IO ()
+registerCardRequest invited cfg cbs at session p card = do
     now <- (round <$> getPOSIXTime) :: IO Int
     let addr = anyInfo at
         mk si = PendingRequest
@@ -323,14 +343,18 @@ registerCardRequest cfg cbs at session p card = do
         Left (e :: SomeException) -> do
             anyClose at `catch` \(_ :: SomeException) -> pure ()
             lcOnStatus cbs ("Contact request refused: " ++ displayException e)
-        Right _ -> do
+        Right sid -> do
             -- Find Nearby, relay-only, offline or lock changed while the
             -- handshake ran (A8).  The ten minutes running out closes nothing.
             open <- nearbyAllowed cfg
             unless open $ void (closeRequestsWhere cfg prByNearby)
-            -- A one-use card used while the handshake ran: closed as well.
-            spent <- closeSpentRequests cfg card
-            unless spent $ lcOnStatus cbs requestNotice
+            if invited then lcAcceptNow cbs cfg sid else announceRequest cfg cbs card
+
+announceRequest :: AppConfig -> ListenerCallbacks -> Maybe LiveCard -> IO ()
+announceRequest cfg cbs card = do
+    -- A one-use card used while the handshake ran: closed as well.
+    spent <- closeSpentRequests cfg card
+    unless spent $ lcOnStatus cbs requestNotice
 
 -- | Register an authenticated inbound session.
 registerInbound
@@ -416,7 +440,7 @@ inboundDecision cfg cbs peer = do
         -- A nearby request: the ten-minute switch, not the request setting.
         _ | ipKnock peer == KnockedNearby -> do
             open <- nearbyOpen cfg
-            if open then requestDecision cfg cbs Nothing peer else pure RefuseInbound
+            if open then requestDecision cfg cbs peer else pure RefuseInbound
         _ -> boolDecision <$> contactsOnly cfg cbs (show mode) (ipX25519 peer)
 
 -- | What the listener does with an authenticated initiator.
@@ -424,32 +448,77 @@ inboundDecision cfg cbs peer = do
 -- confirmation, then the connection is closed and nothing is registered
 -- (the user's own identity, which only the user's own probe of a learned
 -- address presents; WF-08, CONTACT-CARD.md section 3).
-data InboundDecision = RefuseInbound | AcceptSession | AcceptRequest !InboundPeer | CompleteAndClose
+data InboundDecision
+    = RefuseInbound
+    | AcceptSession
+    | AcceptRequest !InboundPeer
+    | AcceptInvited !InboundPeer  -- ^ a request accepted at once
+    | CompleteAndClose
     deriving stock (Eq, Show)
 
 boolDecision :: Bool -> InboundDecision
 boolDecision ok = if ok then AcceptSession else RefuseInbound
 
--- | A card holder's request; refused when its card ended since the knock.
+-- | A card holder's request: accepted at once, asked or refused by
+-- 'decideKnock'.
 cardDecision :: AppConfig -> ListenerCallbacks -> InboundPeer -> IO InboundDecision
 cardDecision cfg cbs peer = requestCard cfg (ipCard peer)
-    >>= maybe (pure RefuseInbound) (\card -> requestDecision cfg cbs (Just card) peer)
+    >>= maybe (pure RefuseInbound) (\card -> knockFacts cfg card peer >>= verdict . decideKnock)
+  where
+    verdict = \case
+        AcceptAtOnce -> pure (AcceptInvited peer)
+        AskFirst -> pure (AcceptRequest peer)
+        Refuse RefuseWaiting -> refuseRequest cfg cbs True peer
+        Refuse RefuseFull -> refuseRequest cfg cbs False peer
+        _ -> pure RefuseInbound
 
--- | A request, unless the table or its card's share is full or this key
--- already waits.
-requestDecision :: AppConfig -> ListenerCallbacks -> Maybe LiveCard -> InboundPeer -> IO InboundDecision
-requestDecision cfg cbs card peer = do
+-- | The facts about a knock with the live card @card@.  Own and blocked keys
+-- and accepted contacts were dealt with before.
+knockFacts :: AppConfig -> LiveCard -> InboundPeer -> IO KnockFacts
+knockFacts cfg card peer = do
+    pending <- Map.elems <$> readIORef (cfgRequests cfg)
+    locked <- readIORef (cfgLocked cfg)
+    mStore <- readIORef (cfgIdentityStore cfg)
+    contacts <- maybe (pure []) identityStoreContacts mStore
+    terms <- cardTermsOf mStore card
+    let mine = ipX25519 peer
+        same r = fmap lcToken (prCard r) == Just (lcToken card)
+        -- A pending row of the same keys is not yet a contact: crossed
+        -- invitations are accepted as a stranger's.
+        others = [ (scEd25519Public c, scX25519Public c) | c <- contacts
+                 , storedAccepted c || scX25519Public c /= mine || scEd25519Public c /= ipEd25519 peer ]
+    pure KnockFacts
+        { kfOwnKey = False, kfBlocked = False
+        , kfRelation = relationOf others (ipEd25519 peer) mine
+        , kfRequestsOn = not locked && isJust mStore
+        , kfCard = Just terms
+        , kfWaiting = any ((== mine) . prX25519) pending
+        , kfFull = length pending >= maxPendingRequests || cardQueueFull (Just card) (map prCard pending)
+        , kfOthersWait = any (\r -> same r && prX25519 r /= mine) pending }
+
+-- | The card's kind and "Ask me first"; the general card asks.
+cardTermsOf :: Maybe IdentityStore -> LiveCard -> IO (CardKind, Bool)
+cardTermsOf mStore card = case (lcKind card, mStore) of
+    (Just kind, Just store) -> do
+        cards <- identityStoreCards store
+        pure (kind, all (ctAsk . ocTerms) [ c | c <- cards, ocToken c == lcToken card ])
+    _ -> pure (CardReusable, True)
+
+-- | A request, unless the table is full or this key already waits.
+requestDecision :: AppConfig -> ListenerCallbacks -> InboundPeer -> IO InboundDecision
+requestDecision cfg cbs peer = do
     pending <- readIORef (cfgRequests cfg)
     let waiting = any ((== ipX25519 peer) . prX25519) (Map.elems pending)
-        full = Map.size pending >= maxPendingRequests
-            || cardQueueFull card (map prCard (Map.elems pending))
-    if full || waiting
-        then do
-            logEvent cfg "listener.request_refused" [("reason", if waiting then "pending" else "limit")]
-            lcOnStatus cbs ("Refused a contact request from " ++ take 8 (fingerprint (ipX25519 peer))
-                ++ (if waiting then " (one already waits)" else " (too many pending)"))
-            pure RefuseInbound
+    if waiting || Map.size pending >= maxPendingRequests
+        then refuseRequest cfg cbs waiting peer
         else pure (AcceptRequest peer)
+
+refuseRequest :: AppConfig -> ListenerCallbacks -> Bool -> InboundPeer -> IO InboundDecision
+refuseRequest cfg cbs waiting peer = do
+    logEvent cfg "listener.request_refused" [("reason", if waiting then "pending" else "limit")]
+    lcOnStatus cbs ("Refused a contact request from " ++ take 8 (fingerprint (ipX25519 peer))
+        ++ (if waiting then " (one already waits)" else " (too many pending)"))
+    pure RefuseInbound
 
 -- | A blocked key: refused and said so.
 refuseBlocked :: AppConfig -> ListenerCallbacks -> ByteString -> IO Bool

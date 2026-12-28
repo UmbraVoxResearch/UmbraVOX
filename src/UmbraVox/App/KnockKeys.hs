@@ -18,7 +18,7 @@ import Data.IORef (atomicModifyIORef', readIORef)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (catMaybes, maybeToList)
 
-import UmbraVox.App.CardUse (cardScanEntries, liveCardsNow)
+import UmbraVox.App.CardUse (answerCardKnock, liveCardsNow, scanEntriesWith, spentTokensNow)
 import UmbraVox.App.Config (AppConfig(..), ReachMode(..))
 import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
@@ -75,6 +75,7 @@ knockPolicyFor cfg ik required = pure KnockPolicy
     , kpCardReplay = ksCardReplay (cfgKnock cfg)
     , kpStartMinute = ksStartMinute (cfgKnock cfg)
     , kpNearby = pure Nothing
+    , kpAnswer = answerCardKnock cfg
     }
 
 -- | The responder's policy for a reach mode (owner decision 2026-12-18,
@@ -88,15 +89,22 @@ knockPolicyForStop cfg ik stop = do
         then base { kpEntries = (++) <$> kpEntries base <*> cardEntries }
         else base
   where
-    cardEntries = liveCardsNow cfg >>= cardScanEntries (ikX25519Public ik)
+    -- Used cards take places the live ones leave, so the number of
+    -- comparisons stays the same.
+    cardEntries = do
+        live <- liveCardsNow cfg
+        spent <- spentTokensNow cfg
+        scanEntriesWith (ikX25519Public ik) (map lcToken live) spent
 
 -- | What the relay slot of the card with @token@ takes: the card's knock
--- while the card is live; after it was used, only the pair knock of the
--- contact that used it and has not confirmed; else nothing.
+-- while the card is live; after it was used, the pair knock of the contact
+-- that used it and has not confirmed, and the card's knock, which is noted
+-- and not answered ('answerCardKnock'); else nothing.
 cardSlotEntries :: AppConfig -> IdentityKey -> ByteString -> IO [KnockEntry]
 cardSlotEntries cfg ik token = do
     live <- filter ((== token) . lcToken) <$> liveCardsNow cfg
-    entries <- cardScanEntries (ikX25519Public ik) live
+    spent <- filter (== token) <$> spentTokensNow cfg
+    entries <- scanEntriesWith (ikX25519Public ik) (map lcToken live) spent
     mStore <- readIORef (cfgIdentityStore cfg)
     awaited <- case mStore of
         Just store | null live -> identityStoreAwaitedContact store token

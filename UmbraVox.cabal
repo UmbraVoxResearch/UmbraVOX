@@ -304,6 +304,10 @@ library
       UmbraVox.Protocol.Knock
       UmbraVox.App.KnockKeys
       UmbraVox.App.CardUse
+      UmbraVox.App.SettingRows
+      UmbraVox.App.CardImport
+      UmbraVox.App.Invite
+      UmbraVox.App.InviteWait
       UmbraVox.App.KeepSession
       UmbraVox.App.KeepTable
       UmbraVox.App.LanConsent
@@ -365,6 +369,7 @@ library
       UmbraVox.TUI.Requests
       UmbraVox.App.SessionTrust
       UmbraVox.TUI.ContactCard
+      UmbraVox.TUI.InviteWaiting
       UmbraVox.TUI.IdentityWarning
       UmbraVox.TUI.Modal
       UmbraVox.TUI.Contacts.View
@@ -877,6 +882,7 @@ test-suite umbravox-test
     Test.App.CardUse
     Test.App.KeepSession
     Test.App.CardOneUse
+    Test.App.InviteConnect
     Test.Identity.Link
     Test.Identity.Store
     Test.Protocol.Group

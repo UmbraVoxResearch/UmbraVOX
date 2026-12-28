@@ -143,7 +143,8 @@ newCard :: Party -> CardKind -> IO OwnCard
 newCard p kind = do
     store <- storeOf p
     now <- currentCardMinute
-    identityStoreNewCard store now (NewCard "label" kind 14) >>= orDie
+    -- Ticked "Ask me first": these cases are about the question.
+    identityStoreNewCardWith store now (NewCard "label" kind 14) (CardTerms True []) >>= orDie
 
 cardLink :: Party -> ByteString -> Int -> IO String
 cardLink bob token port = do

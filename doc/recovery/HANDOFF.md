@@ -146,7 +146,7 @@ Last updated: 2026-12-28.
   stalls. Not explained; the fourth run (42 minutes) passed.
 - **Privacy fault fixed (2026-12-28, threat model, last two rows):** the initiator's first chat key was its identity key, readable
   in the clear frame header. Found by the agent that drafted Q1. Ten suites around it, build and fast checks passed; the full
-  `./uv test` runs with C2. The same commit corrects a race in suite `keep-session` ("both dialled"), which failed once.
+  `./uv test` passed together with C2. The same commit corrects a race in suite `keep-session` ("both dialled"), which failed once.
 - **Quantum renewal, step Q1:** an independent check program in Go is drafted in `build/test-tmp/pq/q1/` (local, not compiled). It
   showed several wrong rules in the design, now corrected in PQ-RATCHET.md.
 
@@ -219,17 +219,18 @@ round). Fixes follow 10d: part R in `build/test-tmp/interface-round/ui-round.md`
 |---|---|
 | A1, A2, A3 relay protocol 2; parking and joining moved to `App/` | **on `main`**: build without warnings, the full `./uv test` (13 of 13 shards) and the fast checks passed; five rules broken on purpose were each noticed; **strict profile and lab have not run**. Relays of the former protocol cannot be reached, and the app does not say why |
 | B1 entry code, choice of the own relay, store payload 11 | **on `main`** with C1: build without warnings, 34 affected suites and the fast checks passed, five rules broken on purpose were each noticed; the full `./uv test` passed with A1 to A3 on top; **strict profile and lab have not run**. No screen reads an entry code yet (E) |
-| C1 card version 3, decision to accept at once | **on `main`**; `App/CardDecision.hs` is not wired in and a card's relays are not dialled yet (C2) |
+| C1 card version 3, decision to accept at once | **on `main`**; wired in with C2 |
 | D reconnecting | **on `main`**: the full `./uv test` passed (13 of 13 shards); after it one fix of the review (the keys of a dropped row are zeroed when it moves into the new one), then 10 affected suites, build and fast checks again. Not tested: coming back through a relay; strict profile and lab. Open for the owner: whether chats come back by themselves after going offline and online again (now: no) |
 | F server guide, service file, lab scenarios | drafted and reviewed, **no command tried yet** |
-| B2 the own relay | **on `main`**: build without warnings, the full `./uv test` (13 of 13 shards) and the fast checks passed; eight rules broken on purpose were each noticed. The review corrected two faults before the commit: relays could send lists of helpers unasked, and an inviter's relay could steer the choice of the own relay. **Strict profile and lab have not run.** No test drives a relay that sends two answers over a connection; adding a card does not start the relay runtime yet (C2) |
-| C2, E (cards and waiting, screens) | C2 merged with the newer tree by hand, E drafted; both reviewed, **not compiled**; `open.md` beside each draft and `c2/lead-notes.md` hold the lead's decisions |
+| B2 the own relay | **on `main`**: build without warnings, the full `./uv test` (13 of 13 shards) and the fast checks passed; eight rules broken on purpose were each noticed. The review corrected two faults before the commit: relays could send lists of helpers unasked, and an inviter's relay could steer the choice of the own relay. **Strict profile and lab have not run.** No test drives a relay that sends two answers over a connection; adding a card starts the relay runtime since C2 |
+| C2 invitations | **on `main`**: a one-person card without "Ask me first" is accepted at once; a used card notes that somebody else tried it; the app tries until the other is online; a contact's newer card updates where to reach them. Build without warnings, the full `./uv test` (13 of 13 shards) and the fast checks passed; every rule broken on purpose was noticed, one only after its test was made stronger. **Strict profile and lab have not run.** Not tested: a card's relay dialled beside one set by the user; that a contact's relay in the local network is no longer dialled; the limit of three deliveries and the growing pauses in the running app. No screen makes invitations yet (E). Open for the owner's trial: the warning that another identity answers opens again at the next silent try after it was closed (its status line shows once) |
+| E screens | drafted and reviewed, **not compiled**; `open.md` beside the draft and `c2/lead-notes.md` hold the lead's decisions |
 
 A card now needs a relay or an advertised address; before, one with neither could work through the DHT. An
 app that knows no relay and has no address cannot make a card: the app says so.
 
-The drafts are local, in `build/test-tmp/step1/{b2,c2,e,f}/` with a `wiring.md` each; if they are missing, STEP-1.md is
-enough to write them again. Order: C2, then removal of the dead relay offers (`viaOffer`, `bdAtContact`,
+The drafts are local, in `build/test-tmp/step1/{e,f}/` with a `wiring.md` each; if they are missing, STEP-1.md is
+enough to write them again. Order: removal of the dead relay offers (`viaOffer`, `bdAtContact`,
 `cfgRelayOffers`, `relay_for_contacts`; the same files), E, F, each compiled, tested, reviewed and committed by itself. They were written
 before A1 to A3 and D went in, so compare their base files first. Between the parts come the fixes of part R above.
 Open of A1 to A3: no test times the 3 s bound on Lock and Quit; the option `relay_helpers` does not exist yet and every relay

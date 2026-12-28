@@ -68,7 +68,8 @@ import UmbraVox.Identity.Store
     (ContactState(..), StoredContact(..), identityStoreContacts, storedAccepted)
 import UmbraVox.Network.DHT.Transport (DHTNodeIdentity(..), genNodeIdentity)
 import UmbraVox.Network.Listener
-    (InboundDecision(..), ListenerCallbacks(..), inboundDecision, registerInboundPeer, registerRequestInbound)
+    (InboundDecision(..), ListenerCallbacks(..), inboundDecision, registerInboundPeer, registerInvitedInbound
+    , registerRequestInbound)
 import UmbraVox.Network.LiveRelay.Client
 import UmbraVox.Network.LiveRelay.Protocol
 import UmbraVox.Network.TransportClass (AnyTransport, anyClose)
@@ -545,6 +546,7 @@ registerCard ctx t d key session = do
     refuseStale cfg (pxGeneration ctx) t
     case d of
         AcceptRequest p -> registerRequestInbound cfg cbs t session p
+        AcceptInvited p -> registerInvitedInbound cfg cbs t session p
         -- Our own identity through a circuit: nothing registers.
         CompleteAndClose -> void (try (anyClose t) :: IO (Either SomeException ()))
         _ -> registerInboundPeer cfg cbs 0 t key session

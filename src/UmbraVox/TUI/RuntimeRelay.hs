@@ -66,7 +66,7 @@ import UmbraVox.Network.LiveRelay.Server
 import UmbraVox.Network.PresenceHint (PresenceHint(..))
 import UmbraVox.TUI.Draft (announceSession)
 import UmbraVox.TUI.Actions.Session (addSessionSince, sendRelayNotice)
-import UmbraVox.TUI.Requests (registerRequestSince)
+import UmbraVox.TUI.Requests (acceptRequest, registerRequestSince)
 import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
 import UmbraVox.TUI.Types
 
@@ -90,6 +90,7 @@ tuiCallbacksSince g st = ListenerCallbacks
     , lcOnNewSession = whenCurrent . announceSession st Nothing
     , lcAddSession   = \c t s n fp -> stale t >> addSessionSince g c t s n fp
     , lcAddRequest   = \c t s n mk -> stale t >> registerRequestSince g c t s n mk
+    , lcAcceptNow    = \c sid -> whenCurrent (acceptInvited c sid)
     }
   where
     cfg = asConfig st
@@ -97,6 +98,12 @@ tuiCallbacksSince g st = ListenerCallbacks
         ok <- epochCurrent cfg g
         when ok act
     stale t = refuseStale cfg g t >> pure ()
+    -- Gone already: another knock used the card first and closed this one.
+    acceptInvited c sid = do
+        waiting <- Map.member sid <$> readIORef (cfgRequests c)
+        when waiting $ acceptRequest c sid >>= \case
+            Right _ -> emitStatus st "Your invitation was used: connected. Not verified yet"
+            Left why -> emitStatus st ("Invitation not accepted: " ++ why)
 
 nowSeconds :: IO Word64
 nowSeconds = floor <$> getPOSIXTime

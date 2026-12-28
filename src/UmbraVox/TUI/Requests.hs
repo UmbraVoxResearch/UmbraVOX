@@ -25,7 +25,7 @@ module UmbraVox.TUI.Requests
 import Control.Concurrent (forkIO, threadDelay)
 import Control.Monad (forM_, unless, void, when)
 import qualified Data.ByteString as BS
-import Data.IORef (atomicModifyIORef', readIORef)
+import Data.IORef (atomicModifyIORef', readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
 
 import UmbraVox.TUI.Composer (waitingFor)
@@ -36,10 +36,10 @@ import UmbraVox.App.Shutdown (closeRequestSession, closeRequestsWhere, networkEp
 import UmbraVox.Chat.Session (ChatSession)
 import UmbraVox.Identity.Pin (Fingerprint(..), identityFingerprint)
 import qualified UmbraVox.Identity.Pin as Pin
-import UmbraVox.App.CardUse (cardUseFor, closeSpentRequests)
+import UmbraVox.App.CardUse (cardUseFor, closeSpentRequests, somebodyElseTriedLine)
 import UmbraVox.App.Startup (acceptPersistentRequest, adoptContactName, syncContactsFromStore)
 import UmbraVox.Identity.Store
-    (BlockedKey(..), ContactState(..), StoreError(..), StoredContact(..), identityStoreBlock)
+    (BlockedKey(..), CardUse(..), ContactState(..), StoreError(..), StoredContact(..), identityStoreBlock)
 import UmbraVox.Network.TransportClass (AnyTransport)
 import UmbraVox.App.Delivery (release)
 import UmbraVox.App.KeepSession (noteSession)
@@ -101,6 +101,9 @@ acceptRequestShown cfg shown sid = do
             case added of
                 Left e -> closeRequestSession r >> pure (Left (notAccepted e))
                 Right () -> do
+                    -- Somebody else was waiting on the card just used up.
+                    when (maybe False cuAgain use) $
+                        writeIORef (cfgNameNotice cfg) (Just somebodyElseTriedLine)
                     let Fingerprint fpb = fp
                     atomicModifyIORef' (cfgSessionPeers cfg) (\m -> (Map.insert sid fpb m, ()))
                     moved <- registerSession cfg g sid (prSession r)

@@ -199,6 +199,7 @@ import qualified Test.App.OwnRelay as AppOwnRelay
 import qualified Test.Identity.EntryCode as IdentityEntryCode
 import qualified Test.Identity.RelayStore as IdentityRelayStore
 import qualified Test.App.CardOneUse as AppCardOneUse
+import qualified Test.App.InviteConnect as AppInviteConnect
 import qualified Test.App.CardUse as AppCardUse
 import qualified Test.App.KeepSession as AppKeepSession
 import qualified Test.BuildProfile as BuildProfile
@@ -668,6 +669,7 @@ coreSuites =
     , Suite "card-live" AppCardUse.runTests
     , Suite "keep-session" AppKeepSession.runTests
     , Suite "card-once" AppCardOneUse.runTests
+    , Suite "invite-connect" AppInviteConnect.runTests
     , Suite "contact-card" IdentityCard.runTests
     , Suite "uri-link" IdentityLink.runTests
     , Suite "bootstrap-manifest" IdentityBootstrap.runTests
@@ -872,6 +874,7 @@ secureMVPSuites =
     , Suite "card-live" AppCardUse.runTests
     , Suite "keep-session" AppKeepSession.runTests
     , Suite "card-once" AppCardOneUse.runTests
+    , Suite "invite-connect" AppInviteConnect.runTests
     , Suite "contact-card" IdentityCard.runTests
     , Suite "uri-link" IdentityLink.runTests
     , Suite "bootstrap-manifest" IdentityBootstrap.runTests
@@ -944,6 +947,7 @@ coreChatSuites =
     , Suite "card-live" AppCardUse.runTests
     , Suite "keep-session" AppKeepSession.runTests
     , Suite "card-once" AppCardOneUse.runTests
+    , Suite "invite-connect" AppInviteConnect.runTests
     , Suite "contact-card" IdentityCard.runTests
     , Suite "uri-link" IdentityLink.runTests
     , Suite "bootstrap-manifest" IdentityBootstrap.runTests

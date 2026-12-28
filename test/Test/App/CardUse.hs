@@ -195,7 +195,8 @@ testStoreCards = do
 
 newCard :: IdentityStore -> Word32 -> CardKind -> IO OwnCard
 newCard store now kind =
-    identityStoreNewCard store now (NewCard "label" kind 14)
+    -- Ticked "Ask me first": its knock is a request.
+    identityStoreNewCardWith store now (NewCard "label" kind 14) (CardTerms True [])
         >>= either (ioError . userError . show) pure
 
 port :: Int

@@ -98,7 +98,8 @@ showCard st raw ticked card fp known refusal = do
                    , previewCard st raw (toggle e) )
         -- A stored contact may take the addresses of a card in date (WF-02).
         update = [ ("Update addresses", leaveModal st >> updateContactAddresses st ticked raw)
-                 | isNothing refusal, not (null (ccEndpoints (usableCard ticked card))) ]
+                 | isNothing refusal, hasRoutes (usableCard ticked card) ]
+        hasRoutes c = not (null (ccEndpoints c) && null (ccRelays c))
         ticks
             | not (isNothing refusal) = []
             | otherwise = [ tick n e | (n, e) <- zip [1 ..] (ccEndpoints card), isLocal e ]

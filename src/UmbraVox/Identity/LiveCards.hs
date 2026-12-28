@@ -22,6 +22,7 @@ module UmbraVox.Identity.LiveCards
     , servedCardsAt
     , identityStoreServedCards
     , identityStoreAwaitedContact
+    , identityStoreSpentTokens
     , cardWaitingMax
     , cardQueueFull
     ) where
@@ -29,6 +30,7 @@ module UmbraVox.Identity.LiveCards
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import Data.List (find)
+import Data.Maybe (isJust)
 import Data.Word (Word32)
 
 import UmbraVox.Identity.Card (currentCardMinute)
@@ -82,6 +84,14 @@ identityStoreServedCards store = do
     contacts <- identityStoreContacts store
     now <- currentCardMinute
     pure (servedCardsAt now general (map scFingerprint (filter unconfirmedContact contacts)) cards)
+
+-- | The used cards that have not expired, newest first: a knock with one is
+-- recognised and never answered.
+identityStoreSpentTokens :: IdentityStore -> IO [ByteString]
+identityStoreSpentTokens store = do
+    cards <- identityStoreCards store
+    now <- currentCardMinute
+    pure [ ocToken c | c <- reverse cards, isJust (cardAwaits now c) ]
 
 -- | The one contact whose pair knock the slot of this used card still
 -- takes.

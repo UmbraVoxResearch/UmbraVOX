@@ -224,6 +224,9 @@ data KnockPolicy = KnockPolicy
     , kpNearby      :: IO (Maybe NearbyGate)
       -- ^ 'Just' only while requests from nearby users are taken from this
       -- source
+    , kpAnswer      :: KnockEntry -> IO Bool
+      -- ^ whether a matched knock is answered at all; if not, the caller is
+      -- treated exactly as one without a matching knock
     }
 
 -- | What answering a nearby request needs: the announced ID, and a last
@@ -245,7 +248,7 @@ openKnockPolicy = do
     cards <- newReplayCache
     pure KnockPolicy { kpRequired = False, kpEntries = pure [], kpReplay = rc, kpCardReplay = cards
                      , kpStartMinute = 0
-                     , kpNearby = pure Nothing }
+                     , kpNearby = pure Nothing, kpAnswer = \_ -> pure True }
 
 -- | A contact to knock at: the pin and the knock key inputs.
 data KnockTarget = KnockTarget
@@ -486,6 +489,15 @@ knockRefused = "handshake: no knock of a contact (closed without a reply)"
 untrustedRefusal :: String
 untrustedRefusal = "Connection rejected: peer not trusted"
 
+-- | The matched knock, unless it is a replay or the policy does not answer it.
+answeredKnock :: KnockPolicy -> Word32 -> KnockMsg -> KnockEntry -> IO (Maybe KnockEntry)
+answeredKnock policy now km e = do
+    let cache = if isCardEntry e then kpCardReplay policy else kpReplay policy
+        bucket = maybe BS.empty (\(CardName name) -> name) (entryCard e)
+    fresh <- replayFreshFor cache bucket now (kmMinute km) (kmEphemeral km)
+    answered <- if fresh then kpAnswer policy e else pure False
+    pure (if answered then Just e else Nothing)
+
 -- | Responder.  Without a matching knock under a policy that requires one,
 -- it fails before sending anything (the caller closes the connection) and
 -- before any expensive step.
@@ -501,11 +513,7 @@ handshakeResponderWith t bobIK policy trustCheck = do
             hit <- scanKnock entries (ikX25519Public bobIK) km
             case hit of
                 Nothing -> pure Nothing
-                Just e -> do
-                    let cache = if isCardEntry e then kpCardReplay policy else kpReplay policy
-                    let bucket = maybe BS.empty (\(CardName name) -> name) (entryCard e)
-                    fresh <- replayFreshFor cache bucket now (kmMinute km) (kmEphemeral km)
-                    pure (if fresh then Just e else Nothing)
+                Just e -> answeredKnock policy now km e
     nearby <- if isNothing matched && minuteAcceptable (kpStartMinute policy) now (kmMinute km)
         then nearbyMatch policy now km
         else pure False

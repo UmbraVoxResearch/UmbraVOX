@@ -372,7 +372,7 @@ fingerprintOf c = identityFingerprint (ikEd25519Public c) (ikX25519Public c)
 requiredPolicy :: [KnockEntry] -> ReplayCache -> KnockPolicy
 requiredPolicy entries rc =
     KnockPolicy { kpRequired = True, kpEntries = pure entries, kpReplay = rc, kpCardReplay = rc, kpStartMinute = 0
-               , kpNearby = pure Nothing }
+               , kpNearby = pure Nothing, kpAnswer = \_ -> pure True }
 
 trustAll :: InboundPeer -> IO Bool
 trustAll _ = pure True

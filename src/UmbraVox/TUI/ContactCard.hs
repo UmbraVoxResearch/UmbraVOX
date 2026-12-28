@@ -15,11 +15,10 @@ module UmbraVox.TUI.ContactCard
     , updateContactAddresses
     ) where
 
-import Control.Monad (filterM, when)
+import Control.Monad (when)
 import qualified Data.ByteString as BS
 import Data.Maybe (isJust)
 import Data.IORef (readIORef)
-import Data.List (nubBy)
 import Data.Time.Clock.POSIX (posixSecondsToUTCTime)
 import Data.Time.Format (defaultTimeLocale, formatTime)
 import Data.Word (Word32)
@@ -28,22 +27,19 @@ import UmbraVox.Crypto.Random (randomBytes)
 import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.App.KnockKeys (isBlockedFingerprint)
-import UmbraVox.App.OwnRelay (noteCardRelays, refreshOwnRelay)
-import UmbraVox.App.Relays (namedRelays)
+import UmbraVox.App.CardImport (Imported(..), cardContact, importCard, updateKnownContact)
+import UmbraVox.App.Invite (cardRelays)
 import UmbraVox.App.Shutdown (lockedRefused)
-import UmbraVox.App.Startup (addPendingContact, syncContactsFromStore)
 import UmbraVox.Identity.Card
-    ( CardDateProblem(..), CardDates(..), CardKind(..), CardOffer(..), CardRelay(..), ContactCard(..)
-    , cardDateProblem, cardFingerprint, cardMaxEndpoints, cardMaxRelays, cardRelaysValid, contactCardURI
+    ( CardDateProblem(..), CardDates(..), CardKind(..), CardOffer(..), ContactCard(..)
+    , cardDateProblem, cardFingerprint, cardMaxEndpoints, contactCardURI
     , currentCardMinute, parseContactCardURI, signCardFor )
 import UmbraVox.Identity.CardAddress (HostClass(..), classifyHost, refusedCardHost)
 import UmbraVox.Identity.CardLease (cardDefaultLifetimeDays, identityStoreLiveCardToken, issueCardDates)
 import UmbraVox.Identity.Pin (Fingerprint, InvEndpoint(..), shortFingerprint)
 import UmbraVox.Identity.Store
-    ( ContactState(..), IdentityStore, StoredContact(..), cardTokenLen, identityStoreCardToken, identityStoreIdentity
-    , identityStoreSetCardToken
-    , identityStoreSetContactEndpoints )
-import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..))
+    ( IdentityStore, StoredContact, cardTokenLen, identityStoreCardToken, identityStoreIdentity
+    , identityStoreSetCardToken )
 import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
 import UmbraVox.TUI.RuntimeRelay (nudgeRelayRuntime)
 import UmbraVox.TUI.Types
@@ -92,19 +88,6 @@ signCardLink st store token dates = do
     pure $ maybe (Left problem)
         (\uri -> Right (uri, length endpoints, cdExpires dates)) (mCard >>= contactCardURI)
 
--- | The relays a card names: those in use (the user's or the own one), a name
--- as a name, with the announce key when known; those a card cannot carry are
--- left out.
-cardRelays :: AppConfig -> IO [CardRelay]
-cardRelays cfg = do
-    refreshOwnRelay cfg
-    entries <- namedRelays cfg
-    fit <- filterM usableHost (map relay entries)
-    pure (take cardMaxRelays (nubBy (\a b -> crKey a == crKey b) fit))
-  where
-    relay (e, announce) = CardRelay (reHost e) (fromIntegral (rePort e)) (reKey e) announce
-    usableHost r = (cardRelaysValid [r] &&) . not <$> refusedCardHost (crHost r)
-
 -- | The UTC day of a card's minute.
 cardDay :: Word32 -> String
 cardDay m = formatTime defaultTimeLocale "%Y-%m-%d" (posixSecondsToUTCTime (fromIntegral m * 60))
@@ -130,14 +113,9 @@ usableCard ticked card = card { ccEndpoints = filter fine (ccEndpoints card) }
   where
     fine e = classifyHost (invHost e) /= HostLocal || e `elem` ticked
 
--- | The pending contact a card gives: its keys, name, addresses and the
--- card's token (so the request can be sent again, finding WF-01).  Pending
--- until the peer accepts our request: no chat, knock, presence or relay.
+-- | The pending contact a card gives ('cardContact').
 cardStoredContact :: ContactCard -> Fingerprint -> StoredContact
-cardStoredContact card fp = StoredContact
-    { scFingerprint = fp, scEd25519Public = ccEd25519Public card, scX25519Public = ccX25519Public card
-    , scName = ccName card, scVerified = False, scEndpoints = ccEndpoints card
-    , scCapability = BS.empty, scRelays = [], scState = ContactPending, scCardToken = ccToken card }
+cardStoredContact = cardContact
 
 -- | Add contact with a card: the card's identity is stored pending, pinned
 -- from now on, with the card's token.  Importing never connects (no
@@ -157,16 +135,20 @@ addContactFromCard st ticked raw = do
         mCard <- parseContactCardURI raw
         mfp <- maybe (pure Nothing) cardFingerprint mCard
         case (mCard, mfp) of
-            (Just card, Just fp) -> cardDateRefusal card >>= maybe (do
-                r <- addPendingContact (asConfig st) (cardStoredContact (usableCard ticked card) fp)
-                noteCardRelays (asConfig st) (ccRelays card)
-                status st $ either (\e -> "Add contact failed: " ++ show e)
-                    (const ("Contact added from a card (pending until accepted): " ++ shortFingerprint fp
-                            ++ "; connect to it to send your request")) r) (status st)
+            (Just card, Just fp) -> cardDateRefusal card >>= maybe (save (usableCard ticked card) fp) (status st)
             _ -> status st "Not a valid contact card (umbravox://card#...)"
 
+    save card fp = do
+        r <- importCard (asConfig st) card fp
+        status st $ case r of
+            Left e -> "Add contact failed: " ++ show e
+            Right ImportedNew -> "Contact added from a card (pending until accepted): " ++ shortFingerprint fp
+                ++ "; connect to it to send your request"
+            Right (ImportedKnown True) -> "Already saved; where to reach it was updated: " ++ shortFingerprint fp
+            Right (ImportedKnown False) -> "Already saved: nothing changed"
+
 -- | Take the addresses of a card for the stored contact with the same keys
--- (the user pressed "Update addresses"): only the addresses change, a local
+-- (the user pressed "Update addresses"): only where to reach it changes, a local
 -- one only when ticked.  Checked again here, as the preview may be old:
 -- not locked, not blocked, the card in date.  A card with no usable address
 -- changes nothing.  Nothing is connected.
@@ -180,18 +162,20 @@ updateContactAddresses st ticked raw = do
     blocked <- maybe (pure False) (isBlockedFingerprint cfg) mfp
     case (mStore, mCard, mfp) of
         _ | hidden -> status st lockedRefused
-        (Just store, Just card, Just fp)
+        (Just _, Just card, Just fp)
             | blocked -> status st (shortFingerprint fp ++ " is blocked: nothing was stored or sent")
-            | otherwise -> cardDateRefusal card >>= maybe (replace store fp (ccEndpoints (usableCard ticked card)))
-                                                          (status st)
+            | otherwise -> cardDateRefusal card >>= maybe (replace (usableCard ticked card) fp) (status st)
         _ -> status st "Not a valid contact card (umbravox://card#...)"
   where
-    replace _ _ [] = status st "The card has no address to use: nothing changed"
-    replace store fp endpoints = do
-        r <- identityStoreSetContactEndpoints store fp endpoints
-        syncContactsFromStore (asConfig st) store
-        status st $ either (\e -> "Update failed: " ++ show e)
-            (const ("Addresses updated: " ++ shortFingerprint fp)) r
+    replace card fp
+        | null (ccEndpoints card) && null (ccRelays card) =
+            status st "The card has no address to use: nothing changed"
+        | otherwise = do
+            r <- updateKnownContact (asConfig st) card fp
+            status st $ case r of
+                Left e -> "Update failed: " ++ show e
+                Right True -> "Addresses updated: " ++ shortFingerprint fp
+                Right False -> "Nothing newer in this card: nothing changed"
 
 status :: AppState -> String -> IO ()
 status st m = applyRuntimeEvents st [EventSetStatus m]
