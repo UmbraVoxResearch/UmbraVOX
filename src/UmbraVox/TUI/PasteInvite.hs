@@ -75,9 +75,10 @@ started st result keys = do
         Just (DlgModal m) | mdId m == "code-taken" -> showCode (codeLines result ++ "" : unreachedLines)
         _ -> setStatus st (unwords (take 1 unreachedLines))
 
--- | Two minutes of 100 ms waits: longer than a whole try.
+-- | An hour of 100 ms waits: one helper is tried at a time, each that never
+-- answers gives way after 15 minutes, and a code names four at most.
 reachTries :: Int
-reachTries = 1200
+reachTries = 36000
 
 preview :: AppState -> ContactCard -> String -> IO ()
 preview st card link = do

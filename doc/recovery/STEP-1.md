@@ -45,7 +45,9 @@ Lost: again after 2 s doubling to 60 s, spread. 20 s from the first connect to C
 relay is drawn among the first four, at most one candidate per network (IPv4 /16, IPv6 /32), kept in the store with date
 and source. A relay of a link or contact serves as **provisional** own relay only while no other is known, and is replaced at the first
 other one. Drawn again once when two further sources are first known; else kept 60 to 120 days (random), replaced after 7
-days away, at most one draw in 24 h and three in 30 days. The app never uses itself. Relays a contact offers are no longer used for
+days away, at most one draw in 24 h and three in 30 days. A drawn relay that has not answered once since its draw gives way after 15
+minutes to the next relay of an entry code (key order, so that all four of a code are tried), at most three times in a row and
+without counting as a draw (L22-32). The app never uses itself. Relays a contact offers are no longer used for
 parking. A helper stands no higher than the relay that named it (the weaker of HELPERS and that relay's best source; an unknown
 teller counts as a contact), so the relay of a link cannot choose the own relay (D25-78).
 

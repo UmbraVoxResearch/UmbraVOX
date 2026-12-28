@@ -6,7 +6,8 @@
 -- A relay the user entered is the user's choice and nothing is drawn.
 -- Otherwise one is drawn among the relays of entry codes, other relays and
 -- the DHT, one candidate per network.  A relay named only by a contact or a
--- link is taken provisionally while there is no other.
+-- link is taken provisionally while there is no other.  A drawn relay that
+-- never answered soon gives way to the next one of an entry code.
 --
 -- Times are POSIX seconds.
 module UmbraVox.App.RelayPick
@@ -32,6 +33,7 @@ module UmbraVox.App.RelayPick
     , relayAwayDays
     , relayLifeShortest
     , relayLifeLongest
+    , maxUnansweredDraws
     , relayStateValid
       -- * Changes
     , hearRelay
@@ -52,6 +54,7 @@ module UmbraVox.App.RelayPick
     , candidates
     , provisionalCandidates
     , drawAllowed
+    , unansweredDue
     , decide
     ) where
 
@@ -148,6 +151,14 @@ relayStaleAfter = 60 * day
 relayAwayLimit = 7 * day
 relayLifeShortest = 60 * day
 relayLifeLongest = 120 * day
+
+-- | A drawn relay whose failing began within 'firstAnswerWindow' of its draw
+-- has not answered; after 'unansweredLimit' of that another one is tried, at
+-- most 'maxUnansweredDraws' times in a row.
+firstAnswerWindow, unansweredLimit, maxUnansweredDraws :: Word64
+firstAnswerWindow = 600
+unansweredLimit = 900
+maxUnansweredDraws = 3
 
 ------------------------------------------------------------------------
 -- Networks
@@ -309,7 +320,18 @@ holdCode c st
 relayReached :: Word64 -> ByteString -> RelayState -> RelayState
 relayReached now key st = st
     { rsKnown = [ if krKey k == key then k { krLast = max now (krLast k) } else k | k <- rsKnown st ]
-    , rsDrawn = fmap (\d -> if drKey d == key then d { drFailing = Nothing } else d) (rsDrawn st) }
+    , rsDrawn = fmap (\d -> if drKey d == key then answered d else d) (rsDrawn st) }
+  where
+    -- An answer also ends a run of unanswered draws.
+    answered d = d { drFailing = Nothing, drUntil = min (drUntil d) (drDrawn d + relayLifeLongest) }
+
+-- | How many draws in a row led to this one because the relay before never
+-- answered.  Kept in the life: an ordinary one is at most 'relayLifeLongest',
+-- such a one is that and one second per draw, so the store needs no field.
+unansweredDraws :: DrawnRelay -> Word64
+unansweredDraws d
+    | drUntil d > drDrawn d + relayLifeLongest = drUntil d - drDrawn d - relayLifeLongest
+    | otherwise = 0
 
 -- | A try failed while this computer had a network.
 relayFailed :: Word64 -> ByteString -> RelayState -> RelayState
@@ -347,6 +369,7 @@ data DrawReason
     = FirstDraw
     | Unusable             -- ^ forbidden, or this app itself
     | ProvisionalGivesWay
+    | NeverAnswered        -- ^ not once since it was drawn
     | LongAway
     | LifeOver
     | MoreSources
@@ -403,7 +426,7 @@ keep :: RelayState -> KnownRelay -> Decision
 keep st k = Decision st (Own k (provisional k)) Nothing
 
 unlimited :: DrawReason -> KnownRelay -> Bool
-unlimited why k = why `elem` [Unusable, ProvisionalGivesWay] || provisional k
+unlimited why k = why `elem` [Unusable, ProvisionalGivesWay, NeverAnswered] || provisional k
 
 reasonToDraw :: Env -> RelayState -> DrawnRelay -> KnownRelay -> Maybe DrawReason
 reasonToDraw env st d k = listToMaybe
@@ -411,11 +434,38 @@ reasonToDraw env st d k = listToMaybe
     | (why, True) <-
         [ (Unusable, not (usable env st k))
         , (ProvisionalGivesWay, provisional k && not (null (candidates env st)))
+        , (NeverAnswered, neverAnswered env st d k)
         , (LongAway, maybe False (away (envNow env)) (drFailing d))
         , (LifeOver, envNow env >= drUntil d)
         , (MoreSources, furtherSources env st k)
         ]
     ]
+
+-- | Whether the drawn relay is to give way because it never answered.  A
+-- provisional one has no relay of an entry code beside it that would not have
+-- replaced it already ('ProvisionalGivesWay').
+neverAnswered :: Env -> RelayState -> DrawnRelay -> KnownRelay -> Bool
+neverAnswered env st d k =
+    maybe False silent (drFailing d) && unansweredDraws d < maxUnansweredDraws && not (null (otherEntries env st k))
+  where
+    silent f = flSince f <= drDrawn d + firstAnswerWindow && envNow env >= flSince f + unansweredLimit
+
+-- | 'neverAnswered' of the relay drawn in @st@, unless the user entered one:
+-- what tells the runtime not to wait for its next round.
+unansweredDue :: Env -> RelayState -> Bool
+unansweredDue env st =
+    not (any entered (rsKnown st)) && maybe False (uncurry (neverAnswered env st)) (drawnOf st)
+
+otherEntries :: Env -> RelayState -> KnownRelay -> [KnownRelay]
+otherEntries env st k =
+    [ o | o <- rsKnown st, usable env st o, FromEntryCode `elem` krSources o, krKey o /= krKey k ]
+
+-- | The entry code relay after @k@ in key order, around the end: not by
+-- chance, so that a code's four relays are all tried within the bound.
+nextEntry :: Env -> RelayState -> KnownRelay -> Maybe KnownRelay
+nextEntry env st k = listToMaybe (after ++ before)
+  where
+    (before, after) = span ((< krKey k) . krKey) (sortOn krKey (otherEntries env st k))
 
 away :: Word64 -> Failing -> Bool
 away now f = now >= flSince f + relayAwayLimit && flDays f >= relayAwayDays
@@ -440,10 +490,13 @@ furtherCount env st = length kinds + max 0 (length signers - counted)
 -- | Draw for @why@.  A relay that is away or at the end of its life is not
 -- drawn again while there is another; with no other it stays.
 draw :: Env -> Dice -> DrawReason -> Maybe KnownRelay -> RelayState -> Decision
-draw env dice why current st = case pick (dicePick dice) (filter other pool) of
+draw env dice why current st = case picked of
     Just k -> Decision (drawnState env dice why k st) (Own k (provisional k)) (Just why)
     Nothing -> nothingToDraw env current st
   where
+    picked
+        | why == NeverAnswered = current >>= nextEntry env st
+        | otherwise = pick (dicePick dice) (filter other pool)
     pool = case candidates env st of
         [] -> provisionalCandidates env st
         cs -> cs
@@ -458,10 +511,11 @@ pick :: Word64 -> [a] -> Maybe a
 pick _ [] = Nothing
 pick r xs = listToMaybe (drop (fromIntegral (r `mod` fromIntegral (length xs))) xs)
 
--- | A provisional draw is not counted.
+-- | Neither a provisional draw nor one for a relay that never answered is
+-- counted.
 drawnState :: Env -> Dice -> DrawReason -> KnownRelay -> RelayState -> RelayState
 drawnState env dice why k st
-    | provisional k = st { rsDrawn = Just new }
+    | provisional k || why == NeverAnswered = st { rsDrawn = Just new }
     | otherwise = st
         { rsDrawn = Just new
         , rsDraws = take maxPastDraws (envNow env : rsDraws st)
@@ -471,7 +525,9 @@ drawnState env dice why k st
         , rsRedrawn = rsRedrawn st || why == MoreSources }
   where
     new = DrawnRelay (krKey k) (envNow env) (envNow env + life) Nothing
-    life = relayLifeShortest + diceLife dice `mod` (relayLifeLongest - relayLifeShortest + 1)
+    life
+        | why == NeverAnswered = relayLifeLongest + maybe 0 unansweredDraws (rsDrawn st) + 1
+        | otherwise = relayLifeShortest + diceLife dice `mod` (relayLifeLongest - relayLifeShortest + 1)
 
 ------------------------------------------------------------------------
 -- What may be stored

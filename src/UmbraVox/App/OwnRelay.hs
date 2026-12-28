@@ -18,8 +18,9 @@ module UmbraVox.App.OwnRelay
     , CodeResult(..)
     ) where
 
+import Control.Concurrent.MVar (tryPutMVar)
 import Control.Exception (IOException, bracket, try)
-import Control.Monad (unless, when)
+import Control.Monad (unless, void, when)
 import Data.Bits (shiftL, (.|.))
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
@@ -180,12 +181,21 @@ noteRelayReached cfg key = withStore cfg $ \store -> do
     () <$ change cfg store (relayReached now key)
 
 noteRelayFailed :: AppConfig -> ByteString -> RelayError -> IO ()
-noteRelayFailed = noteRelayFailedWith systemProbe
+noteRelayFailed cfg = noteRelayFailedWith systemProbe { prHasNetwork = hasNetwork } cfg
+  where
+    hasNetwork = readIORef (cfgNetworkAssumed cfg) >>= \assumed ->
+        if assumed then pure True else systemHasNetwork
 
 -- | Counted only while the computer has a network and the client is online.
+-- A failure that makes a new draw due starts the next round at once.
 noteRelayFailedWith :: Probe -> AppConfig -> ByteString -> RelayError -> IO ()
 noteRelayFailedWith probe cfg key e =
-    when (countsAsFailure e) $ withStore cfg $ \store -> failedNow probe cfg store key
+    when (countsAsFailure e) $ withStore cfg $ \store -> do
+        failedNow probe cfg store key
+        now <- nowSeconds
+        st <- identityStoreRelays store
+        when (unansweredDue (Env now [] (const Nothing)) st) $
+            readIORef (cfgRelayThread cfg) >>= mapM_ (\(_, nudge) -> void (tryPutMVar nudge ()))
 
 failedNow :: Probe -> AppConfig -> IdentityStore -> ByteString -> IO ()
 failedNow probe cfg store key = do

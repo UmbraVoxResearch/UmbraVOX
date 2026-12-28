@@ -223,6 +223,9 @@ data AppConfig = AppConfig
     , cfgRelayParked         :: IORef (Map ByteString ThreadId)
     , cfgRelayThread         :: IORef (Maybe (ThreadId, MVar ()))
       -- ^ the relay runtime's reconcile loop and its nudge (reconcile now)
+    , cfgNetworkAssumed      :: IORef Bool
+      -- ^ 'True': count a failed relay try without asking for a route.  Set
+      -- by tests whose machine has only loopback; nothing else sets it.
     , cfgRequestPolicy       :: IORef RequestPolicy
       -- ^ The user's request setting (requests: none or card; kept in the
       -- identity store; none by default).  With 'cfgRelayOnly' it derives

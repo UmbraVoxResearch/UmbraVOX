@@ -243,6 +243,7 @@ newDefaultAppConfig = do
         <*> (newMVar () >>= \l -> newIORef (BootstrapRun 0 Map.empty l Set.empty)) -- cfgBootstrapRun
         <*> newIORef Map.empty           -- cfgRelayParked: parking workers
         <*> newIORef Nothing             -- cfgRelayThread: relay runtime loop and its nudge
+        <*> newIORef False               -- cfgNetworkAssumed: tests only
         <*> newIORef RequestsNone     -- cfgRequestPolicy: requests none (contacts only) is the default
         <*> newIORef False             -- cfgRelayOnly: direct first, relays as backup
         <*> newIORef Map.empty           -- cfgContactRelays: learned per contact

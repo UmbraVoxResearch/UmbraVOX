@@ -17,7 +17,8 @@ runTests = do
         [ testNetworks, testOneNetworkFlood, testNetworkGivesWay, testBounds, testAddressKept, testHosts, testStale
         , testFirstDraw, testChoiceWins, testOwnAndForbidden, testProvisional, testMoreSources
         , testAway, testAwayDays, testDrawnAddress, testFurtherCodes, testLife, testKnockedOver
-        , testLimitTable
+        , testLimitTable, testNeverAnswered, testAnsweredStays, testUnansweredElsewhere, testUnansweredBound
+        , testUnansweredOthers
         ]
     let passed = length (filter id results)
     putStrLn $ "[RelayPick] " ++ show passed ++ "/" ++ show (length results) ++ " passed."
@@ -288,3 +289,90 @@ testLimitTable = do
             , ([t0 - 2 * day, t0 - 3 * day, t0 - 30 * day], True)
             , ([t0 + 5 * day], False) ]
     assertEq "draw limits" (map snd table) (map (drawAllowed t0 . fst) table)
+
+-- | A code's relays @ns@, one drawn at 't0', and the drawn one failing from
+-- @after@ seconds later.
+silentFrom :: Word64 -> [Int] -> RelayState
+silentFrom after ns = relayFailed (t0 + after) (key 1) (dcState (at t0 (hear FromEntryCode ns emptyRelayState)))
+
+testNeverAnswered :: IO Bool
+testNeverAnswered = do
+    let st = silentFrom 5 [1, 2]
+        due = t0 + 5 + 900
+        d = at due st
+    a <- assertEq "kept until it has failed for 15 minutes" (Just (key 1), Nothing, False)
+            (drawnKey (dcState (at (due - 1) st)), dcDrew (at (due - 1) st), unansweredDue (env (due - 1)) st)
+    b <- assertEq "then the other one of the code, although drawn within 24 hours, and not counted"
+            (Just (key 2), Just NeverAnswered, [t0], True)
+            (drawnKey (dcState d), dcDrew d, rsDraws (dcState d), unansweredDue (env due) st)
+    c <- assertEq "it is storable" True (relayStateValid (dcState d))
+    pure (and [a, b, c])
+
+testAnsweredStays :: IO Bool
+testAnsweredStays = do
+    let late = silentFrom 601 [1, 2]
+        edge = silentFrom 600 [1, 2]
+        reached = relayFailed (t0 + 3600) (key 1) (relayReached (t0 + 3000) (key 1) (silentFrom 5 [1, 2]))
+    a <- assertEq "failing within 10 minutes of the draw is no answer; later it is today's rules"
+            (Just NeverAnswered, Nothing) (dcDrew (at (t0 + 3600) edge), dcDrew (at (t0 + 3600) late))
+    b <- assertEq "one that answered and fails later is kept for 7 days" (Nothing, False)
+            (dcDrew (at (t0 + 9000) reached), unansweredDue (env (t0 + 9000)) reached)
+    pure (a && b)
+
+testUnansweredElsewhere :: IO Bool
+testUnansweredElsewhere = do
+    let failed st = relayFailed (t0 + 5) (key 1) (dcState (at t0 st))
+        others = failed (hear FromEntryCode [1] emptyRelayState)
+        widened = List.foldl' (\s src -> hear src [2] s) others [FromRelay, FromDHT, FromContact]
+        linked = failed (hear FromContact [1] emptyRelayState)
+        entries = hear FromUser [1] (silentFrom 5 [1, 2])
+        drew = dcDrew . at (t0 + 3600)
+    a <- assertEq "no other relay of an entry code: it stays" (Just (key 1), Nothing)
+            (drawnKey (dcState (at (t0 + 3600) others)), drew others)
+    b <- assertEq "relays of other sources do not count" Nothing (drew widened)
+    c <- assertEq "a provisional relay keeps its rules" (Nothing, False)
+            (drew linked, unansweredDue (env (t0 + 3600)) linked)
+    d <- assertEq "a relay the user entered is never replaced" (Nothing, False)
+            (drew entries, unansweredDue (env (t0 + 3600)) entries)
+    pure (and [a, b, c, d])
+
+-- | Four relays of a code, none of which ever answers: the state after each
+-- hour, and why it was drawn.
+silentHours :: Word64 -> RelayState -> [(Maybe DrawReason, RelayState)]
+silentHours n st
+    | n == 0 = []
+    | otherwise = (dcDrew d, dcState d) : silentHours (n - 1) failed
+  where
+    now = maybe t0 ((+ 3600) . drDrawn) (rsDrawn st)
+    d = at now st
+    failed = maybe (dcState d) (\k -> relayFailed (now + 5) k (dcState d)) (drawnKey (dcState d))
+
+testUnansweredBound :: IO Bool
+testUnansweredBound = do
+    let hours = silentHours 6 (hear FromEntryCode [1, 2, 3, 4] emptyRelayState)
+        states = map snd hours
+        lastSt = last states
+        since = maybe t0 drDrawn (rsDrawn lastSt)
+        week = at (since + 8 * day) (relayFailed (since + 2 * day) k (relayFailed (since + day) k lastSt))
+        k = maybe zeros id (drawnKey lastSt)
+    a <- assertEq "three such draws follow the first, then it is kept"
+            [Just FirstDraw, Just NeverAnswered, Just NeverAnswered, Just NeverAnswered, Nothing, Nothing]
+            (map fst hours)
+    b <- assertEq "all four of the code are tried" 4 (length (List.nub (map drawnKey (take 4 states))))
+    c <- assertEq "none of them counted" [t0] (rsDraws lastSt)
+    e <- assertEq "after that the 7 days hold" (Just LongAway) (dcDrew week)
+    f <- assertEq "and every state is storable" True (all relayStateValid states)
+    pure (and [a, b, c, e, f])
+
+-- | An answer ends the run: the count starts again.
+testUnansweredOthers :: IO Bool
+testUnansweredOthers = do
+    let third = snd (last (silentHours 4 (hear FromEntryCode [1, 2, 3, 4] emptyRelayState)))
+        k = maybe zeros id (drawnKey third)
+        since = maybe t0 drDrawn (rsDrawn third)
+        back = relayReached (since + 60) k third
+        silentAgain = relayFailed (since + 120) k back
+    a <- assertEq "at the bound it is kept" Nothing (dcDrew (at (since + 7200) third))
+    b <- assertEq "after an answer the bound is free again" (Just NeverAnswered)
+            (dcDrew (at (since + 7200) silentAgain))
+    pure (a && b)

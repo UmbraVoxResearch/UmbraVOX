@@ -49,7 +49,7 @@ runTests = withLoopback $ do
         [ testHelperAddresses, testHostileAnswers, testMovedHelper, testWorthSaving, testFailureKinds
         , testCodeResults, testDrawnKept, testFailureNeedsNetwork, testNames, testUserSetting
         , testDeadReplaced, testCardOnlyNotes, testRelayOnlyNotContacts, testEntryCodeParks
-        , testOneAnswer, testTellerStanding ]
+        , testOneAnswer, testTellerStanding, testSilentGivesWay ]
 
 t0 :: Word64
 t0 = 1800000000
@@ -428,6 +428,43 @@ testEntryCodeParks = withClient "code-parks" $ \st -> do
                     (True, True, True, True, 1) (strict, again, back, longer, asked)
             pure (a && b)
 
+-- | The drawn relay of a code is down from the start.  Once its failing is 15
+-- minutes old (the stored times are moved back, no clock is waited for), the
+-- next failed try starts a round at once and the client waits at the other.
+-- The loop's own round comes only every 60 s, so the 40 s limit tells them apart.
+testSilentGivesWay :: IO Bool
+testSilentGivesWay = withClient "silent" $ \st -> do
+    ident <- genNodeIdentity
+    count <- newIORef 0
+    let cfg = asConfig st
+        deadName = "dead.lab.test"
+        heard name port k = Heard name port k (key 0)
+        change f = readIORef (cfgIdentityStore cfg) >>= mapM_ (\store ->
+            identityStoreChangeRelays store f >>= either (ioError . userError . show) pure)
+    -- The test machine has only loopback, which counts as no network.
+    writeIORef (cfgNetworkAssumed cfg) True
+    withCountedRelay ident 19723 [] count $ \rs _ -> do
+        nameIsHere st labName
+        nameIsHere st deadName
+        now <- floor <$> getPOSIXTime
+        -- Nothing listens on port 19724.
+        change (hearRelay now FromEntryCode (heard labName 19723 (niPublic ident))
+            . dcState . decide (Env now [] (const Nothing)) (Dice 0 0)
+            . hearRelay now FromEntryCode (heard deadName 19724 (key 60)))
+        (`finally` stopRelayRuntime cfg) $ do
+            readIORef (cfgIdentity cfg) >>= mapM_ (ensureRelayRuntime st)
+            failed <- eventually ((/= Nothing) . (>>= drFailing) . rsDrawn <$> stateOf st)
+            before <- fmap drKey . rsDrawn <$> stateOf st
+            let back d = d { drDrawn = drDrawn d - 1200
+                           , drFailing = (\f -> f { flSince = flSince f - 1200 }) <$> drFailing d }
+            change (\s -> s { rsDrawn = back <$> rsDrawn s })
+            moved <- within 800 (holds' rs)
+            after <- fmap drKey . rsDrawn <$> stateOf st
+            assertEq "the dead relay gives way to the other one of the code, without waiting for the next round"
+                (True, Just (key 60), True, Just (niPublic ident)) (failed, before, moved, after)
+  where
+    holds' rs = (== 16) <$> relayParkedIds rs
+
 -- | A relay may send a list unasked and often; only an answer is noted.
 testOneAnswer :: IO Bool
 testOneAnswer = withClient "one-answer" $ \st -> do
@@ -450,6 +487,10 @@ testOneAnswer = withClient "one-answer" $ \st -> do
 
 -- | Poll for up to 60 s.
 eventually :: IO Bool -> IO Bool
-eventually cond = go (1200 :: Int)
+eventually = within 1200
+
+-- | Poll @tries@ times, 50 ms apart.
+within :: Int -> IO Bool -> IO Bool
+within tries cond = go tries
   where
     go n = cond >>= \ok -> if ok || n <= 0 then pure ok else threadDelay 50000 >> go (n - 1)
