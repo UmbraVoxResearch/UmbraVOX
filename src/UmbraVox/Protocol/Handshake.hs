@@ -349,8 +349,11 @@ initiatorV3Keys t ik mPin mTarget mNearby = do
     peerMAC <- recvResponderMAC t
     ok1 <- verifyKeyConfirmation (pqxdhSharedSecret result) "responder" transcriptHash peerMAC
     unless ok1 $ fail "PQXDH: key confirmation failed (possible MitM detected)"
-    xSecretBS <- toByteString (ikX25519Secret ik)
-    mSession <- initChatSession (pqxdhSharedSecret result) xSecretBS (pqpkbSignedPreKey (orBundle opened))
+    -- A fresh key: its public half stands unencrypted in the header of the
+    -- first chat frames.  Until 2026-12-28 this was the identity key, which
+    -- told everybody on the path who had started the chat.
+    firstRatchetSecret <- randomBytes 32
+    mSession <- initChatSession (pqxdhSharedSecret result) firstRatchetSecret (pqpkbSignedPreKey (orBundle opened))
     session <- orFail "PQXDH: ratchet init DH returned all-zero (low-order point rejected)" mSession
     pure (session, (pqpkbIdentityEd25519 (orBundle opened), pqpkbIdentityKey (orBundle opened)))
 

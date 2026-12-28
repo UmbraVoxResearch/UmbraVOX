@@ -7,7 +7,7 @@ import Control.Concurrent.MVar (MVar, newEmptyMVar, readMVar, tryPutMVar, tryRea
 import Control.Exception (finally)
 import Control.Monad (void)
 import qualified Data.ByteString as BS
-import Data.IORef (atomicModifyIORef', readIORef, writeIORef)
+import Data.IORef (atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (isPrefixOf)
 import GHC.Clock (getMonotonicTimeNSec)
 import qualified Data.Map.Strict as Map
@@ -234,14 +234,18 @@ testBothDial = withPair 19572 $ \a b -> do
     mapM_ (\x -> void (forkIO (connectToContact (apState x) (apPeer x)))) [a, b]
     both <- connected a b
     -- A keepalive answered on the one row of each: it is one connection.
+    -- 'connected' can hold for a moment before the second dial arrives and
+    -- one of the two rows goes, so the row is looked up again every time.
     works <- mapM keptAlive [a, b]
     stays <- connected a b
     assertEq "both dialled: one session on both sides, and it works" (True, [True, True], True)
         (both, works, stays)
   where
-    keptAlive app = onlyLive app >>= \case
-        Nothing -> pure False
-        Just (sid, _) -> heardAt app sid >>= \before -> await ((/= before) <$> heardAt app sid)
+    keptAlive app = newIORef Nothing >>= \lastSeen -> await $ do
+        now <- onlyLive app >>= maybe (pure Nothing) (\(sid, _) -> fmap ((,) sid) <$> heardAt app sid)
+        before <- readIORef lastSeen
+        writeIORef lastSeen now
+        pure (isJust now && fmap fst now == fmap fst before && now /= before)
 
 -- | Takes everything and answers nothing; a read ends at the shutdown.
 newtype Silent = Silent (MVar ())

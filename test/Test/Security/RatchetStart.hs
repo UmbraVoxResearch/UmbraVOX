@@ -23,6 +23,7 @@ import UmbraVox.Crypto.Signal.Compat (signalRatchetEncrypt, signalRatchetInitBob
 import UmbraVox.Crypto.Signal.DoubleRatchet
     ( RatchetError(..), RatchetState(..), ratchetDecrypt, ratchetEncrypt, ratchetInitAlice
     , ratchetInitBob )
+import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Network.Transport.Loopback (newLoopbackPair)
 import UmbraVox.Network.TransportClass (AnyTransport(..), anyRecv, anySend)
 import UmbraVox.Protocol.CBOR (encodeMessage)
@@ -40,7 +41,8 @@ runTests = do
     b <- testCompatRefuses
     c <- testResponderSendsAtOnce
     d <- testResponderQueues
-    pure (a && b && c && d)
+    e <- testFirstKeyFresh
+    pure (a && b && c && d && e)
 
 shared, spkSecret, aliceDH :: BS.ByteString
 shared = BS.pack [1 .. 32]
@@ -173,6 +175,38 @@ testResponderQueues = do
     readFrame t = do
         lenBs <- anyRecv t 4
         anyRecv t (fromIntegral (getW32BE lenBs))
+
+-- | Regression for the 2026-12-28 finding: the initiator's first ratchet
+-- key was its X25519 identity key, and a frame's header is not encrypted,
+-- so a relay or an observer could read who had started the chat.  Two chats
+-- between the same two identities: neither identity key is in the first
+-- frame, and the two header keys differ.
+testFirstKeyFresh :: IO Bool
+testFirstKeyFresh = do
+    aliceIk <- genIdentity
+    bobIk <- genIdentity
+    w1 <- firstFrame "ratchet-start-3" aliceIk bobIk
+    w2 <- firstFrame "ratchet-start-4" aliceIk bobIk
+    case (w1, w2) of
+        (Just f1, Just f2) -> do
+            let identities = concatMap (\ik -> [ikX25519Public ik, ikEd25519Public ik]) [aliceIk, bobIk]
+            a <- assertEq "no identity key stands in the clear in a chat's first frame"
+                [] (filter (\k -> any (k `BS.isInfixOf`) [f1, f2]) identities)
+            b <- assertEq "two chats of the same two people start with different keys"
+                True (BS.take 32 f1 /= BS.take 32 f2)
+            pure (a && b)
+        _ -> assertEq "both handshakes and first frames succeed" True False
+  where
+    firstFrame name aliceIk bobIk = do
+        (la, lb) <- newLoopbackPair name
+        bobDone <- newEmptyMVar
+        _ <- forkIO (handshakeResponderOpen (AnyTransport lb) bobIk (const (pure True)) >>= putMVar bobDone)
+        mA <- timeout 20000000 (handshakeInitiator (AnyTransport la) aliceIk)
+        mB <- timeout 20000000 (takeMVar bobDone)
+        case (mA, mB) of
+            (Just aSession, Just _) ->
+                either (const Nothing) (Just . snd) <$> sendChatMessage aSession (BS.replicate 32 1) "first" 0
+            _ -> pure Nothing
 
 historyHas :: AppState -> SessionId -> String -> IO Bool
 historyHas st sid needle = do

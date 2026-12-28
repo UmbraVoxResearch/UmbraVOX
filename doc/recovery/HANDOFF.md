@@ -144,6 +144,9 @@ Last updated: 2026-12-28.
 - **The guest VM died three times (2026-12-28)** after about 20 minutes of a full `./uv test`, in shard `tui-tools`, without a
   status and without a failed check; `./uv` counted the runs as failed. The computer had a load of 22 to 34 and the guest logged
   stalls. Not explained; the fourth run (42 minutes) passed.
+- **Privacy fault fixed (2026-12-28, threat model, last two rows):** the initiator's first chat key was its identity key, readable
+  in the clear frame header. Found by the agent that drafted Q1. Ten suites around it, build and fast checks passed; the full
+  `./uv test` runs with C2. The same commit corrects a race in suite `keep-session` ("both dialled"), which failed once.
 - **Quantum renewal, step Q1:** an independent check program in Go is drafted in `build/test-tmp/pq/q1/` (local, not compiled). It
   showed several wrong rules in the design, now corrected in PQ-RATCHET.md.
 
@@ -226,8 +229,8 @@ A card now needs a relay or an advertised address; before, one with neither coul
 app that knows no relay and has no address cannot make a card: the app says so.
 
 The drafts are local, in `build/test-tmp/step1/{b2,c2,e,f}/` with a `wiring.md` each; if they are missing, STEP-1.md is
-enough to write them again. Order: removal of the dead relay offers (`viaOffer`, `bdAtContact`, `cfgRelayOffers`,
-`relay_for_contacts`), C2, E, F, each compiled, tested, reviewed and committed by itself. They were written
+enough to write them again. Order: C2, then removal of the dead relay offers (`viaOffer`, `bdAtContact`,
+`cfgRelayOffers`, `relay_for_contacts`; the same files), E, F, each compiled, tested, reviewed and committed by itself. They were written
 before A1 to A3 and D went in, so compare their base files first. Between the parts come the fixes of part R above.
 Open of A1 to A3: no test times the 3 s bound on Lock and Quit; the option `relay_helpers` does not exist yet and every relay
 names no helpers (F).
