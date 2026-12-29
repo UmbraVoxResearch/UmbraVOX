@@ -69,7 +69,7 @@ reviewer packages prepared, everything pushed.
 
 ## 3. Results of the present commit
 
-The commit of 2026-12-29 that wrote this page ("feat(tui): sign of a new message"):
+Commit d406f164 of 2026-12-29; later commits up to the pause change only documents:
 
 | Check | Result |
 |---|---|
@@ -87,7 +87,7 @@ Fixed on the way: an entry code with three helpers of one network, of which two 
 **Decided on 2026-12-29:** joining the steady traffic within limits (D25-105), a stalled renewal after the MVP (D25-106), no hidden
 online status (D25-107), with the conditions of L22-40. Background: [MODIFIED-APP-REVIEW.md](MODIFIED-APP-REVIEW.md).
 
-**Open questions to the owner.** Do not build either before an answer.
+**Open questions to the owner**, left open on purpose on 2026-12-29. Do not build either before an answer.
 
 | Question | Choices | For and against |
 |---|---|---|

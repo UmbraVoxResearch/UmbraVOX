@@ -249,6 +249,7 @@ The owner tried the app (an old build, 544894a6) and answered prompted questions
 | D25-106 | A contact's app that never finishes the post-quantum renewal: the app restarts the chat by itself after a bound, **after the MVP**; until then the gap is documented openly. |
 | D25-107 | "More privacy" does not hide the online status (changes D25-73): only the other app could keep it, so it is no protection. |
 | (open) | A flood of messages from an accepted contact: slow down, then ask the sender's app to hold; or keep the newest lines. The owner left it open on 2026-12-29 ([HANDOFF.md](HANDOFF.md), section 4). |
+| (open) | The pace of the steady traffic of "More privacy": measured first, then decided. Left open by the owner on 2026-12-29 (same place). |
 
 ## Owner amendment — simplified production MVP and every-build distributables (APPROVED 2026-12-18)
 
