@@ -241,7 +241,11 @@ refused while the relay runs, because of the lock of L22-34; it now takes no loc
 two lock files in `at-10`, and in `uat` and `uat-relay` the state of a chat that comes back by itself. With the corrections passed:
 `helper` 44, `address-change` 42, `one-helper` 44, `at-10` 11, `uat-relay` 132, `./uv build`, suites `entry-code`, `instance-lock` and
 `relay-runtime`, the fast checks but complexity (one Go function of the lab, since split). `uat` passed 193 of 194 steps and stopped at the
-prompt of the covered screen, another outdated text, corrected; **open: `uat` and the complexity check again**.
+prompt of the covered screen, another outdated text, corrected. On a73effcd it then found a fault of the program: the list "Your
+Contacts" after an unlock went on saying "not connected" and covered the chat of a contact who had come back; it now follows
+and closes when nobody is missing (`refreshReconnect`). **`uat` passed all 361 steps** with that and part A of step 2 in the tree, and
+the six fast checks passed: every one of the 15 scenarios has passed since f9cc3c49, on different commits. The package for the
+owner's trial is a73effcd, kept in `build/trial/` (local).
 
 **Step 2 (everybody helps): work order [STEP-2.md](STEP-2.md)**, written after an expert review (local: `build/test-tmp/step2/review.md`).
 Part A (own relay and standby, better list) is drafted, never compiled, in `build/test-tmp/step2/a/` with `notes.md`; it has not been

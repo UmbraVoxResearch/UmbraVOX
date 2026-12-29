@@ -20,7 +20,7 @@ import UmbraVox.TUI.Dialog (helpOverlayLines)
 import UmbraVox.TUI.EmptyPane (unreachableLines)
 import UmbraVox.TUI.IdentityWarning (fingerprintRows)
 import UmbraVox.TUI.Input (handleDialog, handleEvent)
-import UmbraVox.TUI.Reconnect (offerReconnect, openReconnect)
+import UmbraVox.TUI.Reconnect (offerReconnect, openReconnect, refreshReconnect)
 import UmbraVox.TUI.Render (render)
 import UmbraVox.TUI.RuntimeCommand (commandForMenuItem, runRuntimeCommand)
 import UmbraVox.TUI.Types
@@ -31,7 +31,7 @@ runTests :: IO Bool
 runTests = withLoopback $ do
     putStrLn "[ui-contacts] remove, rows, words, reconnect"
     and <$> sequence
-        [ testMatch, testRows, testRemove, testAmbiguous, testWords, testPreview, testReconnect
+        [ testMatch, testRows, testRemove, testAmbiguous, testWords, testPreview, testReconnect, testReconnectKept
         , testBack, testReconnectAll, testNotCovering, testContactPage, testMenuReconnectAll
         , testRelayExplained ]
 
@@ -147,6 +147,28 @@ testReconnect = two "reconnect" $ \me _ -> do
         ("Ann" `isInfixOf` text, "Reconnect" `isInfixOf` text, "Reconnect all" `elem` labels)
     b <- assertEq "nothing connects by itself" True . null =<< readIORef (cfgSessions (asConfig st))
     pure (a && b)
+
+testReconnectKept :: IO Bool
+testReconnectKept = two "reconnect-kept" $ \me (one, other) -> do
+    let st = pSt me
+        online name (Fingerprint fp) = do
+            sid <- addTestSession (asConfig st) name
+            sessions <- readIORef (cfgSessions (asConfig st))
+            mapM_ (\si -> writeIORef (siStatus si) Online) (Map.lookup sid sessions)
+            modifyIORef' (cfgSessionPeers (asConfig st)) (Map.insert sid fp)
+        count = length . filter ("not connected" `isInfixOf`) . lines <$> body me
+    openReconnect st
+    a <- assertEq "both are missing" 2 =<< count
+    online "Ann" one
+    refreshReconnect st
+    b <- assertEq "one came back" 1 =<< count
+    online "Bob" other
+    refreshReconnect st
+    c <- assertEq "nobody is missing: the list is gone" Nothing =<< readIORef (asDialogMode st)
+    openReconnect st
+    refreshReconnect st
+    d <- assertEq "opened by the user it stays" "Your Contacts" =<< title me
+    pure (a && b && c && d)
 
 testBack :: IO Bool
 testBack = two "back" $ \me (one, _) -> do

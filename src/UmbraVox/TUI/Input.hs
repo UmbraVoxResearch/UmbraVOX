@@ -62,6 +62,7 @@ import UmbraVox.TUI.Constants
     , fieldTooLongNote, noFieldNote, pasteLostNote, pasteIdleUs, pasteTotalUs )
 import UmbraVox.TUI.Actions (addSecureNotes, sendCurrentMessage,
     setStatus, adjustContactScroll)
+import UmbraVox.TUI.Reconnect (refreshReconnect)
 import UmbraVox.TUI.RuntimeLock (lockApp, resetIdentityKey, tryUnlockSecret)
 import UmbraVox.TUI.Layout (dropdownCol, sizeValid)
 import qualified UmbraVox.TUI.Layout as Layout
@@ -377,7 +378,10 @@ idleTick :: AppState -> IO ()
 idleTick st = do
     dragTick st
     waits <- hReady stdin
-    unless waits (coverTick (coverHooks st) st)
+    unless waits $ do
+        coverTick (coverHooks st) st
+        covered <- coverNow st
+        when (isNothing covered) (refreshReconnect st)
 
 coverHooks :: AppState -> Hooks
 coverHooks st = Hooks (lockApp st) (tryUnlockSecret st) (runRuntimeCommand st CmdQuit)
