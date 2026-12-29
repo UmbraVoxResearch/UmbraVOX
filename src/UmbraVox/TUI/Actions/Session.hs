@@ -27,25 +27,25 @@ import Data.List (isPrefixOf)
 import Data.Maybe (fromMaybe, isJust, isNothing)
 import UmbraVox.App.Defaults (maxFrameSize, maxHeldPerRequest, maxPendingRequests)
 import UmbraVox.Identity.LiveCards (cardQueueFull)
-import UmbraVox.Chat.Wire (headerSize, paddedSize, senderIdSize, tagSize)
+import UmbraVox.Chat.Wire (headerSize, innerSize, tagSize)
 import UmbraVox.App.Relays (offCallerIfLookup, pairRelays)
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.App.KnockKeys (isBlockedFingerprint)
 import UmbraVox.App.Shutdown
     ( DirectDialAborted(..), StaleWork(..), abortDirectDials, lockedRefused, lockedSince, networkEpoch, refuseStale
     , registerSession )
-import UmbraVox.Chat.OutboundQueue (newQueue, maxQueueDepth, maxMessageAge, drainQueue)
+import UmbraVox.Chat.OutboundQueue (newQueue, maxQueueDepth, maxMessageAge)
 import UmbraVox.TUI.Composer (rowBlock)
 import UmbraVox.TUI.Draft (selectSession, syncComposer)
 import UmbraVox.TUI.Types
 import UmbraVox.TUI.Render (isPfx)
 import UmbraVox.Chat.Session
-    (ChatSession(..), initChatSession, sendChatMessage, recvChatMessage)
+    (ChatSession(..), initChatSession, sendChatMessage, recvChatMessage, wipeChatSession)
 import UmbraVox.Crypto.Random (randomBytes)
 import qualified UmbraVox.Crypto.Generated.FFI.SHA256 as SHA256FFI
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Network.TransportClass
-    (AnyTransport, anyClose, anyInfo, anySend, anyRecv)
+    (AnyTransport, anyClose, anyInfo, anySend, anyRecv, anyShutdown)
 import UmbraVox.Protocol.CBOR (encodeMessage)
 import UmbraVox.Protocol.ControlPayload
     ( decodeAcceptNotice, decodeRelayNotice, encodeAcceptNotice, encodeRelayNotice, isAcceptNotice
@@ -152,20 +152,6 @@ addSessionSince g cfg t session peerName mFp = do
             saveConversation db sid "" peerName now
             ) `catch` (\(_ :: SomeException) -> pure ())
         Nothing -> pure ()
-    -- M28.1.3: drain queued messages from any prior session with the same peer
-    existingSessions <- readIORef (cfgSessions cfg)
-    let priorQueues = [ siOutboundQueue s
-                      | (sid', s) <- Map.toList existingSessions
-                      , sid' /= sid
-                      , siPeerName s == peerName
-                      ]
-    drained <- sum <$> mapM (\q -> drainQueue q (anySend t)) priorQueues
-    when (drained > 0) $
-        logEvent cfg "queue.drain.reconnect"
-            [ ("session_id", show sid)
-            , ("peer", peerName)
-            , ("drained", show drained)
-            ]
     logEvent cfg "session.established.remote"
         [ ("session_id", show sid)
         , ("peer", peerName)
@@ -374,7 +360,7 @@ addLoopbackSession cfg label = do
     g <- networkEpoch cfg
     secret <- randomBytes 32; dhSec <- randomBytes 32; peerPub <- randomBytes 32
     -- Random keys are never all-zero, so initChatSession cannot return Nothing here.
-    mSession <- initChatSession secret dhSec peerPub
+    mSession <- initChatSession secret BS.empty dhSec peerPub
     let session = case mSession of
                       Just s  -> s
                       Nothing -> error "addLoopbackSession: ratchet init with random keys returned Nothing (impossible)"
@@ -411,44 +397,54 @@ sendToSessionWith number sId si msg = case siCrypto si of
     RatchetCrypto ref ->
       -- The write lock keeps frames in ratchet order; the session lock,
       -- which the receiver also takes, is not held while the socket blocks.
-      withMVar (trWrite (siDelivery si)) $ \_ -> do
+      -- Encrypting and writing are one step: the other side counts the
+      -- post-quantum pieces, so a frame that is not written ends the session.
+      withMVar (trWrite (siDelivery si)) $ \_ ->
+        sendFrame ref `onException` mapM_ (abandon ref) (siTransport si)
+  where
+    sendFrame ref = do
         sendResult <- encryptForSend ref sId si msg
         case sendResult of
           Nothing -> Right <$> maybe (pure SendUnavailable) notSent number
-          Just (Left ratchetErr) -> pure (Left ratchetErr)
+          Just (Left ratchetErr) -> do
+            when (exchangeEnded ratchetErr) $ mapM_ (abandon ref) (siTransport si)
+            pure (Left ratchetErr)
           Just (Right wire) -> Right <$> do
             case siTransport si of
-              Just t  -> writeTracked t wire
+              Just t  -> writeTracked ref t wire
+              -- A local row: nothing reads the frame.
               Nothing -> withMVar (siSessionLock si) $ \_ -> do
                 status <- readIORef (siStatus si)
                 over <- ended (siDelivery si)
-                case status of
-                  Local | not over -> do
-                    session2 <- readIORef ref
-                    recvResult <- recvChatMessage session2 Nothing wire
-                    case recvResult of
-                        Left _ratchetErr2                    -> pure ()
-                        Right (Just (session3, _sid, _pt))   -> writeIORef ref session3
-                        Right Nothing                        -> pure ()
-                    pure SendStoredLocal
-                  _ -> pure SendUnavailable
-  where
+                pure $ case status of
+                  Local | not over -> SendStoredLocal
+                  _ -> SendUnavailable
+    exchangeEnded err = case err of
+        ExchangeRefused _ -> True
+        _ -> False
+    -- Wipe, then wake the receive loop, which takes the session down and
+    -- dials again.
+    abandon ref t = do
+        withMVar (siSessionLock si) $ \_ -> wipeChatSession =<< readIORef ref
+        anyShutdown t `catch` \(_ :: SomeException) -> pure ()
     -- Registered as waiting before the frame is written.  A session that
     -- is over gets no frame.
-    writeTracked t wire = case number of
+    writeTracked ref t wire = case number of
         Nothing -> anySend t (encodeMessage wire) >> pure SendDelivered
         Just n -> do
             mid <- messageId wire
             when (confirmable msg) (getMonotonicTimeNSec >>= noteSent (siDelivery si))
-            register (siDelivery si) mid n >>= maybe (notSent n) (writeNumbered t wire n)
+            register (siDelivery si) mid n >>= maybe (notSent n) (writeNumbered ref t wire n)
     notSent n = setState (siHistory si) [n] NotSent >> pure SendUnavailable
     -- A failed write cannot tell what left: delivery unknown.
-    writeNumbered t wire n old = do
+    writeNumbered ref t wire n old = do
         setState (siHistory si) old DeliveryUnknown
         written <- try (anySend t (encodeMessage wire))
         case written of
             Right () -> markSent (siDelivery si) (siHistory si) n
-            Left (_ :: IOException) -> setState (siHistory si) [n] DeliveryUnknown
+            Left (_ :: IOException) -> do
+                setState (siHistory si) [n] DeliveryUnknown
+                abandon ref t
         pure SendDelivered
 
 -- | The next frame of this session, under its lock.  'Nothing' when the
@@ -741,7 +737,7 @@ frameLength prefix
 
 -- | The frame a text of this many bytes is sent as.
 chatFrameBytes :: Int -> Int
-chatFrameBytes n = headerSize + paddedSize (senderIdSize + 4 + n) + tagSize
+chatFrameBytes n = headerSize + innerSize n + tagSize
 
 -- | Background receive loop for a remote transport.
 recvLoopTUI
@@ -761,12 +757,15 @@ recvLoopTUI cfg sid peerName t ref lock histRef tracker = do
     go names = do
         lenBs <- anyRecv t 4
         if BS.length lenBs < 4
-            then markDisconnected True "transport.peer_disconnected" "  [Peer disconnected]"
+            then peerGone
             else do
                 -- The length is the peer's: checked before anything is read.
                 maybe refuseFrame (receive names) (frameLength lenBs)
     receive names len = do
                 payload <- anyRecv t len
+                -- Cut off in the middle of a frame: not a bad frame.
+                if BS.length payload < len then peerGone >> dropSession else taken names payload
+    taken names payload = do
                 result <- withMVar lock $ \_ -> do
                     session <- readIORef ref
                     result <- recvChatMessage session Nothing payload
@@ -777,7 +776,12 @@ recvLoopTUI cfg sid peerName t ref lock histRef tracker = do
                             writeIORef ref session'
                             pure (Just plaintext)
                 case result of
-                    Nothing -> addHistory histRef [noteEntry "  [Decryption failed]"] >> go names
+                    -- A frame not taken ends the session: the post-quantum
+                    -- exchange cannot go on past it.
+                    Nothing -> do
+                        addHistory histRef [noteEntry "  [Decryption failed]"]
+                        markDisconnected True "transport.frame_refused" "  [Connection closed]"
+                        dropSession
                     Just plaintext | isControlPayload plaintext -> do
                         heard tracker
                         noteHeard cfg sid
@@ -801,10 +805,16 @@ recvLoopTUI cfg sid peerName t ref lock histRef tracker = do
     handler :: SomeException -> IO ()
     handler _ = markDisconnected True "transport.connection_lost" "  [Connection lost]"
 
+    peerGone = markDisconnected True "transport.peer_disconnected" "  [Peer disconnected]"
+
+    dropSession = do
+        withMVar lock $ \_ -> wipeChatSession =<< readIORef ref
+        anyClose t `catch` \(_ :: SomeException) -> pure ()
+
     refuseFrame = do
         markDisconnected False "transport.frame_refused"
             "[Connection closed: the other side sent something this version does not accept]"
-        anyClose t `catch` \(_ :: SomeException) -> pure ()
+        dropSession
 
     markDisconnected :: Bool -> String -> String -> IO ()
     markDisconnected mayKeep eventName banner = do

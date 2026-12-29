@@ -12,6 +12,7 @@ module UmbraVox.Network.Transport
   , closeListener
   , connect
   , connectWithTimeoutUs
+  , deafListener
   , connectTryPorts
   , connectTryPortsWithProgress
   , send
@@ -26,8 +27,9 @@ import Control.Concurrent.STM
 import qualified Data.ByteString as BS
 import Data.ByteString (ByteString)
 import Control.Exception
-    (IOException, SomeException, bracketOnError, catch, mask_, onException, throwIO, try)
+    (IOException, SomeException, bracketOnError, catch, fromException, mask_, onException, throwIO, try)
 import Control.Monad (forM, void, when)
+import Data.Maybe (isJust)
 import Foreign.C.Error (Errno (..), eBADF, eINVAL, eNOTSOCK, eOPNOTSUPP)
 import GHC.IO.Exception (IOException (ioe_errno))
 import qualified Network.Socket as NS
@@ -39,12 +41,18 @@ import UmbraVox.App.Defaults
     , connectTimeoutUs
     , connectTryPortTimeoutUs
     )
+import UmbraVox.Network.ProxyState
+    ( ProxyAddr(..), ProxyRoute(..), noteProxy, proxyCredentials, proxyInUse, proxyLimitUs, proxyRoute )
+import UmbraVox.Network.Transport.Socks5 (ProxyUnanswered(..), socksConnect)
+import UmbraVox.Protocol.Encoding (renderHostPort)
 import UmbraVox.Network.TransportClass (TransportHandle(..))
 
 -- | A TCP transport handle.
 data TCPTransport = TCPTransport
   { tSocket :: !NS.Socket
-  , tAddr   :: !NS.SockAddr
+  , tAddr   :: !NS.SockAddr  -- ^ of the peer of the socket: the proxy, if used
+  , tFar    :: !(Maybe (String, Maybe ByteString))
+    -- ^ through a proxy: the destination and, for a literal, its address
   }
 
 data TCPListener = TCPListener
@@ -66,10 +74,13 @@ instance TransportHandle TCPTransport where
     -- live relay (2026-12-19, Server.hs).
     thShutdown t = void (try (NS.shutdown (tSocket t) NS.ShutdownBoth)
                         :: IO (Either SomeException ()))
-    thInfo t = "tcp:" ++ renderSockAddr (tAddr t)
-    thPeerAddress t = sockRawAddress (tAddr t)
-    thLocalAddress t = either (\(_ :: SomeException) -> Nothing) sockRawAddress
-        <$> try (NS.getSocketName (tSocket t))
+    thInfo t = maybe ("tcp:" ++ renderSockAddr (tAddr t)) (("proxy:" ++) . fst) (tFar t)
+    thPeerAddress t = maybe (sockRawAddress (tAddr t)) snd (tFar t)
+    -- The local end of a connection to the proxy says nothing about us.
+    thLocalAddress t = case tFar t of
+        Just _ -> pure Nothing
+        Nothing -> either (\(_ :: SomeException) -> Nothing) sockRawAddress
+            <$> try (NS.getSocketName (tSocket t))
 
 -- | Listen on the given port and accept one incoming connection.
 listen :: Int -> IO TCPTransport
@@ -92,6 +103,8 @@ listenOnBacklog _ port
     | port < 1 || port > 65535 =
         ioError (userError ("unable to bind tcp listener: port out of range: " ++ show port))
 listenOnBacklog backlog port = do
+    proxied <- proxyInUse
+    when proxied $ ioError (userError "no listening port while a proxy is set")
     let hints = NS.defaultHints
           { NS.addrFlags      = [NS.AI_PASSIVE]
           , NS.addrSocketType = NS.Stream
@@ -153,7 +166,7 @@ acceptUsing acceptOn listener = do
             Right (conn, peer) -> do
                 stop
                 bracketOnError (pure conn) NS.close $ \_ ->
-                    pure TCPTransport { tSocket = conn, tAddr = peer }
+                    pure TCPTransport { tSocket = conn, tAddr = peer, tFar = Nothing }
 
 -- | Run an accept action on a listening socket until it succeeds.  A passing
 -- failure (no descriptors, an aborted connection, no buffers) is retried
@@ -184,8 +197,61 @@ closeListener listener = do
 connect :: String -> Int -> IO TCPTransport
 connect = connectWithTimeoutUs connectTimeoutUs
 
+-- | The one place a TCP connection to another computer is opened.  With a
+-- proxy set it goes through it or fails; @timeoutUs@ bounds a direct connect
+-- only.
 connectWithTimeoutUs :: Int -> String -> Int -> IO TCPTransport
-connectWithTimeoutUs timeoutUs host port = do
+connectWithTimeoutUs timeoutUs host port = proxyRoute >>= \case
+    RouteDirect -> do
+        transport <- connectDirect timeoutUs host port
+        now <- proxyRoute
+        -- A proxy was set while this connected.
+        when (now /= RouteDirect) $ do
+            NS.close (tSocket transport)
+            ioError (userError "a proxy was set during the connect")
+        pure transport
+    RouteBlocked -> noteProxy False >> throwIO ProxyUnanswered
+    RouteVia proxy -> connectProxied proxy host port
+
+connectProxied :: ProxyAddr -> String -> Int -> IO TCPTransport
+connectProxied proxy host port = do
+    let far = renderHostPort host port
+    auth <- proxyCredentials
+    limit <- proxyLimitUs
+    opened <- try (socksConnect limit (pxHost proxy, pxPort proxy) (Just auth) host port)
+    case opened of
+        Left (e :: SomeException) -> do
+            noteOutcome e
+            throwIO e
+        Right sock -> flip onException (NS.close sock) $ do
+            noteProxy True
+            address <- NS.getPeerName sock
+            raw <- literalAddress host
+            pure TCPTransport { tSocket = sock, tAddr = address, tFar = Just (far, raw) }
+
+-- | An 'IOException' is the proxy's own answer: it works.  An interruption
+-- says nothing about it.
+noteOutcome :: SomeException -> IO ()
+noteOutcome e
+    | Just ProxyUnanswered <- fromException e = noteProxy False
+    | isJust (fromException e :: Maybe IOException) = noteProxy True
+    | otherwise = pure ()
+
+literalAddress :: String -> IO (Maybe ByteString)
+literalAddress host = do
+    let hints = NS.defaultHints { NS.addrFlags = [NS.AI_NUMERICHOST], NS.addrSocketType = NS.Stream }
+    found <- try (NS.getAddrInfo (Just hints) (Just host) Nothing)
+    pure $ case found of
+        Right (info : _) -> sockRawAddress (NS.addrAddress info)
+        Right [] -> Nothing
+        Left (_ :: IOException) -> Nothing
+
+-- | A listener on no port: 'accept' on it ends at once.
+deafListener :: IO TCPListener
+deafListener = TCPListener [] <$> newTVarIO False
+
+connectDirect :: Int -> String -> Int -> IO TCPTransport
+connectDirect timeoutUs host port = do
     let hints = NS.defaultHints
           { NS.addrSocketType = NS.Stream
           , NS.addrFamily     = NS.AF_UNSPEC
@@ -210,7 +276,7 @@ connectWithTimeoutUs timeoutUs host port = do
             result <- timeout timeoutUs (NS.connect sock (NS.addrAddress addr))
             case result of
                 Just () ->
-                    pure TCPTransport { tSocket = sock, tAddr = NS.addrAddress addr }
+                    pure TCPTransport { tSocket = sock, tAddr = NS.addrAddress addr, tFar = Nothing }
                 Nothing ->
                     ioError (userError ("connect timeout to " ++ host ++ ":" ++ show port))
 
@@ -220,13 +286,19 @@ connectTryPorts :: String -> [Int] -> IO TCPTransport
 connectTryPorts host ports = connectTryPortsWithProgress host ports (\_ -> pure ())
 
 connectTryPortsWithProgress :: String -> [Int] -> (Int -> IO ()) -> IO TCPTransport
-connectTryPortsWithProgress host [] reportPort = do
+connectTryPortsWithProgress host ports reportPort = do
+    proxied <- proxyInUse
+    -- Every try behind a proxy is slow: only the port named, never the others.
+    tryEachPort host (if proxied then take 1 ports else ports) reportPort
+
+tryEachPort :: String -> [Int] -> (Int -> IO ()) -> IO TCPTransport
+tryEachPort host [] reportPort = do
     reportPort defaultPort
     connectWithTimeoutUs connectTryPortTimeoutUs host defaultPort
-connectTryPortsWithProgress host [p] reportPort = do
+tryEachPort host [p] reportPort = do
     reportPort p
     connectWithTimeoutUs connectTryPortTimeoutUs host p
-connectTryPortsWithProgress host (p:ps) reportPort = do
+tryEachPort host (p:ps) reportPort = do
     go [] (p:ps)
   where
     go errs [] =

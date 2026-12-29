@@ -102,6 +102,7 @@ library
     UmbraVox.Crypto.Signal.X3DH
     UmbraVox.Crypto.Signal.PQXDH
     UmbraVox.Crypto.Signal.DoubleRatchet
+    UmbraVox.Crypto.Signal.PQRatchet
     -- Pure serialization (WASM-eligible)
     UmbraVox.Protocol.Encoding
     UmbraVox.Protocol.ControlPayload
@@ -204,6 +205,9 @@ library
       -- Network
       UmbraVox.Network.TransportClass
       UmbraVox.Network.Transport
+      UmbraVox.Network.ProxyState
+      UmbraVox.App.Proxy
+      UmbraVox.TUI.ProxyScreen
       UmbraVox.Network.Transport.Loopback
       UmbraVox.Network.Transport.Intercept
       UmbraVox.Network.Transport.UDP
@@ -807,6 +811,8 @@ test-suite umbravox-test
     Test.Crypto.ChaCha20
     Test.Crypto.Signal.X3DH
     Test.Crypto.Signal.DoubleRatchet
+    Test.Crypto.PQRatchet
+    Test.Crypto.PQExport
     Test.Crypto.RatchetPersist
     Test.Crypto.SecureBytes
     Test.Crypto.Keccak
@@ -829,6 +835,7 @@ test-suite umbravox-test
     Test.Network.UDP
     Test.Network.DNSBootstrap
     Test.Network.Socks5Live
+    Test.Network.Proxy
     Test.Network.Dandelion
     Test.Network.DandelionGate
     Test.Network.StemCheck
@@ -949,6 +956,7 @@ test-suite umbravox-test
     Test.UIHighlight
     Test.TUI.ChatWrap
     Test.TUI.Delivery
+    Test.TUI.SendFailure
     Test.TUI.Input
     Test.TUI.Handshake
     Test.TUI.HandshakeEdge

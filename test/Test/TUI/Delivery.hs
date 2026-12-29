@@ -18,6 +18,7 @@ import Test.Util (assertEq, strToBS)
 import UmbraVox.App.Delivery
 import UmbraVox.TUI.Composer (composerBlock, notConfirmed)
 import UmbraVox.Chat.Wire (encodeInnerPayload)
+import UmbraVox.Crypto.Signal.PQRatchet (emptyField)
 import UmbraVox.Network.Transport.Loopback (newLoopbackPair)
 import UmbraVox.Network.TransportClass (AnyTransport(..), TransportHandle(..))
 import UmbraVox.Protocol.ControlPayload
@@ -33,7 +34,8 @@ runTests = do
     results <- sequence
         [ testAckCodec, testTable, testRequestHold, testEnd, testText, testFrameSize, testLive, testRefused
         , testEndBeforeRegister, testEndBeforeWrite, testThrowing
-        , testRefusedLengths, testLargestLength, testSlowPeer, testTooLong, testInsertBound, testNotConfirmed ]
+        , testRefusedLengths, testLargestLength, testCutFrame
+        , testSlowPeer, testTooLong, testInsertBound, testNotConfirmed ]
     pure (and results)
 
 idOf :: Int -> BS.ByteString
@@ -116,7 +118,7 @@ testText = do
 
 testFrameSize :: IO Bool
 testFrameSize = do
-    let size = BS.length . encodeInnerPayload (BS.replicate 32 1)
+    let size = BS.length . encodeInnerPayload (BS.replicate 32 1) emptyField
     a <- assertEq "an acknowledgement and a short text have the same size" True
         (fmap size (encodeDeliveryAck [idOf 1]) == Just (size (strToBS "ok")))
     b <- assertEq "so has the longest name notice" True
@@ -201,7 +203,7 @@ hooked = do
     st <- mkTestState
     writeIORef (cfgIdentity (asConfig st)) . Just =<< genIdentity
     hook <- newIORef (pure ())
-    mSession <- initChatSession (BS.replicate 32 1) (BS.replicate 32 2) (BS.replicate 32 9)
+    mSession <- initChatSession (BS.replicate 32 1) BS.empty (BS.replicate 32 2) (BS.replicate 32 9)
     session <- maybe (ioError (userError "no session")) pure mSession
     sid <- addSessionFor (asConfig st) (AnyTransport (Hooked hook)) session "peer" Nothing
     sessions <- readIORef (cfgSessions (asConfig st))
@@ -246,27 +248,32 @@ testThrowing = do
 -- | A peer that sends the given bytes and then nothing; what was asked of
 -- it and whether it was closed are recorded.  Nothing large is allocated
 -- here, whatever length it declares.
-data Script = Script (IORef BS.ByteString) (IORef [Int]) (IORef Bool)
+-- | After its bytes it is silent, or ends ('True').  Like a real transport it
+-- gives less than asked for only at the end.
+data Script = Script Bool (IORef BS.ByteString) (IORef [Int]) (IORef Bool)
 
 instance TransportHandle Script where
     thSend _ _ = pure ()
-    thRecv (Script left asked _) n = do
+    thRecv (Script ends left asked _) n = do
         modifyIORef' asked (n :)
         (now, later) <- BS.splitAt n <$> readIORef left
         writeIORef left later
-        if BS.null now then threadDelay maxBound >> pure BS.empty else pure now
-    thClose (Script _ _ closed) = writeIORef closed True
+        if BS.length now < n && not ends then threadDelay maxBound >> pure BS.empty else pure now
+    thClose (Script _ _ _ closed) = writeIORef closed True
     thInfo _ = "script"
 
 -- | A session with a scripted peer in @st@.
 scripted :: AppState -> BS.ByteString -> IO (SessionInfo, IORef [Int], IORef Bool)
-scripted st bytes = do
+scripted = scriptedTo False
+
+scriptedTo :: Bool -> AppState -> BS.ByteString -> IO (SessionInfo, IORef [Int], IORef Bool)
+scriptedTo ends st bytes = do
     left <- newIORef bytes
     asked <- newIORef []
     closed <- newIORef False
     session <- maybe (ioError (userError "no session")) pure
-        =<< initChatSession (BS.replicate 32 1) (BS.replicate 32 2) (BS.replicate 32 9)
-    sid <- addSessionFor (asConfig st) (AnyTransport (Script left asked closed)) session "peer" Nothing
+        =<< initChatSession (BS.replicate 32 1) BS.empty (BS.replicate 32 2) (BS.replicate 32 9)
+    sid <- addSessionFor (asConfig st) (AnyTransport (Script ends left asked closed)) session "peer" Nothing
     sessions <- readIORef (cfgSessions (asConfig st))
     si <- maybe (ioError (userError "no session row")) pure (Map.lookup sid sessions)
     pure (si, asked, closed)
@@ -297,12 +304,22 @@ testRefusedLengths = do
 testLargestLength :: IO Bool
 testLargestLength = do
     st <- mkTestState
-    (_, asked, closed) <- scripted st (be32 65536 <> BS.replicate 65536 0)
-    _ <- waitFor 3000 ((>= 3) . length <$> readIORef asked)
+    (si, asked, closed) <- scripted st (be32 65536 <> BS.replicate 65536 0)
+    _ <- waitFor 3000 (readIORef closed)
     reads' <- readIORef asked
     shut <- readIORef closed
-    assertEq "a frame of exactly the limit is read and the session goes on"
-        ([4, 65536, 4], False) (reverse reads', shut)
+    note <- notes si
+    assertEq "a frame of exactly the limit is read; it does not decrypt, so the session ends"
+        ([4, 65536], True, True) (reverse reads', shut, "[Decryption failed]" `elem` note)
+
+-- | A connection that breaks inside a frame is a lost one, not a bad frame.
+testCutFrame :: IO Bool
+testCutFrame = do
+    st <- mkTestState
+    (si, _, closed) <- scriptedTo True st (be32 65536 <> BS.replicate 10 0)
+    done <- waitFor 3000 (readIORef closed)
+    note <- notes si
+    assertEq "a frame cut off is a lost connection" (True, ["[Peer disconnected]"]) (done, note)
 
 testSlowPeer :: IO Bool
 testSlowPeer = do

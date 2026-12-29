@@ -19,6 +19,7 @@ import qualified Data.ByteString as BS
 import Data.IORef (readIORef)
 import Data.List (nubBy)
 
+import UmbraVox.App.Proxy (advertisedNow)
 import UmbraVox.App.Config (AppConfig(..), PendingRequest(..), RequestPolicy(..))
 import UmbraVox.App.OwnRelay (refreshOwnRelay)
 import UmbraVox.App.Relays (namedRelays)
@@ -79,7 +80,7 @@ currentRelays cfg = do
 directAddresses :: AppConfig -> Bool -> IO [InvEndpoint]
 directAddresses cfg wanted = do
     relayOnly <- readIORef (cfgRelayOnly cfg)
-    advertised <- readIORef (cfgAdvertisedEndpoints cfg)
+    advertised <- advertisedNow cfg
     usable <- filterM (fmap not . refusedCardHost . invHost) advertised
     pure (if wanted && not relayOnly then take cardMaxEndpoints usable else [])
 

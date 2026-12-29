@@ -78,9 +78,8 @@ import UmbraVox.App.KeepTable (KeepTable(..), emptyKeepTable)
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.App.Types (ContactStatus(..), SessionCrypto(..), SessionInfo(..), systemEntry)
 import UmbraVox.Chat.Contacts (emptyContacts)
-import UmbraVox.Chat.Session (ChatSession(..))
+import UmbraVox.Chat.Session (wipeChatSession)
 import UmbraVox.Crypto.SecureBytes (zeroAndFree)
-import UmbraVox.Crypto.Signal.DoubleRatchet (RatchetState(..))
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Identity.Store (IdentityStore, identityStoreRelease)
 import UmbraVox.Network.Discovery (DiscoverySource(..), stopDHT)
@@ -197,17 +196,8 @@ wipeSession :: SessionInfo -> IO ()
 wipeSession si = case siCrypto si of
     RatchetCrypto ref -> do
         endDelivery si
-        withMVar (siSessionLock si) $ \_ -> wipeRatchet . csRatchet =<< readIORef ref
+        withMVar (siSessionLock si) $ \_ -> wipeChatSession =<< readIORef ref
     BridgeCrypto _ -> pure ()
-
-wipeRatchet :: RatchetState -> IO ()
-wipeRatchet rs = do
-    zeroAndFree (fst (rsDHSend rs))
-    zeroAndFree (rsRootKey rs)
-    zeroAndFree (rsSendChain rs)
-    zeroAndFree (rsRecvChain rs)
-    forM_ (Map.elems (rsSkippedKeys rs)) $ \(mk, ck, _, _) ->
-        zeroAndFree mk >> zeroAndFree ck
 
 -- | Zero the identity's private keys; the public keys stay (they are
 -- public) and the value must not be used for a handshake afterwards.

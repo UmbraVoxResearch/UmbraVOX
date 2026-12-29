@@ -49,6 +49,7 @@ import UmbraVox.Identity.Store
     (StoredContact(..), identityStoreBootstrap, identityStoreContacts, identityStoreRelays)
 import UmbraVox.Network.BootstrapPeers (Resolver, systemResolver)
 import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..))
+import UmbraVox.Network.ProxyState (passedToProxy)
 
 maxListedRelays :: Int
 maxListedRelays = 8
@@ -205,11 +206,12 @@ publicAddressOf resolve cfg name = do
         _ | offline || locked -> pure Nothing
         Just c | stillFresh now c -> pure (snd c)
         _ -> do
-            addresses <- resolve name
-            let found = listToMaybe (filter ((== Just PublicAddress) . classifyHost) addresses)
+            found <- passedToProxy name >>= maybe lookedUpHere pure
             atomicModifyIORef' (cfgBootstrapRun cfg)
                 (\r -> (r { brNames = Map.insert name (now, found) (brNames r) }, ()))
             pure found
+  where
+    lookedUpHere = listToMaybe . filter ((== Just PublicAddress) . classifyHost) <$> resolve name
 
 -- | How many relays are configured, ticked or own (no lookup).
 relayCount :: AppConfig -> IO Int

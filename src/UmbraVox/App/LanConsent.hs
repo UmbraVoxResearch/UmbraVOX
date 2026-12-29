@@ -21,6 +21,7 @@ import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as C8
 import Data.IORef (atomicModifyIORef', readIORef)
 
+import UmbraVox.Network.ProxyState (proxyInUse)
 import UmbraVox.App.Config (AppConfig(..))
 import UmbraVox.App.Switches (SaveProblem(..), lanKey, settingBytes)
 import qualified UmbraVox.Crypto.Generated.FFI.SHA256 as SHA256
@@ -88,7 +89,15 @@ unusable (LocalNet _) = Nothing
 
 -- | The one gate: the network Find Nearby may run on now, or why not.
 lanDecision :: AppConfig -> IO (Either String NetInfo)
-lanDecision cfg = do
+lanDecision cfg = proxyInUse >>= \proxied ->
+    -- Asked first: behind a proxy not even the network is looked at.
+    if proxied then pure (Left lanOffByProxy) else decideOn cfg
+
+lanOffByProxy :: String
+lanOffByProxy = "Find Nearby is off: a proxy is set"
+
+decideOn :: AppConfig -> IO (Either String NetInfo)
+decideOn cfg = do
     net <- currentNetwork cfg
     case net of
         LocalNet info -> do
@@ -122,7 +131,11 @@ adoptGateway cfg running
 -- full), with the switch, in one write.  'Left' with the reason when no
 -- network can be used.
 allowLan :: AppConfig -> IO (Either String (Either SaveProblem ()))
-allowLan cfg = do
+allowLan cfg = proxyInUse >>= \proxied ->
+    if proxied then pure (Left lanOffByProxy) else rememberHere cfg
+
+rememberHere :: AppConfig -> IO (Either String (Either SaveProblem ()))
+rememberHere cfg = do
     net <- currentNetwork cfg
     case net of
         LocalNet info -> Right <$> remember cfg info

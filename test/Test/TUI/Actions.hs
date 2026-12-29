@@ -7,7 +7,7 @@ module Test.TUI.Actions (runTests) where
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.MVar (MVar, newEmptyMVar, newMVar, takeMVar)
 import Control.Exception (SomeException, evaluate, finally, try)
-import Control.Monad (forM, replicateM, unless)
+import Control.Monad (foldM, forM, replicateM, unless)
 import System.Timeout (timeout)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BC
@@ -20,7 +20,9 @@ import Test.Harness (TestClient(..), clientSend, createClientPair, handshakeClie
 import Test.Util (assertEq, getProjectTmpDir, together)
 import Test.TUI.Sim.Util
     (mkTestState, addTestContact, addTestSession, addTestSessionWithHistory, isDlgNothing, isDlgPrompt)
-import UmbraVox.Chat.Session (ChatSession, initChatSession)
+import UmbraVox.Chat.Session (ChatSession, initChatSession, initChatSessionBob, sendChatMessage)
+import qualified UmbraVox.Crypto.Generated.FFI.X25519 as X25519FFI
+import UmbraVox.Protocol.CBOR (encodeMessage)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Crypto.Signal.DoubleRatchet (RatchetState(..))
 import UmbraVox.Crypto.SecureBytes (toByteString)
@@ -105,7 +107,7 @@ testFileLineSendsNothing = do
     peer <- genIdentity
     contact <- addTestContact st peer
     mFp <- identityFingerprint (ikEd25519Public peer) (ikX25519Public peer)
-    session <- initChatSession (BS.replicate 32 1) (BS.replicate 32 2) (ikX25519Public peer)
+    session <- initChatSession (BS.replicate 32 1) BS.empty (BS.replicate 32 2) (ikX25519Public peer)
     case (contact, mFp, session) of
         (True, Just (Fingerprint fp), Just cs) -> do
             sent <- newIORef []
@@ -290,7 +292,7 @@ testExportImportUtf8RoundTrip = do
 ------------------------------------------------------------------------
 
 chatSession :: IO ChatSession
-chatSession = initChatSession (BS.replicate 32 1) (BS.replicate 32 2) (BS.replicate 32 3)
+chatSession = initChatSession (BS.replicate 32 1) BS.empty (BS.replicate 32 2) (BS.replicate 32 3)
     >>= maybe (ioError (userError "no chat session")) pure
 
 recorder :: IORef [BS.ByteString] -> IO AnyTransport
@@ -367,16 +369,30 @@ instance TransportHandle Feeder where
     thClose _ = pure ()
     thInfo _ = "feeder"
 
+-- | A receiver and @n@ frames for it, as they stand on the wire.
+framesFor :: Int -> IO (ChatSession, BS.ByteString)
+framesFor n = do
+    let secret = BS.replicate 32 1
+        spkSecret = BS.replicate 32 4
+    spk <- maybe (ioError (userError "no key")) pure =<< X25519FFI.x25519 spkSecret X25519FFI.x25519Basepoint
+    sender <- maybe (ioError (userError "no chat session")) pure
+        =<< initChatSession secret BS.empty (BS.replicate 32 2) spk
+    receiver <- initChatSessionBob secret BS.empty spkSecret
+    let next (s, out) _ = sendChatMessage s (BS.replicate 32 0) (BC.pack "x") 0
+            >>= either (ioError . userError . show) (\(s', w) -> pure (s', encodeMessage w : out))
+    (_, frames) <- foldM next (sender, []) [1 .. n]
+    pure (receiver, BS.concat (reverse frames))
+
 -- | The receive loop's lines and another thread's entries: none is lost.
 testHistoryUnderThreads :: IO Bool
 testHistoryUnderThreads = do
     st <- mkTestState
-    cs <- chatSession
+    (cs, frames) <- framesFor 300
     ref <- newIORef cs
     lock <- newMVar ()
     hist <- newIORef []
     tracker <- newTracker False
-    stream <- newIORef (BS.concat (replicate 20000 (BS.pack [0, 0, 0, 4, 1, 2, 3, 4])))
+    stream <- newIORef frames
     done <- newIORef False
     written <- newIORef (0 :: Int)
     -- The other writer goes on for as long as the loop receives (bounded).
@@ -390,9 +406,9 @@ testHistoryUnderThreads = do
                 writeIORef written (n + 1)
                 other
     _ <- together [receive, other]
-    -- 20000 failed frames, the disconnect banner and the other thread's lines.
+    -- 300 messages, the disconnect banner and the other thread's lines.
     others <- readIORef written
-    assertEq "race: history entries" (20001 + others) . length =<< readIORef hist
+    assertEq "race: history entries" (301 + others) . length =<< readIORef hist
 
 ------------------------------------------------------------------------
 -- Identity reset

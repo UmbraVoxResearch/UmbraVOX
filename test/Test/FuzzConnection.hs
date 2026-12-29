@@ -86,6 +86,7 @@ isRejection r = case r of
     Left DecryptionFailed     -> True
     Left RatchetSkipExceeded  -> True
     Left DHKeyReplay          -> True
+    Left EpochRefused         -> True
     _                         -> False
 
 -- | Dummy 32-byte sender identity for fuzz tests.

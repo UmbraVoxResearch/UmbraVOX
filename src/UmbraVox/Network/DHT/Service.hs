@@ -69,12 +69,14 @@ import UmbraVox.Network.DHT.Transport
     , genNodeIdentity, newDHTTransport, probeNode, setConnectedHook, observedAddrOf, serveDHTConnectionObserved )
 import UmbraVox.Network.DHT.Types
     ( DHTConfig, DHTMessage(..), DHTNode(..), defaultDHTConfig, deriveNodeId )
+import UmbraVox.Network.ProxyState (proxyInUse)
 import UmbraVox.Network.Transport
     ( TCPListener
     , accept
     , close
     , closeListener
     , connectWithTimeoutUs
+    , deafListener
     , listenOn
     , tAddr
     )
@@ -280,7 +282,9 @@ startDHTServiceWith mIdent cfg mAnnounce = do
                 mapM_ (noteOwnAddress (dhStem st)) local
             -- Only a node that answered after its handshake counts (L22-01).
             setVerifiedSource (dhStem st) (isConnected (dhRoutingTable st))
-            r <- try (listenOn (dscPort cfg))
+            -- Behind a proxy the node asks but takes no connection.
+            proxied <- proxyInUse
+            r <- try (if proxied then deafListener else listenOn (dscPort cfg))
             case r of
                 Left (e :: SomeException) -> do
                     closeDHTTransport transport
@@ -292,7 +296,7 @@ startDHTServiceWith mIdent cfg mAnnounce = do
                     installStemSender (dhStem st) (ownSender st transport)
                     installDialBack (dhAnnouncer st) (probeNode transport)
                     installNetworkOf (dhAnnouncer st) (netgroupOfNode (dhStem st))
-                    setAnnouncePort (dhSelfAnnounce st) (dscPort cfg)
+                    unless proxied $ setAnnouncePort (dhSelfAnnounce st) (dscPort cfg)
                     acceptTid <- forkIO (acceptLoop st ident cfg listener running inbound)
                     maintainTid <- forkIO (maintainLoop st transport cfg starting mAnnounce running)
                     stemTid <- forkIO (stemLoop st transport running)

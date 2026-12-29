@@ -46,6 +46,7 @@ import System.FilePath ((</>), takeDirectory)
 import System.IO (IOMode(..), hPutStr, withFile)
 import System.IO.Unsafe (unsafePerformIO)
 import UmbraVox.App.Capabilities (Capability(..), capabilityAllowed, requireCapability)
+import UmbraVox.Network.ProxyState (ProxyAddr, parseProxyAddr)
 #ifndef mingw32_HOST_OS
 import Data.Bits ((.&.), (.|.))
 import System.Posix.Files
@@ -87,6 +88,8 @@ data Options = Options
       --   clients' records without being announced (L22-03; off by default).
     , optRelayDHTPort       :: Maybe Int
       -- ^ @relay_dht_port@: the announcing node's DHT listen port.
+    , optSocksProxy         :: Maybe ProxyAddr
+      -- ^ @socks_proxy@: every internet connection goes through it.
     , optAscii              :: Maybe Bool  -- ^ @ascii@: draw with ASCII only
     , optNotices            :: [String]
       -- ^ to be said at the start: lines of the file that were ignored
@@ -95,7 +98,7 @@ data Options = Options
 noOptions :: Options
 noOptions = Options Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing
     Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing
-    Nothing Nothing Nothing Nothing []
+    Nothing Nothing Nothing Nothing Nothing []
 
 {-# NOINLINE optionsRef #-}
 optionsRef :: IORef Options
@@ -161,7 +164,15 @@ optionKeys =
         (\v o -> o { optRelayPublish = v })
     , intKey "relay_dht_port" "umbravox relay: DHT port of its announcing node"
         (\v o -> o { optRelayDHTPort = v }) 1 65535
+    , proxyKey
     ]
+
+proxyKey :: OptionKey
+proxyKey = OptionKey "socks_proxy" False
+    "host:port of a SOCKS5 proxy (numeric or localhost) for every internet connection"
+    (\v -> if null v then Right (\o -> o { optSocksProxy = Nothing }) else
+        (\a o -> o { optSocksProxy = Just a }) <$> either (Left . ("socks_proxy: " ++)) Right (parseProxyAddr v))
+    Nothing
 
 -- | A string key: nothing when the value is empty.
 strKey :: String -> String -> (Maybe String -> Options -> Options) -> OptionKey

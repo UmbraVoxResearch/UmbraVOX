@@ -10,6 +10,7 @@ import qualified Data.ByteString as BS
 import Test.Util (assertEq, checkProperty, nextBytes, nextWord32)
 import UmbraVox.Chat.Wire
     ( encodeInnerPayload, decodeInnerPayload, senderIdSize )
+import UmbraVox.Crypto.Signal.PQRatchet (emptyField)
 
 runTests :: IO Bool
 runTests = do
@@ -36,10 +37,10 @@ testInnerPayloadRoundTrip :: IO Bool
 testInnerPayloadRoundTrip = do
     let senderId = BS.replicate 32 0xAA
         appData  = BS.pack [1, 2, 3, 4, 5]
-        encoded  = encodeInnerPayload senderId appData
+        encoded  = encodeInnerPayload senderId emptyField appData
     case decodeInnerPayload encoded of
         Nothing -> assertEq "inner payload round-trip" True False
-        Just (sid, ad) -> do
+        Just (sid, _, ad) -> do
             r1 <- assertEq "inner payload: senderId" senderId sid
             r2 <- assertEq "inner payload: appData" appData ad
             pure (r1 && r2)
@@ -58,10 +59,10 @@ testEmptyAppDataRoundTrip :: IO Bool
 testEmptyAppDataRoundTrip = do
     let senderId = BS.replicate 32 0xBB
         appData  = BS.empty
-        encoded  = encodeInnerPayload senderId appData
+        encoded  = encodeInnerPayload senderId emptyField appData
     case decodeInnerPayload encoded of
         Nothing -> assertEq "empty appData round-trip" True False
-        Just (sid, ad) -> do
+        Just (sid, _, ad) -> do
             r1 <- assertEq "empty appData: senderId" senderId sid
             r2 <- assertEq "empty appData: appData is empty" BS.empty ad
             pure (r1 && r2)
@@ -72,13 +73,13 @@ testEmptyAppDataRoundTrip = do
 testExactly32BytesEmptyApp :: IO Bool
 testExactly32BytesEmptyApp = do
     let sid = BS.replicate 32 0xCC
-        enc n = encodeInnerPayload sid (BS.replicate n 7)
+        enc n = encodeInnerPayload sid emptyField (BS.replicate n 7)
         flipAt i bs = BS.take i bs <> BS.singleton 1 <> BS.drop (i + 1) bs
     r1 <- assertEq "unpadded identity refused" Nothing (decodeInnerPayload sid)
-    r2 <- assertEq "size classes" [256, 256, 512, 1024, 2048]
+    r2 <- assertEq "size classes" [412, 412, 668, 1180, 2204]
         (map (BS.length . enc) [0, 220, 221, 600, 1000])
     r3 <- assertEq "non-zero padding refused" Nothing (decodeInnerPayload (flipAt 200 (enc 5)))
-    r4 <- assertEq "one byte short refused" Nothing (decodeInnerPayload (BS.take 255 (enc 5)))
+    r4 <- assertEq "one byte short refused" Nothing (decodeInnerPayload (BS.take 411 (enc 5)))
     r5 <- assertEq "a larger class than needed refused" Nothing
         (decodeInnerPayload (enc 5 <> BS.replicate 256 0))
     r6 <- assertEq "senderIdSize == 32" 32 senderIdSize
@@ -92,7 +93,7 @@ testPropertyInnerPayloadRoundTrip =
             (lenW, g2)     = nextWord32 g1
             adLen          = fromIntegral (lenW `mod` 4096) :: Int
             (appData, _)   = nextBytes adLen g2
-            encoded        = encodeInnerPayload senderId appData
+            encoded        = encodeInnerPayload senderId emptyField appData
         in case decodeInnerPayload encoded of
             Nothing         -> False
-            Just (sid, ad)  -> sid == senderId && ad == appData
+            Just (sid, _, ad)  -> sid == senderId && ad == appData

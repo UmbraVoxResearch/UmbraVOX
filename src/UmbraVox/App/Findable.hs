@@ -18,6 +18,7 @@ import UmbraVox.Network.DHT (DHTState(..))
 import UmbraVox.Network.DHT.SelfAnnounce (FindableStatus(..), announceStatus)
 import UmbraVox.Network.DHT.Service (DHTService(..))
 import UmbraVox.Network.Discovery (DiscoveryManager(..))
+import UmbraVox.Network.ProxyState (proxyInUse)
 
 -- | The setting, why it is not in effect, or what the nodes answered.
 data Findable
@@ -33,8 +34,9 @@ blocker cfg = do
     locked <- readIORef (cfgLocked cfg)
     relayOnly <- readIORef (cfgRelayOnly cfg)
     dht <- readIORef (cfgDHTEnabled cfg)
+    proxied <- proxyInUse
     pure $ case [ why | (why, True) <-
-            [ ("offline", offline), ("locked", locked), ("relay-only", relayOnly)
+            [ ("offline", offline), ("locked", locked), ("relay-only", relayOnly), ("a proxy is set", proxied)
             , ("Internet discovery is off", not dht) ] ] of
         (why : _) -> Just why
         [] -> Nothing

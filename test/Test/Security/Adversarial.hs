@@ -164,7 +164,8 @@ testRatchetCounterMax = do
         msgN       = putWord32BE 0xFFFFFFFE
         ciphertext = BS.replicate 1 0xCC  -- 1 byte (non-zero length)
         tag        = BS.replicate tagSize 0xDD
-        wire       = dhPub <> prevN <> msgN <> ciphertext <> tag
+        epoch      = putWord32BE 0
+        wire       = dhPub <> prevN <> msgN <> epoch <> ciphertext <> tag
     case decodeWire wire of
         Nothing -> assertEq "ratchet counter max: should parse" True False
         Just (hdr, ct, t) -> do
@@ -254,8 +255,8 @@ testCBORFuzz =
 testTruncatedWireMessages :: IO Bool
 testTruncatedWireMessages = do
     -- All sizes below minWireSize+1 (57) should return Nothing because
-    -- decodeWire requires header(40) + tag(16) + at least 1 byte ciphertext.
-    let sizes = [0, 1, 39, 40, 55, 56]
+    -- decodeWire requires header(44) + tag(16) + at least 1 byte ciphertext.
+    let sizes = [0, 1, 39, 40, 59, 60]
     results <- mapM (\n -> do
         let bs = BS.replicate n 0x42
             label = "truncated wire (" ++ show n ++ " bytes)"

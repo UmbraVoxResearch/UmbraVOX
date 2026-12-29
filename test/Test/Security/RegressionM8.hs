@@ -237,11 +237,11 @@ testM814TabSemicolonDetected =
 -- M8.3.1 – Wire: zero-length ciphertext must be rejected
 --
 -- Finding:   decodeWire accepted frames whose ciphertext section was zero
---            bytes long (frame length exactly headerSize + tagSize = 56 bytes).
+--            bytes long (frame length exactly headerSize + tagSize = 60 bytes).
 --            A zero-length GCM ciphertext yields a valid tag for a zero-length
 --            plaintext, enabling trivial oracle and forgery attacks.
 -- Fix:       decodeWire returns Nothing when BS.length ct == 0 (Wire.hs:60).
--- This test: (1) Constructs a 56-byte frame (header || tag, no ciphertext)
+-- This test: (1) Constructs a 60-byte frame (header || tag, no ciphertext)
 --            and verifies decodeWire returns Nothing.
 --            (2) Verifies a frame with non-empty ciphertext round-trips (positive control).
 ------------------------------------------------------------------------
@@ -262,6 +262,7 @@ testM831NormalMessageRoundTrip = do
                   { rhDHPublic   = dhPub
                   , rhPrevChainN = 0
                   , rhMsgN       = 42
+                  , rhEpoch      = 0
                   }
         frame  = encodeWire hdr ct tag
         result = decodeWire frame
@@ -349,7 +350,7 @@ testM835HmacEmptyKeyNocrash = do
 
 testWireConstants :: IO Bool
 testWireConstants = do
-    ok1 <- assertEq "M8.3.1 headerSize  == 40" (40 :: Int) headerSize
+    ok1 <- assertEq "M8.3.1 headerSize  == 44" (44 :: Int) headerSize
     ok2 <- assertEq "M8.3.1 tagSize     == 16" (16 :: Int) tagSize
-    ok3 <- assertEq "M8.3.1 minWireSize == 56" (56 :: Int) minWireSize
+    ok3 <- assertEq "M8.3.1 minWireSize == 60" (60 :: Int) minWireSize
     pure (ok1 && ok2 && ok3)

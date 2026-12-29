@@ -48,6 +48,7 @@ import UmbraVox.Identity.Store
 import UmbraVox.Network.BootstrapPeers (Resolver, systemResolver)
 import UmbraVox.Network.LiveRelay.Client (RelayError)
 import UmbraVox.Network.LiveRelay.Protocol (HelperEntry(..), RelayEntry(..))
+import UmbraVox.Network.ProxyState (proxyDown)
 
 -- | What the decisions ask of the computer.
 data Probe = Probe
@@ -234,8 +235,10 @@ failedNow probe cfg store key = do
     offline <- readIORef (cfgOffline cfg)
     locked <- readIORef (cfgLocked cfg)
     network <- prHasNetwork probe
+    -- A proxy that does not answer says nothing about the relay.
+    down <- proxyDown
     now <- nowSeconds
-    when (network && not offline && not locked) $ () <$ change cfg store (relayFailed now key)
+    when (network && not offline && not locked && not down) $ () <$ change cfg store (relayFailed now key)
 
 -- | Read a pasted entry code into the stored relays.  Nothing is dialled or
 -- looked up; the caller starts or nudges the relay runtime.

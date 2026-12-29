@@ -100,4 +100,5 @@ routeText selected = case selected >>= siTransport of
     Nothing -> "none"
     Just t
         | "relay:" `isPrefixOf` anyInfo t -> "through a relay"
+        | "proxy:" `isPrefixOf` anyInfo t -> "through your proxy"
         | otherwise -> "direct"

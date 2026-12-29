@@ -272,10 +272,14 @@ fast checks passed. The relay section of payload 13 has one byte more per run (`
 691a58a8 and 3f9af1be may be refused (that format was never given out); 12 and older are read. Not run on them: the full `./uv test`,
 the strict profile, the lab. Then G (router opening).
 
-**Next: step 3 (proxy) and the post-quantum renewal, compiled together.** Drafts, reviewed, not compiled, local:
-`build/test-tmp/step3/combined/new/` (proxy and Q2 to Q4 merged), notes in `step3/proxy/notes.md` and `pq/q2/notes.md`, the Go
-oracle in `pq/q1/`. Before it can pass: make `test/vectors/pq-ratchet.json` with the oracle in the VM. The two F* specifications
-need the owner's approval first.
+**Step 3 (SOCKS5 proxy: `Network/ProxyState.hs`, `App/Proxy.hs`, `TUI/ProxyScreen.hs`) and the post-quantum renewal
+([PQ-RATCHET.md](PQ-RATCHET.md), Q1 to Q4) are on `main`**: build without warnings, 44 affected suites, the six fast checks and
+`scripts/dev/pq-cross-check.sh` (run it with `./uv exec -- bash scripts/dev/pq-cross-check.sh`) passed. The handshake is version 5, the
+frame header 44 bytes; older programs are refused. The unused resend of an old session's encrypted queue is removed. Not run on
+them: the full `./uv test`, the strict profile, the lab, a real Tor. No test of the proxy screens, of a DHT node behind a proxy
+or of a slow proxy (limits of 5 to 10 s start after the dial).
+**Next:** `./uv vm testnet all-servers-gone` on this version; the two F* specifications (`Spec.DoubleRatchet`, `Spec.SessionState`)
+**need the owner's approval first**; Q5 to Q8 of PQ-RATCHET.md; then step 4 (two relays in a row, [TWO-RELAYS.md](TWO-RELAYS.md)).
 
 Open of A1 to A3: no test times the 3 s bound on Lock and Quit; a relay names no helpers unless `relay_helpers` is set.
 

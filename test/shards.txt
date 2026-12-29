@@ -66,6 +66,7 @@ differential-fiat-vs-cryptogen
 [protocol] scope=mvp deadline=900
 x3dh
 double-ratchet
+pq-ratchet
 ratchet-start
 noise
 pqxdh
@@ -100,6 +101,7 @@ transport-class
 loopback-transport
 udp-transport
 socks5-live
+proxy
 dht
 dht-record
 dht-transport
@@ -184,6 +186,7 @@ composer
 tui-screens
 tui-chat-wrap
 tui-delivery
+tui-send-failure
 tui-input
 tui-handshake
 tui-actions

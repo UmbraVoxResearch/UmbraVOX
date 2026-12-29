@@ -469,7 +469,7 @@ offerRequest :: AppConfig -> IdentityKey -> IO Bool
 offerRequest cfg ik = do
     (near, _) <- newLoopbackPair "offer"
     session <- maybe (ioError (userError "no session")) pure
-        =<< initChatSession (BS.replicate 32 1) (BS.replicate 32 2) (BS.replicate 32 9)
+        =<< initChatSession (BS.replicate 32 1) BS.empty (BS.replicate 32 2) (BS.replicate 32 9)
     r <- try (addRequestSession cfg (AnyTransport near) session "peer" $ \si -> PendingRequest
         { prX25519 = ikX25519Public ik, prEd25519 = ikEd25519Public ik, prAddress = "192.0.2.1"
         , prSince = 0, prByCard = True, prByNearby = False, prCard = Nothing, prClaimedName = Nothing

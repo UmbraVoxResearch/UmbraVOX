@@ -13,6 +13,7 @@ module UmbraVox.TUI.Render
     ) where
 
 import UmbraVox.App.Connection (helperMark)
+import UmbraVox.App.Proxy (proxyStateLine)
 import UmbraVox.TUI.HomeView (homeView)
 import UmbraVox.TUI.SafetyNotice (safetyNotice)
 import Control.Applicative ((<|>))
@@ -216,9 +217,10 @@ sessionPrefix (BridgeCrypto bs)
 sessionPathLabel :: SessionInfo -> String
 sessionPathLabel si = case siTransport si of
     Nothing -> ""
-    Just t -> case stripPrefix "relay:" (anyInfo t) of
-        Just _ -> helperMark
-        Nothing -> "[direct]"
+    Just t
+        | "relay:" `isPrefixOf` anyInfo t -> helperMark
+        | "proxy:" `isPrefixOf` anyInfo t -> "[through your proxy]"
+        | otherwise -> "[direct]"
 
 -- | The separator's mark of a session whose peer is not verified.
 unverifiedLabel :: SessionInfo -> String
@@ -883,7 +885,8 @@ renderStatusBar lay st status richEnabled nSessions = do
     stop <- currentReachMode (asConfig st)
     inOn <- maybe False (const True) <$> readIORef (cfgListenerThread (asConfig st))
     offline <- readIORef (cfgOffline (asConfig st))
-    let privacy = privacyTag stop dhtOn lanOn inOn offline
+    proxy <- proxyStateLine
+    let privacy = maybe "" (++ " \x00B7 ") proxy ++ privacyTag stop dhtOn lanOn inOn offline
         -- M17.7.1: show session fingerprint in ephemeral mode when idle
         fpTag = case (isEphemeral, mIdentity) of
             (True, Just ik) -> " [" ++ shortFingerprint (ikX25519Public ik) ++ "]"
@@ -1051,6 +1054,7 @@ renderMain st rawRows rawCols lastToken = do
         dhtOnNow <- readIORef (cfgDHTEnabled (asConfig st))
         lanOnNow <- readIORef (cfgMDNSEnabled (asConfig st))
         stopNow <- currentReachMode (asConfig st)
+        proxyNow <- proxyStateLine
         let entries = Map.toList sessions
             -- The row drawn is the conversation the draft belongs to, also
             -- when a session entered the list since 'syncComposer' read it.
@@ -1089,7 +1093,7 @@ renderMain st rawRows rawCols lastToken = do
                       pvGen view, pvTotal view, mSelStart, why, notice, show picked)
             chromeToken =
                 show (rows, cols, mOpen, menuIdx, fmap paintBox paint, status, show style,
-                      privacyTag stopNow dhtOnNow lanOnNow inOnNow offlineNow, separator)
+                      privacyTag stopNow dhtOnNow lanOnNow inOnNow offlineNow, proxyNow, separator)
             token =
                 "ok|L:" ++ show (quickHash leftToken) ++ "|R:" ++ show (quickHash rightToken)
                 ++ "|C:" ++ show (quickHash chromeToken) ++ "|I:" ++ show (quickHash identityToken)

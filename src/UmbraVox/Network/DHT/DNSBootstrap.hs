@@ -48,6 +48,7 @@ import Data.Word (Word16)
 import qualified Network.Socket as NS
 import qualified Network.Socket.ByteString as NSB
 import System.Timeout (timeout)
+import UmbraVox.Network.ProxyState (proxyInUse)
 import UmbraVox.Crypto.Random (randomBytes)
 import UmbraVox.Network.DHT.Service (parseBootstrapNode)
 
@@ -222,7 +223,12 @@ parseNameservers conf = take 3
 -- | The bootstrap specifications published for a domain, from the system's
 -- nameservers (@/etc/resolv.conf@).
 lookupBootstrapSpecs :: String -> IO (Either String [String])
-lookupBootstrapSpecs domain = do
+lookupBootstrapSpecs domain = proxyInUse >>= \proxied ->
+    -- A query to the name server would go around the proxy.
+    if proxied then pure (Right []) else askSystemServers domain
+
+askSystemServers :: String -> IO (Either String [String])
+askSystemServers domain = do
     conf <- try (BS.readFile "/etc/resolv.conf")
     case parseNameservers . C8.unpack <$> conf of
         Left (_ :: IOException) -> pure (Left "DNS bootstrap: cannot read /etc/resolv.conf")

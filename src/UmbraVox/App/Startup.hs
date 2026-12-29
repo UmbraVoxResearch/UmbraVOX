@@ -71,6 +71,7 @@ import Data.Bits ((.&.))
 #endif
 import qualified Network.Socket as NS
 
+import UmbraVox.Network.ProxyState (ProxyRoute(..), setProxyRoute)
 import UmbraVox.Network.LookupCache (emptyLookupCache, forgetOwner)
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.Network.LocalNet (newLanState)
@@ -150,6 +151,8 @@ newDefaultAppConfig = do
     -- Launch options: the configuration file and the command switches
     -- (S2; never environment variables).
     opts <- currentOptions
+    -- Before anything can connect; the stored proxy follows with the settings.
+    mapM_ (setProxyRoute . RouteVia) (optSocksProxy opts)
     randomName <- generatePassphrase 1
     listenPort <- maybe (findAvailablePort defaultPorts) pure (optPort opts)
     dataDir <- dataDirectory opts
@@ -1143,7 +1146,7 @@ restoreConversation cfg db (convId, _pubkey, name, _created) = do
     dhSec   <- randomBytes 32
     dhPub   <- randomBytes 32
     -- Random keys are never all-zero, so initChatSession cannot return Nothing here.
-    mSession <- initChatSession chatSec dhSec dhPub
+    mSession <- initChatSession chatSec BS.empty dhSec dhPub
     let session = case mSession of
                       Just s  -> s
                       Nothing -> error "restoreConversation: ratchet init with random keys \

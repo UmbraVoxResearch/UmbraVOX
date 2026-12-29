@@ -5,6 +5,7 @@
 -- lengths, garbage input resilience, and header field extraction.
 module Test.Chat.WireEdge (runTests) where
 
+import Data.Bits (xor)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import Data.Word (Word32)
@@ -29,6 +30,7 @@ mkHeader g0 =
             { rhDHPublic   = dhKey
             , rhPrevChainN = prevW
             , rhMsgN       = msgW
+            , rhEpoch      = msgW `xor` prevW
             }
        , g3
        )
@@ -39,6 +41,7 @@ fixedHeader = RatchetHeader
     { rhDHPublic   = BS.replicate 32 0xAA
     , rhPrevChainN = 7
     , rhMsgN       = 42
+    , rhEpoch      = 3
     }
 
 -- | Fixed 16-byte tag for unit tests.
@@ -74,7 +77,7 @@ testDecodeOneByteTooShort =
 --
 -- Fix: decodeWire checks that the ciphertext region (BS.length wire -
 -- headerSize - tagSize) is strictly positive.  A wire message of exactly
--- minWireSize bytes (= headerSize + tagSize = 56 bytes) fails this check
+-- minWireSize bytes (= headerSize + tagSize = 60 bytes) fails this check
 -- and returns Nothing without ever calling into the crypto layer.
 --
 -- Verified: A 56-byte all-zero ByteString returns Nothing.
@@ -186,6 +189,7 @@ testHeaderExtraction =
                         { rhDHPublic   = dhKey
                         , rhPrevChainN = prevN
                         , rhMsgN       = msgN_
+                        , rhEpoch      = 0x10203040
                         }
         ct        = BS.singleton 0xEE
         tag       = BS.replicate tagSize 0xDD
@@ -199,10 +203,11 @@ testHeaderExtraction =
         r2 <- assertEq "headerExtract: prevChainN bytes 32-35" prevN extractPrev
         r3 <- assertEq "headerExtract: msgN bytes 36-39" msgN_ extractMsg
         -- Also verify headerSize constant
-        r4 <- assertEq "headerSize == 40" 40 headerSize
+        r7 <- assertEq "headerExtract: epoch bytes 40-43" 0x10203040 (getWord32BE (BS.take 4 (BS.drop 40 wire)))
+        r4 <- assertEq "headerSize == 44" 44 headerSize
         r5 <- assertEq "tagSize == 16" 16 tagSize
-        r6 <- assertEq "minWireSize == 56" 56 minWireSize
-        pure (r1 && r2 && r3 && r4 && r5 && r6)
+        r6 <- assertEq "minWireSize == 60" 60 minWireSize
+        pure (r1 && r2 && r3 && r4 && r5 && r6 && r7)
 
 ------------------------------------------------------------------------
 -- Runner

@@ -318,8 +318,8 @@ testMultiPeer = do
 ------------------------------------------------------------------------
 -- Verifies that encrypted traffic has the expected structure:
 -- Each message on the wire is a 4-byte length prefix followed by
--- (40-byte header + ciphertext + 16-byte GCM tag).
--- The header contains a 32-byte DH public key + 4-byte prev chain N + 4-byte msg N.
+-- (44-byte header + ciphertext + 16-byte GCM tag).
+-- The header: 32-byte DH public key, 4-byte prev chain N, 4-byte msg N, 4-byte epoch.
 -- We verify structure without decryption — checking sizes and non-zero content.
 testWireProtocolStructure :: IO Bool
 testWireProtocolStructure = do
@@ -346,15 +346,14 @@ testWireProtocolStructure = do
                 [] -> error "test: alice traffic vanished"
             wireBytes = teRawBytes lastSend
             wireLen = BS.length wireBytes
-        -- The wire should be: 4-byte length prefix + (40-byte header + 21-byte ciphertext + 16-byte tag)
-        -- Total: 4 + 40 + 21 + 16 = 81 bytes
+        -- The wire should be: 4-byte length prefix + (44-byte header + ciphertext + 16-byte tag)
         -- But ciphertext may be padded, so just check minimum structure
         ok1 <- assertEq "wire: has length prefix (>= 4 bytes)" True (wireLen >= 4)
         -- First 4 bytes are the length prefix
         let payloadLen = fromIntegral (getWord32BE wireBytes) :: Int
         ok2 <- assertEq "wire: payload len matches" True (payloadLen == wireLen - 4)
-        -- Payload should be at least 40 (header) + 1 (min ciphertext) + 16 (tag) = 57 bytes
-        ok3 <- assertEq "wire: payload >= 57 bytes" True (payloadLen >= 57)
+        -- Payload should be at least 44 (header) + 1 + 16 (tag) = 61 bytes
+        ok3 <- assertEq "wire: payload >= 61 bytes" True (payloadLen >= 61)
         -- The wire bytes should NOT contain the plaintext
         ok4 <- assertEq "wire: no plaintext in wire" True
             (not (BS.isInfixOf plaintext wireBytes))

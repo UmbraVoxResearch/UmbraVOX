@@ -250,7 +250,7 @@ largestOver label from to = do
                 body <- recvAll to (fromIntegral (getW32BE len))
                 got <- recvChatMessage b Nothing body
                 ok <- assertEq (label ++ ": " ++ show n ++ " bytes arrive, frame size by class")
-                    (if n <= 17372 then 17464 else 18488, True)
+                    (if n <= 17372 then 17624 else 18648, True)
                     (BS.length body, either (const False) (maybe False (\(_, _, p) -> p == text)) got)
                 case got of
                     Right (Just (b', _, _)) | ok -> go a' b' rest

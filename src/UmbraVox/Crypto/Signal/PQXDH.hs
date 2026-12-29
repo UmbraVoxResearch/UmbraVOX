@@ -206,10 +206,9 @@ initSession aliceIK bundle ekSecret mlkemRand = do
                  Just opk -> fmap (fmap Just) (X25519FFI.x25519 ekSecret' opk)
     case (mDh1, mDh2, mDh3, mDh4) of
         (Just dh1, Just dh2, Just dh3, Just mDh4') -> do
-            -- ML-KEM encapsulation (through the generated FFI seam, M40.49;
-            -- the bridge currently delegates to the reference — see
-            -- FFI.MLKEM768 and MVP-CR-03 / D06-B for the extraction that
-            -- replaces it)
+            -- ML-KEM encapsulation through the generated FFI seam; the C
+            -- underneath is mlkem-native's portable code (doc/VERIFIED-C.md
+            -- section 1)
             -- A key that fails the FIPS 203 checks gives 'Nothing'
             -- (UVX-SEC-001 D3): no session is established.
             mEncaps <- MLKEMFFI.mlkemEncaps (pqpkbPQPreKey bundle) mlkemRand
@@ -258,8 +257,7 @@ pqxdhRespond bobIK spkSecret mOPKSecret pqDK aliceIKPub aliceEKPub pqCt = do
                  Just opkSec -> fmap (fmap Just) (X25519FFI.x25519 opkSec aliceEKPub)
     case (mDh1, mDh2, mDh3, mDh4) of
         (Just dh1, Just dh2, Just dh3, Just mDh4') -> do
-            -- ML-KEM decapsulation (generated FFI seam, M40.49 — see
-            -- pqxdhInitiate for the current reference-delegation caveat)
+            -- ML-KEM decapsulation, mlkem-native as in pqxdhInitiate
             !pqSS <- MLKEMFFI.mlkemDecaps pqDK pqCt
             -- M23.3.2: validate ML-KEM decapsulation output
             if BS.length pqSS /= 32 || constantEq pqSS (BS.replicate 32 0)

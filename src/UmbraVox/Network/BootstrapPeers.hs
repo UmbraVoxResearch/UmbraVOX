@@ -26,12 +26,16 @@ import qualified Network.Socket as NS
 import UmbraVox.Identity.Bootstrap (AddressClass(..), Entry(..), classifyHost)
 import UmbraVox.Identity.BootstrapStore (BootstrapState(..), tickedEntries)
 import UmbraVox.Identity.Pin (toHex)
+import UmbraVox.Network.ProxyState (passedToProxy, proxyInUse)
 
 -- | Every numeric address a name has.
 type Resolver = String -> IO [String]
 
 systemResolver :: Resolver
-systemResolver name = do
+systemResolver name = proxyInUse >>= \proxied -> if proxied then pure [] else lookUp name
+
+lookUp :: Resolver
+lookUp name = do
     let hints = NS.defaultHints { NS.addrSocketType = NS.Stream }
     found <- try (NS.getAddrInfo (Just hints) (Just name) Nothing)
     case found of
@@ -56,9 +60,11 @@ listedSpecs resolve now state = do
   where
     listedSpec e = case classifyHost (enHost e) of
         Nothing -> pure Nothing
-        Just NamedHost -> do
-            addresses <- resolve (enHost e)
-            pure (flip spec e <$> listToMaybe (filter ((== Just PublicAddress) . classifyHost) addresses))
+        Just NamedHost -> passedToProxy (enHost e) >>= \case
+            Just name -> pure (flip spec e <$> name)
+            Nothing -> do
+                addresses <- resolve (enHost e)
+                pure (flip spec e <$> listToMaybe (filter ((== Just PublicAddress) . classifyHost) addresses))
         Just _ -> pure (Just (spec (enHost e) e))
 
 -- | Configured first, then 'listedSpecs'; no node twice, at most

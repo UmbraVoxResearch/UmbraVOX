@@ -1,4 +1,11 @@
 Interface round (2026-12-25; UNRELEASED)
+- The keys of a running chat are renewed with post-quantum cryptography
+  (ML-KEM-768) all the time, not only at its start. The message format changed:
+  both sides need this version. A message that cannot be opened ends the
+  connection, and the app connects again.
+- A SOCKS5 proxy can be set (F4, Advanced, or socks_proxy), for example a Tor
+  you run. Every internet connection then goes through it or waits; direct
+  incoming connections, helping and Find Nearby are off.
 - Your computer can help others connect, if you allow it. The app asks once,
   after some days of use and only where other computers can reach yours; F4,
   Connection turns it on or off. Under Advanced: only for people you give a

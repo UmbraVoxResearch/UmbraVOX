@@ -10,6 +10,7 @@ import Control.Concurrent (forkIO)
 import Control.Monad (void, when)
 import Data.IORef
 
+import UmbraVox.App.Proxy (advertisedNow)
 import UmbraVox.App.Connection (HelperNow(..), helperNow)
 import UmbraVox.App.Invite
 import UmbraVox.App.InviteForm
@@ -121,7 +122,7 @@ noHelper :: Dialog -> IO ()
 noHelper d = do
     let st = dgState d
         cfg = asConfig st
-    reachable <- (not . null) <$> readIORef (cfgAdvertisedEndpoints cfg)
+    reachable <- (not . null) <$> advertisedNow cfg
     relayOnly <- readIORef (cfgRelayOnly cfg)
     let direct = reachable && not relayOnly
         lead = [ "No helper is known yet.", "UmbraVOX needs one to connect you over the internet."

@@ -94,6 +94,16 @@ the crypto paths is commit 36deb106 (2026-12-18), recorded here on
 Revision of 2026-12-17 (two findings in Haskell code around the
 primitives; no primitive, proof or level changes):
 
+- Post-quantum renewal of a running chat (`UmbraVox.Crypto.Signal.PQRatchet`,
+  `UmbraVox.Chat.Session`, `doc/recovery/PQ-RATCHET.md`): a sparse ML-KEM-768
+  exchange beside the Double Ratchet, combined for each message with
+  HKDF-SHA-256; existing primitives and bindings only. Evidence by test only:
+  suites `pq-ratchet` (agreement, the receiver's rules, replay, frame sizes,
+  healing, erasure, vectors of an independent Go implementation) and
+  `tui-send-failure`; `scripts/dev/pq-cross-check.sh` (the Go implementation
+  checks a session of the program). No proof or symbolic model of secrecy or
+  healing; one key for each epoch; secrets returned by the bindings are copied
+  to ordinary memory; constant time not proved; no independent review.
 - Double Ratchet start (`UmbraVox.Crypto.Signal.DoubleRatchet`,
   `UmbraVox.Crypto.Signal.Compat`): the responder's sending chain is a zero
   placeholder until its first received message, and `ratchetEncrypt` and

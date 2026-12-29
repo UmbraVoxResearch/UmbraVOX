@@ -391,7 +391,7 @@ testRequestLimit = do
         secret <- randomBytes 32
         dhSecret <- randomBytes 32
         peerPub <- randomBytes 32
-        mSession <- initChatSession secret dhSecret peerPub
+        mSession <- initChatSession secret BS.empty dhSecret peerPub
         case mSession of
             Nothing -> pure (Left "initChatSession returned Nothing")
             Just session -> do
@@ -435,7 +435,7 @@ testRelayOnlyKeepsRelayedCardRequests = do
         secret <- randomBytes 32
         dhSecret <- randomBytes 32
         peerPub <- randomBytes 32
-        mSession <- initChatSession secret dhSecret peerPub
+        mSession <- initChatSession secret BS.empty dhSecret peerPub
         case mSession of
             Nothing -> pure (Left "initChatSession returned Nothing")
             Just session -> do
@@ -461,7 +461,7 @@ testSettingsConnectionModeDisconnectsRemoteSessions = do
     secret <- randomBytes 32
     dhSecret <- randomBytes 32
     peerPub <- randomBytes 32
-    mSession <- initChatSession secret dhSecret peerPub
+    mSession <- initChatSession secret BS.empty dhSecret peerPub
     let session = case mSession of
                       Just s  -> s
                       Nothing -> error "Dialogs: initChatSession returned Nothing (impossible with random keys)"

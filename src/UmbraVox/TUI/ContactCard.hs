@@ -23,6 +23,7 @@ import Data.Time.Clock.POSIX (posixSecondsToUTCTime)
 import Data.Time.Format (defaultTimeLocale, formatTime)
 import Data.Word (Word32)
 
+import UmbraVox.App.Proxy (advertisedNow)
 import UmbraVox.Crypto.Random (randomBytes)
 import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
@@ -71,7 +72,7 @@ signCardLink :: AppState -> IdentityStore -> BS.ByteString -> CardDates
 signCardLink st store token dates = do
     let cfg = asConfig st
     relayOnly <- readIORef (cfgRelayOnly cfg)
-    advertised <- readIORef (cfgAdvertisedEndpoints cfg)
+    advertised <- advertisedNow cfg
     name <- readIORef (cfgDisplayName cfg)
     refused <- mapM (refusedCardHost . invHost) advertised
     -- Relay-only gives no address to anyone.

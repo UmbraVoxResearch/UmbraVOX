@@ -9,9 +9,10 @@ import Data.IORef (readIORef, writeIORef)
 
 import UmbraVox.App.Connection
 import UmbraVox.App.PasteField (looksWhole)
+import UmbraVox.App.Proxy (proxySentence, proxyStateLine)
 import UmbraVox.TUI.Contacts.View
 import UmbraVox.TUI.Draft (syncComposer)
-import UmbraVox.TUI.HelpScreen (helpSection)
+import UmbraVox.TUI.HelpScreen (helpSection, openAdvanced)
 import UmbraVox.TUI.PasteInvite (takeCodeText)
 import UmbraVox.TUI.RuntimeRelay (applyRelaySetting)
 import UmbraVox.TUI.RuntimeNetwork (getOrCreateIdentity)
@@ -24,7 +25,10 @@ chatNow st = syncComposer st >>= \case
     Just (_, si) -> do
         status <- readIORef (siStatus si)
         pure $ case (status, anyInfo <$> siTransport si) of
-            (Online, Just info) -> if take 6 info == "relay:" then ChatHelped else ChatDirect
+            (Online, Just info)
+                | take 6 info == "relay:" -> ChatHelped
+                | take 6 info == "proxy:" -> NoChat  -- the proxy line says it
+                | otherwise -> ChatDirect
             (Offline, _) -> ChatDown
             _ -> NoChat
 
@@ -35,8 +39,11 @@ openConnection st = do
     chat <- chatNow st
     let clean h = h { hnName = safeText 56 (hnName h) }
     (helping, buttons) <- helpSection st (openConnection st)
-    showModal st (plainModal "connection" "Connection" (connectionLines offline (clean <$> helper) chat ++ helping)
-        (("Name my own helper", nameOwn st) : buttons))
+    proxy <- maybe [] (\line -> ["", proxySentence line]) <$> proxyStateLine
+    let advanced = ("Advanced", openAdvanced st (openConnection st))
+    showModal st (plainModal "connection" "Connection"
+        (connectionLines offline (clean <$> helper) chat ++ proxy ++ helping)
+        (("Name my own helper", nameOwn st) : buttons ++ [advanced]))
 
 -- | An entry code, or the relay as its program prints it.
 nameOwn :: AppState -> IO ()

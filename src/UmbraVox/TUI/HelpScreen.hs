@@ -1,11 +1,11 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- | Helping others on the screen: the one question, the lines and buttons of
--- the Connection page and its Advanced view.
+-- the Connection page, and the Advanced page.
 module UmbraVox.TUI.HelpScreen
     ( startHelpSharing
     , showHelpQuestion
     , helpSection
-    , openHelpAdvanced
+    , openAdvanced
     ) where
 
 import Control.Concurrent (ThreadId)
@@ -18,6 +18,8 @@ import System.IO (hFlush, stdout)
 import UmbraVox.App.HelpControl (HelpControl(..))
 import UmbraVox.App.HelpRules (HelpAnswer(..), codeLines, helpLine, questionLines)
 import UmbraVox.App.Helping (HelpingHooks(..), defaultHelpingEnv, startHelping)
+import UmbraVox.Network.ProxyState (proxyInUse)
+import UmbraVox.TUI.ProxyScreen (proxySection)
 import UmbraVox.TUI.Contacts.View (leaveModal, plainModal, setStatus, showModal)
 import UmbraVox.TUI.Terminal (clipboardSequence)
 import UmbraVox.TUI.Types
@@ -61,13 +63,11 @@ helpSection st reopen = readIORef (cfgHelp (asConfig st)) >>= \case
     Nothing -> pure ([], [])
     Just control -> do
         (given, progress) <- hcView control
-        pure (["", helpLine given progress], buttons control given)
+        pure (["", helpLine given progress], [toggle control given])
   where
-    buttons control given =
-        [ if given `elem` [HelpEveryone, HelpCode]
-            then ("Helping others: turn off", setAnswer st control HelpOff reopen)
-            else ("Helping others: turn on", turnOn st control reopen)
-        , ("Advanced", openHelpAdvanced st reopen) ]
+    toggle control given
+        | given `elem` [HelpEveryone, HelpCode] = ("Helping others: turn off", setAnswer st control HelpOff reopen)
+        | otherwise = ("Helping others: turn on", turnOn st control reopen)
 
 -- | Turning on shows the question first, so that its words are read.
 turnOn :: AppState -> HelpControl -> IO () -> IO ()
@@ -75,8 +75,13 @@ turnOn st control reopen = unlessPrivate st $
     showHelpQuestion st (\a -> setAnswer st control a reopen)
 
 unlessPrivate :: AppState -> IO () -> IO ()
-unlessPrivate st act = readIORef (cfgRelayOnly (asConfig st)) >>= \private ->
-    if private then setStatus st "More privacy is on: helping others is off" else act
+unlessPrivate st act = do
+    private <- readIORef (cfgRelayOnly (asConfig st))
+    proxied <- proxyInUse
+    case (private, proxied) of
+        (True, _) -> setStatus st "More privacy is on: helping others is off"
+        (_, True) -> setStatus st "A proxy is set: helping others is off"
+        _ -> act
 
 setAnswer :: AppState -> HelpControl -> HelpAnswer -> IO () -> IO ()
 setAnswer st control new next = do
@@ -86,15 +91,22 @@ setAnswer st control new next = do
     unsaved HelpOff = "Helping others is off now, but this could not be saved"
     unsaved _ = "Helping others needs a saved identity"
 
-openHelpAdvanced :: AppState -> IO () -> IO ()
-openHelpAdvanced st reopen = readIORef (cfgHelp (asConfig st)) >>= mapM_ (\control -> do
+-- | The proxy first, then helping where there is a helper runner.
+openAdvanced :: AppState -> IO () -> IO ()
+openAdvanced st reopen = do
+    (proxyLines, proxyButtons) <- proxySection st
+    (helpLines, helpButtons) <- readIORef (cfgHelp (asConfig st))
+        >>= maybe (pure ([], [])) (helpAdvanced st (openAdvanced st reopen))
+    showModal st (plainModal "advanced" "Advanced" (proxyLines ++ helpLines)
+        (proxyButtons ++ helpButtons ++ [("Back", reopen)]))
+
+helpAdvanced :: AppState -> IO () -> HelpControl -> IO ([String], [(String, IO ())])
+helpAdvanced st again control = do
     (given, progress) <- hcView control
-    let codeOnly = unlessPrivate st (setAnswer st control HelpCode (openHelpAdvanced st reopen))
-        actions = [ ("Help only people I give a code", codeOnly) ]
-            ++ [ ("Copy entry code", copyCode st control) | given == HelpCode ]
-            ++ [ ("Back", reopen) ]
-    showModal st (plainModal "help-advanced" "Helping Others: Advanced"
-        (helpLine given progress : "" : codeLines) actions))
+    let codeOnly = unlessPrivate st (setAnswer st control HelpCode again)
+    pure ( "" : helpLine given progress : "" : codeLines
+         , ("Help only people I give a code", codeOnly)
+             : [ ("Copy entry code", copyCode st control) | given == HelpCode ] )
 
 copyCode :: AppState -> HelpControl -> IO ()
 copyCode st control = hcCode control >>= \case

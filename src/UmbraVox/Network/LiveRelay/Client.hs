@@ -60,6 +60,7 @@ import UmbraVox.Network.DHT.Transport (DHTNodeIdentity(..), genNodeIdentity)
 import UmbraVox.Network.LiveRelay.Circuit (RelayCircuit, circuitOf)
 import UmbraVox.Network.LiveRelay.Protocol
 import UmbraVox.Network.Noise (noiseHandshakeInitiatorWhyWith)
+import UmbraVox.Network.ProxyState (allowProxy)
 import UmbraVox.Network.Transport (connectWithTimeoutUs)
 import UmbraVox.Network.TransportClass (AnyTransport(..), anyClose, anyRefuse)
 
@@ -276,7 +277,8 @@ incoming park events rid token = mask_ $ do
 -- within @us@.  On any other end the connection is closed.
 toCircuit :: Int -> RelayEntry -> RelayMsg -> IO (Either RelayError AnyTransport)
 toCircuit us entry first = do
-    r <- timeout us $ openFresh entry >>= \case
+    limit <- allowProxy us
+    r <- timeout limit $ openFresh entry >>= \case
         Left e -> pure (Left e)
         Right ch -> bracketOnError (pure ch) closeChannel $ \_ -> do
             sent <- sendFirstMsg ch first

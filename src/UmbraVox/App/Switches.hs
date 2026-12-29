@@ -38,6 +38,7 @@ module UmbraVox.App.Switches
     , findableKey
     , relaysKey
     , pathKey
+    , socksProxyKey
     , pathModeName
     , parsePathModeName
     , storePathMode
@@ -65,10 +66,12 @@ import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as C8
 
+import UmbraVox.App.Options (Options(..), currentOptions)
 import UmbraVox.App.Relays (hasRelay)
 import UmbraVox.App.Config (AppConfig(..), PathMode(..), RequestPolicy(..))
 import UmbraVox.Identity.Store (IdentityStore, identityStoreSetSettings, identityStoreSetting)
 import UmbraVox.Network.LiveRelay.Protocol (RelayEntry, parseRelayEntry, renderRelayEntry)
+import UmbraVox.Network.ProxyState (ProxyRoute(..), parseProxyAddr, setProxyRoute)
 
 -- | Store keys.
 requestsKey, relayOnlyKey, legacyReachKey, dhtKey, lanKey, relaysKey :: String
@@ -84,6 +87,10 @@ pathKey = "path"
 
 findableKey :: String
 findableKey = "dht_findable"
+
+-- | The SOCKS5 proxy as @host:port@; empty for none.
+socksProxyKey :: String
+socksProxyKey = "socks_proxy"
 
 -- | The stored name of the request policy.
 requestPolicyName :: RequestPolicy -> String
@@ -135,6 +142,7 @@ loadSwitchesFrom cfg store = do
         Just m -> writeIORef (cfgPathMode cfg) m >> pure [(pathKey, pathModeName m)]
         Nothing -> pure []
     (rl, relayNotice) <- setting relaysKey >>= loadStoredRelays cfg
+    (xl, proxyNotice) <- setting socksProxyKey >>= loadStoredProxy
     -- Stored relay-only without a relay stays on (never wider); nothing
     -- connects until one is added (M5).
     relayOnly <- readIORef (cfgRelayOnly cfg)
@@ -143,9 +151,25 @@ loadSwitchesFrom cfg store = do
             | relayOnly && not relayNow = Just
                 "Relay-only without a relay: nothing connects until you add one (Settings > Discovery > 7)"
             | otherwise = Nothing
-        notices = [ n | Just n <- [nP, relayNotice, relayOnlyNotice] ]
-    pure ( p ++ d ++ l ++ f ++ pl ++ rl
+        notices = [ n | Just n <- [nP, relayNotice, relayOnlyNotice, proxyNotice] ]
+    pure ( p ++ d ++ l ++ f ++ pl ++ rl ++ xl
          , if null notices then Nothing else Just (intercalate "; " notices) )
+
+-- | The socks_proxy option, when set, is for this run (applied at start);
+-- otherwise the stored proxy.  One this version cannot read blocks every
+-- connection rather than go around it.
+loadStoredProxy :: Maybe String -> IO ([(String, String)], Maybe String)
+loadStoredProxy stored = do
+    given <- optSocksProxy <$> currentOptions
+    case (given, stored) of
+        (Nothing, Just v) | not (null v) -> case parseProxyAddr v of
+            Right address -> do
+                setProxyRoute (RouteVia address)
+                pure ([(socksProxyKey, "set")], Nothing)
+            Left _ -> do
+                setProxyRoute RouteBlocked
+                pure ([], Just "stored proxy unreadable: nothing connects until you set it again")
+        _ -> pure ([], Nothing)
 
 -- | A setting as read: its value, and a notice when it is not what was
 -- stored.

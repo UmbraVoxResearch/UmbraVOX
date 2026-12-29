@@ -587,15 +587,15 @@ testPL008SkippedKeyEviction = do
 ------------------------------------------------------------------------
 
 -- | Simplified local wire decoder for structural testing only.
--- Format: dhPub(32) || prevN(4) || msgN(4) || ct(>=1) || tag(16).
+-- Format: dhPub(32) || prevN(4) || msgN(4) || epoch(4) || ct(>=1) || tag(16).
 localDecodeWire :: ByteString
                 -> Maybe (ByteString, ByteString, ByteString, ByteString)
 localDecodeWire bs
-    | BS.length bs < 57 = Nothing  -- minWireSize (56) + 1 ct byte
+    | BS.length bs < 61 = Nothing  -- minWireSize (60) + 1 ct byte
     | otherwise =
         let dhPub'  = BS.take 32 bs
-            hdrRest = BS.take 8 (BS.drop 32 bs)
-            payload = BS.drop 40 bs
+            hdrRest = BS.take 12 (BS.drop 32 bs)
+            payload = BS.drop 44 bs
             payLen  = BS.length payload
         in if payLen < 16 then Nothing else
             let ct'  = BS.take (payLen - 16) payload
@@ -605,9 +605,9 @@ localDecodeWire bs
 
 testPL013NoiseTrailingBytesRejected :: IO Bool
 testPL013NoiseTrailingBytesRejected = do
-    -- Valid wire frame: 32+4+4+1+16 = 57 bytes
+    -- Valid wire frame: 32+4+4+4+1+16 = 61 bytes
     let dhPub  = BS.replicate 32 0xDE
-        hdr    = BS.pack [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01]
+        hdr    = BS.pack [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00]
         ct     = BS.singleton 0xAB
         tag    = BS.replicate 16 0xCD
         validFrame = dhPub <> hdr <> ct <> tag

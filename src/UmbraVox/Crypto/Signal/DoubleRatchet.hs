@@ -13,8 +13,15 @@ module UmbraVox.Crypto.Signal.DoubleRatchet
     , RatchetError(..)
     , ratchetInitAlice
     , ratchetInitBob
+      -- * With the post-quantum epoch key (what a chat uses)
+    , MessageKeyFinish
+    , EpochKeys
+    , ratchetEncryptWith
+    , ratchetDecryptWith
+      -- * The Double Ratchet alone, epoch 0 (tests; not a chat)
     , ratchetEncrypt
     , ratchetDecrypt
+    , classicalKeys
       -- * Audited constants (exported for regression testing)
     , maxTotalSkipped
     , maxRatchetSkip
@@ -77,6 +84,13 @@ data RatchetError
       -- be refreshed via a new DH exchange before further use.
     | DecryptionFailed
       -- ^ GCM tag verification failed (ciphertext tampered or wrong key).
+    | EpochRefused
+      -- ^ The header names a post-quantum epoch outside the window; refused
+      --   before any decryption.
+    | ExchangeRefused String
+      -- ^ The post-quantum exchange refused a frame; the session has ended.
+    | SessionEnded
+      -- ^ The session was wiped and can neither send nor receive.
     | PersistenceError String
       -- ^ Counter persistence failed before encryption; the plaintext
       -- has NOT been encrypted.  Callers must not retry with the same
@@ -180,7 +194,26 @@ data RatchetHeader = RatchetHeader
       -- ^ Number of messages in previous sending chain
     , rhMsgN       :: !Word32
       -- ^ Message number in current sending chain
+    , rhEpoch      :: !Word32
+      -- ^ Post-quantum epoch whose key finished the message key
     } deriving stock (Show, Eq)
+
+-- | Turns the chain's message key into the key of the frame.
+type MessageKeyFinish = ByteString -> IO ByteString
+
+-- | The finishing step of each epoch that may be opened; 'Nothing' refuses.
+type EpochKeys = Word32 -> Maybe MessageKeyFinish
+
+-- | Epoch 0 with the message key unchanged: no post-quantum part.
+classicalKeys :: EpochKeys
+classicalKeys 0 = Just pure
+classicalKeys _ = Nothing
+
+-- | What opening a frame takes besides the state and the frame.
+data Opening = Opening
+    { opFinish :: !MessageKeyFinish
+    , opRandom :: !(Int -> IO ByteString)  -- ^ for a new DH secret
+    }
 
 ------------------------------------------------------------------------
 -- Constants
@@ -442,7 +475,13 @@ ratchetInitBob sharedSecret bobSPKSecret = do
 ratchetEncrypt :: RatchetState
                -> ByteString          -- ^ Plaintext
                -> IO (Either RatchetError (RatchetState, RatchetHeader, ByteString, ByteString))
-ratchetEncrypt st plaintext
+ratchetEncrypt = ratchetEncryptWith 0 pure
+
+-- | 'ratchetEncrypt' under a post-quantum epoch: the header names it and
+-- @finish@ turns the message key into the frame's key.
+ratchetEncryptWith :: Word32 -> MessageKeyFinish -> RatchetState -> ByteString
+                   -> IO (Either RatchetError (RatchetState, RatchetHeader, ByteString, ByteString))
+ratchetEncryptWith epoch finish st plaintext
     -- No sending chain before the first received message (see
     -- 'NoSendingChain'): the responder's chain is still the zero placeholder.
     | Nothing <- rsDHRecv st = pure (Left NoSendingChain)
@@ -461,10 +500,12 @@ ratchetEncrypt st plaintext
                     { rhDHPublic   = snd (rsDHSend st)
                     , rhPrevChainN = rsPrevChainN st
                     , rhMsgN       = rsSendN st
+                    , rhEpoch      = epoch
                     }
                 -- Encrypt with AES-256-GCM
                 !aad = encodeHeader header
-            (ct, tag) <- GCMFFI.gcmEncrypt msgKey nonce aad plaintext
+            key <- finish msgKey
+            (ct, tag) <- GCMFFI.gcmEncrypt key nonce aad plaintext
             let -- Update state
                 !st' = st
                     { rsSendChain    = newChainKey
@@ -496,7 +537,21 @@ ratchetDecrypt :: RatchetState
                -> ByteString          -- ^ Ciphertext
                -> ByteString          -- ^ GCM tag (16 bytes)
                -> IO (Either RatchetError (Maybe (RatchetState, ByteString)))
-ratchetDecrypt st header ct tag
+ratchetDecrypt = ratchetDecryptWith randomBytes classicalKeys
+
+-- | 'ratchetDecrypt' with the post-quantum epochs that may be opened and the
+-- source of a new DH secret.  An epoch without a key is refused before any
+-- decryption work.
+ratchetDecryptWith :: (Int -> IO ByteString) -> EpochKeys -> RatchetState -> RatchetHeader
+                   -> ByteString -> ByteString
+                   -> IO (Either RatchetError (Maybe (RatchetState, ByteString)))
+ratchetDecryptWith random keys st header ct tag = case keys (rhEpoch header) of
+    Nothing -> pure (Left EpochRefused)
+    Just finish -> openFrame (Opening finish random) st header ct tag
+
+openFrame :: Opening -> RatchetState -> RatchetHeader -> ByteString -> ByteString
+          -> IO (Either RatchetError (Maybe (RatchetState, ByteString)))
+openFrame op st header ct tag
     -- M8.1.1 / M10.2.2: Reject decryption when receive counter is exhausted
     -- to prevent counter overflow.  A DH ratchet step resets the counter.
     | rsRecvN st >= 0xFFFFFFFE = pure (Left CounterExhausted)
@@ -504,19 +559,19 @@ ratchetDecrypt st header ct tag
         -- M27.6.9: Get current wall-clock time for skipped-key expiry
         nowSecs <- round <$> getPOSIXTime
         -- Try skipped keys first
-        mSkipped <- trySkippedKeys st nowSecs header ct tag
+        mSkipped <- trySkippedKeys op st nowSecs header ct tag
         case mSkipped of
             Just result -> pure (Right (Just result))
-            Nothing     -> ratchetDecryptNew st header nowSecs ct tag
+            Nothing     -> ratchetDecryptNew op st header nowSecs ct tag
 
 -- | Decrypt a message that is not in the skipped-key cache.  The checks
 -- come before any work: the aggregate skip distance (M23.3.3 rate limit),
 -- then the replay of a DH key; only then the DH ratchet step, if the
 -- header carries a new peer key, and the receiving chain.
-ratchetDecryptNew :: RatchetState -> RatchetHeader -> Word64
+ratchetDecryptNew :: Opening -> RatchetState -> RatchetHeader -> Word64
                   -> ByteString -> ByteString
                   -> IO (Either RatchetError (Maybe (RatchetState, ByteString)))
-ratchetDecryptNew st header nowSecs ct tag
+ratchetDecryptNew op st header nowSecs ct tag
     | ratchetSkipDistance st header needsDH > maxRatchetSkip = pure (Left RatchetSkipExceeded)
     | needsDH && isDHKeyReplayed st (rhDHPublic header) = pure (Left DHKeyReplay)
     -- Finding (2026-12-23): until the first DH ratchet step on receive, the
@@ -528,11 +583,11 @@ ratchetDecryptNew st header nowSecs ct tag
     -- Verified: double-ratchet DR-ZERO-CHAIN.
     | not needsDH && Seq.null (rsSeenDHKeys st) = pure (Right Nothing)
     | otherwise = do
-        st1 <- if needsDH then dhRatchet st header nowSecs else pure (Just (st, pure ()))
+        st1 <- if needsDH then dhRatchet (opRandom op) st header nowSecs else pure (Just (st, pure ()))
         case st1 of
             Nothing  -> pure (Right Nothing)  -- Too many skipped keys
             Just (st2, eraseDisplaced) ->
-                decryptInReceivingChain st2 eraseDisplaced header nowSecs ct tag
+                decryptInReceivingChain op st2 eraseDisplaced header nowSecs ct tag
   where
     needsDH = headerNeedsDHRatchet st header
 
@@ -577,10 +632,10 @@ ratchetSkipDistance st header needsDH
 --              rejected and the original still decrypts afterwards) and
 --              double-ratchet DR-ZERO (a forged DH key leaves the session
 --              usable in both directions).
-decryptInReceivingChain :: RatchetState -> IO () -> RatchetHeader -> Word64
+decryptInReceivingChain :: Opening -> RatchetState -> IO () -> RatchetHeader -> Word64
                         -> ByteString -> ByteString
                         -> IO (Either RatchetError (Maybe (RatchetState, ByteString)))
-decryptInReceivingChain st2 eraseDisplaced header nowSecs ct tag = do
+decryptInReceivingChain op st2 eraseDisplaced header nowSecs ct tag = do
     st3m <- skipMessageKeys st2 (rhMsgN header) nowSecs
     case st3m of
         Nothing -> pure (Right Nothing)  -- Too many skipped keys
@@ -589,7 +644,8 @@ decryptInReceivingChain st2 eraseDisplaced header nowSecs ct tag = do
             (newChainKey, msgKey) <- kdfCK (rsRecvChain st3)
             nonce <- makeNonce (rsRecvChain st3) (rsRecvN st3)
             let !aad = encodeHeader header
-            mPt <- GCMFFI.gcmDecrypt msgKey nonce aad ct tag
+            key <- opFinish op msgKey
+            mPt <- GCMFFI.gcmDecrypt key nonce aad ct tag
             case mPt of
                 Nothing -> pure (Right Nothing)
                 Just plaintext -> do
@@ -662,8 +718,9 @@ recordDHKey st peerPub =
 -- authenticates, so they are returned as an erasure action for
 -- 'decryptInReceivingChain' to run after GCM succeeds; only the intermediate
 -- root key, which no state holds, is zeroed here.
-dhRatchet :: RatchetState -> RatchetHeader -> Word64 -> IO (Maybe (RatchetState, IO ()))
-dhRatchet st header nowSecs = do
+dhRatchet :: (Int -> IO ByteString) -> RatchetState -> RatchetHeader -> Word64
+          -> IO (Maybe (RatchetState, IO ()))
+dhRatchet random st header nowSecs = do
     -- Skip any remaining messages in old receiving chain
     st1m <- skipMessageKeys st (rhPrevChainN header) nowSecs
     case st1m of
@@ -693,7 +750,7 @@ dhRatchet st header nowSecs = do
                         !oldRecvChain = rsRecvChain st2
                     (rootKey1, recvChain) <- kdfRK oldRootKey dhOutput1
                     -- Generate new sending keypair from CSPRNG
-                    newDHSecret <- randomBytes 32
+                    newDHSecret <- random 32
                     newDHKP <- generateDH newDHSecret
                     mDhOutput2 <- dhIO newDHKP peerPub
                     case mDhOutput2 of
@@ -727,9 +784,9 @@ dhRatchet st header nowSecs = do
 -- M15.3: Now monadic (IO) — makeNonce requires IO for SecureBytes.
 -- M40.32: the stored msgKey/chainKey are 'SecureBytes'; the chain key is
 -- passed straight to 'makeNonce' and the consumed entry is zeroed after use.
-trySkippedKeys :: RatchetState -> Word64 -> RatchetHeader -> ByteString -> ByteString
+trySkippedKeys :: Opening -> RatchetState -> Word64 -> RatchetHeader -> ByteString -> ByteString
                -> IO (Maybe (RatchetState, ByteString))
-trySkippedKeys st nowSecs header ct tag = do
+trySkippedKeys op st nowSecs header ct tag = do
     let !lookupKey = (rhDHPublic header, rhMsgN header)
         -- M27.6.9: split expired entries (by wall-clock timestamp) from live
         -- ones so the expired key material can be zeroed (M40.32) rather than
@@ -743,9 +800,9 @@ trySkippedKeys st nowSecs header ct tag = do
             -- Re-derive nonce from the stored chain key, matching the nonce
             -- used during encryption (M10.2.5: nonce comes from chain key).
             nonce <- makeNonce chainKeySB (rhMsgN header)
-            msgKey <- toByteString msgKeySB
+            key <- toByteString msgKeySB >>= opFinish op
             let !aad = encodeHeader header
-            mPt <- GCMFFI.gcmDecrypt msgKey nonce aad ct tag
+            mPt <- GCMFFI.gcmDecrypt key nonce aad ct tag
             case mPt of
                 Just plaintext -> do
                     -- M40.32: zero the consumed key material and the entries
@@ -965,9 +1022,10 @@ encodeWord64LE w = BS.pack
     ]
 
 -- | Encode a header as associated data for GCM authentication.
--- Format: DH public key (32) || prevChainN (4) || msgN (4) = 40 bytes.
+-- Format: DH public key (32) || prevChainN (4) || msgN (4) || epoch (4) = 44 bytes.
 encodeHeader :: RatchetHeader -> ByteString
 encodeHeader hdr =
     rhDHPublic hdr
     <> encodeWord32BE (rhPrevChainN hdr)
     <> encodeWord32BE (rhMsgN hdr)
+    <> encodeWord32BE (rhEpoch hdr)

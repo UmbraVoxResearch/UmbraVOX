@@ -11,9 +11,8 @@ import Test.Util
 import qualified Data.ByteString as BS
 import Data.Word (Word64)
 import UmbraVox.Chat.Session
-    ( ChatSession(..), initChatSession, sendChatMessage, recvChatMessage )
+    ( ChatSession, initChatSession, initChatSessionBob, sendChatMessage, recvChatMessage )
 import UmbraVox.Crypto.Curve25519 (x25519, x25519Basepoint)
-import UmbraVox.Crypto.Signal.DoubleRatchet (RatchetState, ratchetInitBob)
 
 -- | Wall-clock stub for tests (no real time needed).
 testWallClock :: Word64
@@ -32,7 +31,7 @@ runTests = do
     pure (and results)
 
 -- | Helper: create an Alice/Bob chat session pair from deterministic secrets.
-mkSessionPair :: PRNG -> IO (ChatSession, BobState)
+mkSessionPair :: PRNG -> IO (ChatSession, ChatSession)
 mkSessionPair g0 = do
     let (sharedSecret, g1) = nextBytes 32 g0
         (aliceDHSec,   g2) = nextBytes 32 g1
@@ -42,15 +41,12 @@ mkSessionPair g0 = do
         bobDHPub = case x25519 bobDHSec x25519Basepoint of
             Just pub -> pub
             Nothing  -> error "test: expected Just from x25519 of the basepoint with a non-zero secret"
-    mAlice <- initChatSession sharedSecret aliceDHSec bobDHPub
+    mAlice <- initChatSession sharedSecret BS.empty aliceDHSec bobDHPub
     let alice = case mAlice of
                     Just s  -> s
                     Nothing -> error "mkSessionPair: initChatSession returned Nothing"
-    bobRatchet <- ratchetInitBob sharedSecret bobDHSec
-    pure (alice, BobState bobRatchet)
-
--- | Wrapper to hold Bob's ratchet state for use with recvChatMessage.
-newtype BobState = BobState { bsRatchet :: RatchetState }
+    bob <- initChatSessionBob sharedSecret BS.empty bobDHSec
+    pure (alice, bob)
 
 -- | Dummy 32-byte sender identity hash for tests.
 testSenderId :: BS.ByteString
@@ -66,9 +62,7 @@ testSendRecvRoundTrip = do
     case sendResult of
         Left _ -> putStrLn "  FAIL: send/recv round-trip (send error)" >> pure False
         Right (_alice', wire) -> do
-            -- Bob decrypts using a ChatSession wrapping his ratchet state
-            let bobSession = ChatSession { csRatchet = bsRatchet bob, csRouteTokens = Nothing }
-            recvResult <- recvChatMessage bobSession Nothing wire
+            recvResult <- recvChatMessage bob Nothing wire
             case recvResult of
                 Left _  -> putStrLn "  FAIL: send/recv round-trip (recv error)" >> pure False
                 Right Nothing -> do
@@ -84,7 +78,7 @@ testMultipleMessages :: IO Bool
 testMultipleMessages = do
     let g = mkPRNG 200
     (alice0, bob) <- mkSessionPair g
-    let bobSession0 = ChatSession { csRatchet = bsRatchet bob, csRouteTokens = Nothing }
+    let bobSession0 = bob
         msg1 = strToBS "first"
         msg2 = strToBS "second message here"
         msg3 = strToBS "third"

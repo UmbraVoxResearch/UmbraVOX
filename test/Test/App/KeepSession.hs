@@ -264,7 +264,7 @@ silentSession cfg fp = do
     secret <- randomBytes 32
     dh <- randomBytes 32
     peer <- randomBytes 32
-    Just session <- initChatSession secret dh peer
+    Just session <- initChatSession secret BS.empty dh peer
     sid <- addSessionFor cfg (AnyTransport (Silent over)) session "silent" (Just fp)
     pure (sid, void (tryPutMVar over ()))
 

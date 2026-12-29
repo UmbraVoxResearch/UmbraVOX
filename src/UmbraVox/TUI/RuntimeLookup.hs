@@ -30,6 +30,7 @@ import Data.Word (Word64)
 import GHC.Clock (getMonotonicTimeNSec)
 import System.Timeout (timeout)
 
+import UmbraVox.Network.ProxyState (allowProxy)
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.App.Shutdown (epochCurrent, networkEpoch)
 import UmbraVox.Crypto.Random (randomBytes)
@@ -157,7 +158,8 @@ lookupContactHints st fp@(Fingerprint fpBytes) c = do
                 case fromDHT of
                     Found hs expiry -> pure (Found hs expiry)
                     other -> do
-                        fromService <- timeout lookupBoundUs $
+                        limit <- allowProxy lookupBoundUs
+                        fromService <- timeout limit $
                             resolveContactPresenceUntil Nothing Nothing mTarget slot
                         pure (maybe other (uncurry Found) (maybe Nothing id fromService))
             let hints = answeredHints (Just answer)
@@ -201,7 +203,8 @@ decoyedResolve cfg dsv owner cap = do
             real = resolvePresenceAll (dsvState dsv) owner cap posix send (void . tryPutMVar result)
                 `finally` tryPutMVar result (Left PresenceNotFound)
         runBundle env (decoyLookup dsv send) (Just real)
-        r <- timeout (lookupBoundUs + 2 * maxStartGapUs) (takeMVar result)
+        limit <- allowProxy (lookupBoundUs + 2 * maxStartGapUs)
+        r <- timeout limit (takeMVar result)
         pure $ case r of
             Just (Right (payload, expiry)) -> maybe FoundNothing (`Found` expiry) (decodeHints payload)
             _ -> FoundNothing

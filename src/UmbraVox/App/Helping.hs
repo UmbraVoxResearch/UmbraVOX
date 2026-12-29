@@ -62,6 +62,7 @@ import UmbraVox.Network.LiveRelay.Client (RelayError, relayReach)
 import UmbraVox.Network.LiveRelay.Protocol (HelperEntry, RelayEntry(..))
 import UmbraVox.Network.LiveRelay.Reach (publicAddress)
 import UmbraVox.Network.LiveRelay.Server (homeRelayLimits)
+import UmbraVox.Network.ProxyState (proxyInUse)
 import UmbraVox.Runtime.HelperFrames (HelperSettings(..))
 
 -- | The computer, time and chance.
@@ -71,7 +72,7 @@ data HelpingEnv = HelpingEnv
     , enClock   :: IO Double   -- ^ monotonic seconds
     , enRandom  :: IO Double   -- ^ 0 to 1
     , enNetwork :: IO (Maybe ByteString)
-    , enProxy   :: IO Bool     -- ^ the app has no proxy setting yet
+    , enProxy   :: IO Bool     -- ^ a proxy is set: nobody is helped
     , enRelays  :: AppConfig -> IO [RelayEntry]  -- ^ the relays in use
     , enReach   :: RelayEntry -> (ByteString, ByteString) -> Bool -> Word16
                 -> IO (Either RelayError (Maybe ByteString))
@@ -119,7 +120,7 @@ data Helping = Helping
 
 defaultHelpingEnv :: HelpingEnv
 defaultHelpingEnv = HelpingEnv defaultHelperEnv (floor <$> getPOSIXTime) getMonotonicTime chance
-    readNetworkFacts (pure False) usableRelays relayReach (60 * 1000000)
+    readNetworkFacts proxyInUse usableRelays relayReach (60 * 1000000)
   where
     chance = BS.foldl' (\a b -> (a + fromIntegral b) / 256) 0 <$> randomBytes 4
 
@@ -484,11 +485,12 @@ view h = do
     private <- readIORef (cfgRelayOnly (hgConfig h))
     let state = offFor mem stored
     offline <- readIORef (cfgOffline (hgConfig h))
+    proxied <- enProxy (hgEnv h)
     now <- enNow (hgEnv h)
     let net = mmNet mem >>= (`netOf` state)
         unreachable = mmUnreachable mem || maybe False (triedToday now) net
         progress
-            | not (helpingWanted state) || offline || private = ProgressOff
+            | not (helpingWanted state) || offline || private || proxied = ProgressOff
             | unreachable = Unreachable
             | otherwise = childProgress child
     pure (hpAnswer state, progress)

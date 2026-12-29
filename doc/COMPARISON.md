@@ -53,7 +53,7 @@ protection: the start of a conversation, and also the keys renewed during it.
 
 | Program | Start of the conversation | Renewed during it |
 |---|---|---|
-| **UmbraVOX** | yes (X25519 with ML-KEM-768) | **no** |
+| **UmbraVOX** | yes (X25519 with ML-KEM-768) | yes (ML-KEM-768); not yet reviewed from outside |
 | Signal | yes | yes [16] |
 | iMessage | yes | yes [17] |
 | SimpleX | yes | yes [18] |
@@ -63,8 +63,8 @@ protection: the start of a conversation, and also the keys renewed during it.
 | The others | not confirmed | not confirmed |
 
 What this means for UmbraVOX: a recorded conversation stays protected, because every key depends on its start, and every
-new connection starts afresh. What is missing: if somebody steals the keys of a running conversation and also has a quantum
-computer, the conversation does not become safe again until the next connection. The keys that prove who somebody is are of
+new connection starts afresh. If somebody steals the keys of a running conversation and also has a quantum computer, the
+conversation becomes safe again after some messages in both directions, or some time without any. The keys that prove who somebody is are of
 the usual kind; that matters only once such a computer exists.
 
 ## Who can see what

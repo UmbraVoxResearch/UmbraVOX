@@ -75,7 +75,7 @@ tryRecv sess wire = do
         Right (Just (s', _sid, pt)) -> pure (Just (s', pt))
         Right Nothing               -> pure Nothing
         Left err
-            | err `elem` [DecryptionFailed, RatchetSkipExceeded, DHKeyReplay] -> pure Nothing
+            | err `elem` [DecryptionFailed, RatchetSkipExceeded, DHKeyReplay, EpochRefused] -> pure Nothing
             | otherwise -> fail ("tryRecv: not a rejection of the message: " ++ show err)
 
 -- | Receive one decrypted message with a timeout, failing on timeout.
@@ -181,8 +181,8 @@ test03_bitFlipAttack = do
         Just s03 -> do
             (sess', wireBytes) <- mustSend s03 plaintext
             writeIORef (tcSession alice) (Just sess')
-            -- Flip bit 0 of the first byte of the ciphertext portion (after 40-byte header)
-            let headerLen = 40
+            -- Flip bit 0 of the first byte of the ciphertext portion (after 44-byte header)
+            let headerLen = 44
                 tagLen    = 16
             if BS.length wireBytes <= headerLen + tagLen
                 then do
@@ -359,7 +359,7 @@ test08_emptyMessage = do
     logRef <- newIORef []
     (alice, bob) <- createClientPair logRef
     handshakeClients alice bob
-    -- (a) Header (40 bytes) and tag (16 bytes) with no ciphertext.
+    -- (a) Header (44 bytes) and tag (16 bytes) with no ciphertext.
     mSess <- readIORef (tcSession alice)
     okWire <- case mSess of
         Nothing -> fail "alice: no session"
@@ -368,14 +368,17 @@ test08_emptyMessage = do
             -- chain key in place, so the old session must not be reused.
             (s08', wire) <- mustSend s08 (BC.pack "probe")
             writeIORef (tcSession alice) (Just s08')
-            let headerAndTag = BS.take 40 wire <> BS.drop (BS.length wire - 16) wire
+            let headerAndTag = BS.take 44 wire <> BS.drop (BS.length wire - 16) wire
             case decodeWire headerAndTag of
                 Nothing -> putStrLn "  PASS: emptyMessage (zero-length ciphertext refused by decodeWire)" >> pure True
                 Just _  -> putStrLn "  FAIL: emptyMessage (zero-length ciphertext decoded)" >> pure False
-    -- (b) An empty application message round-trips.  The probe above was
-    -- never delivered, so Bob skips one message key to read it.
-    clientSend alice BS.empty
-    result <- timeout 5000000 (clientRecv bob)
+    -- (b) An empty application message round-trips, on a session of its own:
+    -- the probe above was never delivered, and a session does not go on past
+    -- a missing piece of the post-quantum exchange.
+    (alice2, bob2) <- createClientPair logRef
+    handshakeClients alice2 bob2
+    clientSend alice2 BS.empty
+    result <- timeout 5000000 (clientRecv bob2)
     okEmpty <- case result of
         Just (Just msg) | BS.null msg -> do
             putStrLn "  PASS: emptyMessage (empty application message delivered as empty)"

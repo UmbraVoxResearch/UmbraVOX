@@ -88,6 +88,8 @@ import qualified Test.Crypto.SHA512 as SHA512
 import qualified Test.CryptoIntegrity as CryptoIntegrity
 import qualified Test.Crypto.SignalCompat as SignalCompat
 import qualified Test.Crypto.Signal.DoubleRatchet as DoubleRatchet
+import qualified Test.Crypto.PQRatchet as PQRatchet
+import qualified Test.Crypto.PQExport as PQExport
 import qualified Test.Crypto.Signal.GroupSession as GroupSession
 import qualified Test.Crypto.Signal.SenderKeys as SenderKeys
 import qualified Test.Crypto.Signal.SenderKeysEdge as SenderKeysEdge
@@ -181,6 +183,7 @@ import qualified Test.Network.TransportClass as TransportClass
 import qualified Test.Network.TransportEdge as TransportEdge
 import qualified Test.Network.UDP as UDP
 import qualified Test.Network.Socks5Live as Socks5Live
+import qualified Test.Network.Proxy as ProxySuite
 import qualified Test.Protocol.CBOR as CBOR
 import qualified Test.Protocol.MessageFormat as MessageFormat
 import qualified Test.Protocol.QRCode as QRCode
@@ -243,6 +246,7 @@ import qualified Test.TUI.Screens as TUIScreens
 import qualified Test.TUI.Scroll as TUIScroll
 import qualified Test.TUI.ChatWrap as TUIChatWrap
 import qualified Test.TUI.Delivery as TUIDelivery
+import qualified Test.TUI.SendFailure as TUISendFailure
 import qualified Test.App.ReviewMark as ReviewMark
 import qualified Test.App.DisplayName as AppDisplayName
 import qualified Test.TUI.Types as TUITypes
@@ -297,6 +301,7 @@ main = do
         ("startup-process-child":answer:_) -> AppStartup.runStartupProcessChild answer
         ["hold-instance-lock", dir] -> AppInstanceLock.holdLocks dir
         ["helper-app", dir] -> AppHelperChild.holdHelper dir
+        ["pq-export", path] -> PQExport.export path
         (x:_) | isShardCommand x -> runShardCommand x
         [] -> runSuiteArg "required"
         (x:_) -> runSuiteArg x
@@ -577,6 +582,7 @@ coreSuites =
     , Suite "chacha20" ChaCha20.runTests
     , Suite "x3dh" X3DH.runTests
     , Suite "double-ratchet" DoubleRatchet.runTests
+    , Suite "pq-ratchet" PQRatchet.runTests
     , Suite "ratchet-start" RatchetStart.runTests
     , Suite "ratchet-persist" RatchetPersist.runTests
     , Suite "secure-bytes" SecureBytes.runTests
@@ -652,6 +658,7 @@ coreSuites =
     , Suite "helper-child" AppHelperChild.runTests
     , Suite "helping" AppHelping.runTests
     , Suite "helper-prove" AppHelperProve.runTests
+    , Suite "proxy" ProxySuite.runTests
     , Suite "relay-runtime" RelayRuntime.runTests
     , Suite "relay-announce" RelayAnnounce.runTests
     , Suite "reach-mode" ReachMode.runTests
@@ -715,6 +722,7 @@ coreSuites =
     , Suite "tui-screens" TUIScreens.runTests
     , Suite "tui-chat-wrap" TUIChatWrap.runTests
     , Suite "tui-delivery" TUIDelivery.runTests
+    , Suite "tui-send-failure" TUISendFailure.runTests
     , Suite "tui-input" TUIInput.runTests
     , Suite "tui-handshake" TUIHandshake.runTests
     , Suite "tui-actions" TUIActions.runTests
@@ -787,6 +795,7 @@ coreCryptoSuites =
     , Suite "chacha20" ChaCha20.runTests
     , Suite "x3dh" X3DH.runTests
     , Suite "double-ratchet" DoubleRatchet.runTests
+    , Suite "pq-ratchet" PQRatchet.runTests
     , Suite "ratchet-start" RatchetStart.runTests
     , Suite "ratchet-persist" RatchetPersist.runTests
     , Suite "secure-bytes" SecureBytes.runTests
@@ -853,6 +862,7 @@ coreNetworkSuites =
     , Suite "helper-child" AppHelperChild.runTests
     , Suite "helping" AppHelping.runTests
     , Suite "helper-prove" AppHelperProve.runTests
+    , Suite "proxy" ProxySuite.runTests
     , Suite "relay-runtime" RelayRuntime.runTests
     , Suite "relay-announce" RelayAnnounce.runTests
     , Suite "reach-mode" ReachMode.runTests
@@ -945,9 +955,11 @@ secureMVPSuites =
     , Suite "hardening-tcp" HardeningTCP.runTests
     , Suite "random" Random.runTests
     , Suite "double-ratchet" DoubleRatchet.runTests
+    , Suite "pq-ratchet" PQRatchet.runTests
     , Suite "tui-screens" TUIScreens.runTests
     , Suite "tui-actions" TUIActions.runTests
     , Suite "tui-delivery" TUIDelivery.runTests
+    , Suite "tui-send-failure" TUISendFailure.runTests
     , Suite "tui-handshake-edge" TUIHandshakeEdge.runTests
     , Suite "privacy-dialog" TUIPrivacy.runTests
     , Suite "runtime-log" AppRuntimeLog.runTests
@@ -1004,6 +1016,7 @@ coreTUISuites =
     , Suite "tui-screens" TUIScreens.runTests
     , Suite "tui-chat-wrap" TUIChatWrap.runTests
     , Suite "tui-delivery" TUIDelivery.runTests
+    , Suite "tui-send-failure" TUISendFailure.runTests
     , Suite "tui-input" TUIInput.runTests
     , Suite "tui-handshake" TUIHandshake.runTests
     , Suite "tui-actions" TUIActions.runTests

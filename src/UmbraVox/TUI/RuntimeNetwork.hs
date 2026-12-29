@@ -43,6 +43,7 @@ module UmbraVox.TUI.RuntimeNetwork
     , listAnnouncedRelays
     ) where
 
+import UmbraVox.App.Proxy (advertisedNow)
 import UmbraVox.App.SessionTrust (contactLabelNow, contactShownName)
 import UmbraVox.TUI.Contacts.View (leaveModal, plainModal)
 import UmbraVox.TUI.EmptyPane (unreachableLines)
@@ -64,6 +65,7 @@ import Data.Word (Word64)
 import GHC.Clock (getMonotonicTimeNSec)
 import System.Timeout (timeout)
 import Control.Applicative ((<|>))
+import UmbraVox.Network.ProxyState (allowProxy, proxyInUse)
 import UmbraVox.Network.LookupCache (LookupKey(..), clearLookupCache)
 import UmbraVox.TUI.RuntimeLookup
     ( LookupAnswer(..), answeredHints, notAskedText
@@ -167,7 +169,7 @@ renderRuntimeError err =
 
 transportPeerLabel :: String -> String
 transportPeerLabel info =
-    case stripPrefix (runtimeProviderLabel ++ ":") info of
+    case stripPrefix (runtimeProviderLabel ++ ":") info <|> stripPrefix "proxy:" info of
         Just label | not (null label) -> label
         _ -> info
 
@@ -248,7 +250,7 @@ inboundPathOpen cfg = do
     stop <- currentReachMode (cfg)
     offline <- readIORef (cfgOffline cfg)
     locked <- readIORef (cfgLocked cfg)
-    advertised <- readIORef (cfgAdvertisedEndpoints cfg)
+    advertised <- advertisedNow cfg
     lan <- readIORef (cfgMDNSEnabled cfg)
     pure (stop /= Penumbra && not offline && not locked && (not (null advertised) || lan))
 
@@ -621,7 +623,8 @@ listAnnouncedRelays st = do
         (_, Just dsv, _) -> do
             emitStatus st "Listing the relays announced in the DHT..."
             void $ forkIO $ do
-                r <- timeout announcedRelaysLookupUs
+                limit <- allowProxy announcedRelaysLookupUs
+                r <- timeout limit
                     (try (DHTCore.listAnnouncedRelays (dsvState dsv) (dhtSendRPC (dsvTransport dsv))
                             =<< (floor <$> getPOSIXTime))
                         :: IO (Either SomeException [AnnounceEntry]))
@@ -683,7 +686,9 @@ knownPassSeconds :: Word64
 knownPassSeconds = 20
 
 knownPassDeadline :: IO Word64
-knownPassDeadline = (+ knownPassSeconds * 1000000000) <$> getMonotonicTimeNSec
+knownPassDeadline = do
+    limit <- allowProxy (fromIntegral knownPassSeconds * 1000000)
+    (+ fromIntegral limit * 1000) <$> getMonotonicTimeNSec
 
 pastDeadline :: Maybe Word64 -> IO Bool
 pastDeadline = maybe (pure False) (\d -> (>= d) <$> getMonotonicTimeNSec)
@@ -901,7 +906,7 @@ presenceInputs cfg = do
 presenceInputsFast :: AppConfig -> IO (Maybe PresenceInputs)
 presenceInputsFast cfg = do
     mStore <- readIORef (cfgIdentityStore cfg)
-    endpoints <- readIORef (cfgAdvertisedEndpoints cfg)
+    endpoints <- advertisedNow cfg
     viaRelays <- relayHints cfg
     let hints = map DirectHint endpoints ++ viaRelays
     case mStore of
@@ -936,7 +941,7 @@ presenceAnnounceHook cfg st transport = do
     -- round that fails leaves the record without it).
     _ <- learnCardReachAddress cfg st transport
     -- L22-01: the stem uses no node of a network this node is seen at.
-    advertised <- readIORef (cfgAdvertisedEndpoints cfg)
+    advertised <- advertisedNow cfg
     learned <- readIORef (cfgLearnedEndpoint cfg)
     setDeclaredAddresses (dhStem st) (map invHost (advertised ++ maybe [] pure learned))
     -- What the stem cannot take goes to the user's relay (D22-08).
@@ -1011,7 +1016,7 @@ cardReachInputsUsing relaysOf cfg = do
     relayOnly <- readIORef (cfgRelayOnly cfg)
     requests <- readIORef (cfgRequestPolicy cfg)
     path <- readIORef (cfgPathMode cfg)
-    advertised <- readIORef (cfgAdvertisedEndpoints cfg)
+    advertised <- advertisedNow cfg
     learned <- readIORef (cfgLearnedEndpoint cfg)
     relays <- if path == DirectOnly then pure [] else relaysOf cfg
     mStore <- readIORef (cfgIdentityStore cfg)
@@ -1078,10 +1083,11 @@ learnCardReachAddress cfg st transport = do
     locked <- readIORef (cfgLocked cfg)
     relayOnly <- readIORef (cfgRelayOnly cfg)
     requests <- readIORef (cfgRequestPolicy cfg)
-    advertised <- readIORef (cfgAdvertisedEndpoints cfg)
+    advertised <- advertisedNow cfg
     mStore <- readIORef (cfgIdentityStore cfg)
+    proxied <- proxyInUse
     let refusals =
-            [ ("offline", offline), ("locked", locked), ("relay-only", relayOnly)
+            [ ("offline", offline), ("locked", locked), ("relay-only", relayOnly), ("a proxy is set", proxied)
             , ("requests are not set to card", requests == RequestsNone)
             , ("an endpoint is advertised", not (null advertised)) ]
     case [why | (why, True) <- refusals] of
@@ -1288,7 +1294,7 @@ dhtBootstrapEntry st = do
     let cfg = asConfig st
     bootstrapNode <- isBootstrapNode
     mSvc <- readIORef (dmDHTService (cfgDiscoveryManager cfg))
-    advertised <- readIORef (cfgAdvertisedEndpoints cfg)
+    advertised <- advertisedNow cfg
     pure $ case mSvc of
         Just dsv | bootstrapNode ->
             let host = case advertised of

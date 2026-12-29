@@ -20,6 +20,7 @@ import qualified Network.Socket as NS
 
 import UmbraVox.App.Options (Options(..), currentOptions)
 import UmbraVox.Identity.HostClass (RawClass(..), classifyRaw)
+import UmbraVox.Network.ProxyState (passedToProxy)
 import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..))
 
 data HostClass
@@ -53,7 +54,10 @@ refusedCardHost host = case classifyHost host of
 -- resolves to that is public (loopback where allowed).  A name must not
 -- reach a local address the user never ticked.
 publicDialHost :: String -> IO (Maybe String)
-publicDialHost name = do
+publicDialHost name = passedToProxy name >>= maybe (publicLookedUp name) pure
+
+publicLookedUp :: String -> IO (Maybe String)
+publicLookedUp name = do
     allow <- loopbackAllowed
     found <- try (NS.getAddrInfo (Just hints) (Just name) Nothing)
     numeric <- case found of

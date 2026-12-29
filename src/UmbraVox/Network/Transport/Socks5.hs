@@ -3,21 +3,26 @@
 module UmbraVox.Network.Transport.Socks5
     ( Socks5Transport
     , socks5Connect
+    , socksConnect
+    , SocksAuth
+    , ProxyUnanswered(..)
     , defaultSocks5Proxy
     ) where
 
-import Control.Exception (SomeException, onException, throwIO, try)
+import Control.Exception (Exception, IOException, SomeException, bracketOnError, catch, throwIO, try)
 import Control.Monad (void)
 import Data.Bits (shiftR, (.&.))
 import qualified Data.ByteString as BS
 import Data.ByteString (ByteString)
-import Data.Char (ord)
+import qualified Data.ByteString.Char8 as C8
+import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.Word (Word8)
 import qualified Network.Socket as NS
 import qualified Network.Socket.ByteString as NSB
 import System.Timeout (timeout)
 
 import UmbraVox.App.Defaults (socks5HandshakeTimeoutUs)
+import UmbraVox.Network.DHT.Netgroup (sockRawAddress)
 import UmbraVox.Network.TransportClass (TransportHandle(..))
 
 -- | Timeout for the SOCKS5 handshake phase.
@@ -47,82 +52,117 @@ instance TransportHandle Socks5Transport where
                         :: IO (Either SomeException ()))
     thInfo t = "socks5:" ++ s5ProxyAddr t ++ "->" ++ s5DestAddr t
 
--- | Connect to a destination through a SOCKS5 proxy.
--- DNS resolution happens proxy-side (address type 0x03), avoiding leaks.
+-- | A user name and password (RFC 1929), each 1 to 255 bytes.
+type SocksAuth = (ByteString, ByteString)
+
+-- | The proxy did not do its job: unreachable, silent or not speaking SOCKS5.
+data ProxyUnanswered = ProxyUnanswered
+
+instance Show ProxyUnanswered where
+    show _ = "Your proxy does not answer."
+
+instance Exception ProxyUnanswered
+
+-- | Connect to a destination through a SOCKS5 proxy with no authentication.
 socks5Connect :: (String, Int) -> String -> Int -> IO Socks5Transport
-socks5Connect (proxyHost, proxyPort) destHost destPort = do
-    let hints = NS.defaultHints
-          { NS.addrSocketType = NS.Stream
-          , NS.addrFamily     = NS.AF_UNSPEC
-          }
-    addrs <- NS.getAddrInfo (Just hints) (Just proxyHost) (Just (show proxyPort))
-    case addrs of
-        [] -> ioError (userError ("no address for SOCKS5 proxy " ++ proxyHost
-                                  ++ ":" ++ show proxyPort))
-        (addr:_) -> do
-            sock <- NS.openSocket addr
-            flip onException (NS.close sock) $ do
-                NS.connect sock (NS.addrAddress addr)
-                performHandshake sock destHost destPort
-                pure Socks5Transport
-                    { s5Socket    = sock
-                    , s5ProxyAddr = proxyHost ++ ":" ++ show proxyPort
-                    , s5DestAddr  = destHost ++ ":" ++ show destPort
-                    }
+socks5Connect proxy@(proxyHost, proxyPort) destHost destPort = do
+    sock <- socksConnect handshakeTimeoutUs proxy Nothing destHost destPort
+    pure Socks5Transport
+        { s5Socket    = sock
+        , s5ProxyAddr = proxyHost ++ ":" ++ show proxyPort
+        , s5DestAddr  = destHost ++ ":" ++ show destPort
+        }
 
-performHandshake :: NS.Socket -> String -> Int -> IO ()
-performHandshake sock host port = do
-    result <- timeout handshakeTimeoutUs (handshake sock host port)
-    case result of
-        Nothing -> ioError (userError "SOCKS5 handshake timed out")
-        Just () -> pure ()
+-- | A socket tunnelled to the destination, all within @us@.  The proxy is a
+-- numeric address or @localhost@.  A destination name goes to the proxy as a
+-- name; nothing is looked up here.  Throws 'ProxyUnanswered', or an
+-- 'IOException' when the proxy answered but did not connect.  The socket is
+-- closed on every failure.
+socksConnect :: Int -> (String, Int) -> Maybe SocksAuth -> String -> Int -> IO NS.Socket
+socksConnect us proxy auth host port = do
+    request <- connectRequest host port
+    address <- proxyAddress proxy
+    greeted <- newIORef False
+    done <- timeout us $ bracketOnError (NS.openSocket address) NS.close $ \sock -> do
+        openTunnel sock address auth greeted
+        askTunnel sock request
+        pure sock
+    maybe (timedOut greeted) pure done
+  where
+    timedOut greeted = readIORef greeted >>= \reached ->
+        if reached then ioError (userError "SOCKS5 CONNECT timed out") else throwIO ProxyUnanswered
 
--- | SOCKS5 greeting + CONNECT (RFC 1928).
-handshake :: NS.Socket -> String -> Int -> IO ()
-handshake sock host port = do
-    -- Greeting: version 5, 1 auth method, no-auth (0x00)
-    NSB.sendAll sock (BS.pack [0x05, 0x01, 0x00])
-    greeting <- recvExact sock 2
-    case BS.unpack greeting of
-        [0x05, 0x00] -> pure ()  -- no-auth accepted
-        [0x05, 0xFF] -> throwIO (userError "SOCKS5 proxy: no acceptable auth method")
-        _            -> throwIO (userError "SOCKS5 proxy: unexpected greeting response")
+-- | Parsed, never looked up.
+numericAddress :: String -> Int -> IO (Maybe NS.AddrInfo)
+numericAddress host port = do
+    let hints = NS.defaultHints { NS.addrFlags = [NS.AI_NUMERICHOST], NS.addrSocketType = NS.Stream }
+    found <- try (NS.getAddrInfo (Just hints) (Just host) (Just (show port)))
+    pure $ case found of
+        Right (a : _) -> Just a
+        Right [] -> Nothing
+        Left (_ :: IOException) -> Nothing
 
-    -- CONNECT request with domain address type (0x03)
-    let hostBytes = map (fromIntegral . ord) host :: [Word8]
-        hostLen   = fromIntegral (length host) :: Word8
-        portHi    = fromIntegral (port `shiftR` 8 .&. 0xFF) :: Word8
-        portLo    = fromIntegral (port .&. 0xFF) :: Word8
-        request   = BS.pack $
-            [ 0x05  -- version
-            , 0x01  -- CONNECT
-            , 0x00  -- reserved
-            , 0x03  -- domain name
-            , hostLen
-            ] ++ hostBytes ++
-            [ portHi, portLo ]
+proxyAddress :: (String, Int) -> IO NS.AddrInfo
+proxyAddress (host, port) = numericAddress numeric port >>= maybe (throwIO ProxyUnanswered) pure
+  where
+    numeric = if host == "localhost" then "127.0.0.1" else host
+
+-- | The CONNECT request: an address literal as its bytes, anything else as a
+-- domain name.
+connectRequest :: String -> Int -> IO ByteString
+connectRequest host port
+    | port < 1 || port > 65535 = ioError (userError "SOCKS5: port out of range")
+    | otherwise = numericAddress host port >>= \found ->
+        case found >>= sockRawAddress . NS.addrAddress of
+            Just raw -> pure (frame (if BS.length raw == 4 then 0x01 else 0x04) raw)
+            Nothing
+                | validName host -> pure (frame 0x03 (sized (C8.pack host)))
+                | otherwise -> ioError (userError "SOCKS5: not a host name")
+  where
+    frame atyp address = BS.pack [0x05, 0x01, 0x00, atyp] <> address
+        <> BS.pack [fromIntegral (port `shiftR` 8 .&. 0xFF), fromIntegral (port .&. 0xFF)]
+
+validName :: String -> Bool
+validName name = not (null name) && length name <= 255 && all (\c -> c > ' ' && c <= '~') name
+
+sized :: ByteString -> ByteString
+sized b = BS.cons (fromIntegral (BS.length b)) b
+
+-- | Reach the proxy, greet it and authenticate.
+openTunnel :: NS.Socket -> NS.AddrInfo -> Maybe SocksAuth -> IORef Bool -> IO ()
+openTunnel sock address auth greeted =
+    greet `catch` \(_ :: IOException) -> throwIO ProxyUnanswered
+  where
+    greet = do
+        NS.connect sock (NS.addrAddress address)
+        let methods = maybe [0x00] (const [0x00, 0x02]) auth
+        NSB.sendAll sock (BS.pack (0x05 : fromIntegral (length methods) : methods))
+        chosen <- BS.unpack <$> recvExact sock 2
+        case (chosen, auth) of
+            ([0x05, 0x00], _) -> pure ()
+            ([0x05, 0x02], Just pair) -> authenticate sock pair
+            _ -> throwIO ProxyUnanswered
+        writeIORef greeted True
+
+authenticate :: NS.Socket -> SocksAuth -> IO ()
+authenticate sock (user, password) = do
+    NSB.sendAll sock (BS.singleton 0x01 <> sized user <> sized password)
+    answer <- BS.unpack <$> recvExact sock 2
+    case answer of
+        [0x01, 0x00] -> pure ()
+        _ -> throwIO ProxyUnanswered
+
+-- | Send the request and read the reply, of at most 262 bytes.
+askTunnel :: NS.Socket -> ByteString -> IO ()
+askTunnel sock request = do
     NSB.sendAll sock request
-
-    -- CONNECT reply header (4 bytes minimum)
-    replyHdr <- recvExact sock 4
-    let hdr = BS.unpack replyHdr
-    case hdr of
-        (0x05 : status : _ : atyp : _) -> do
-            if status /= 0x00
-                -- Finding: Raw SOCKS5 numeric status codes were included in
-                --   error messages (e.g. "status: 5"), leaking proxy
-                --   implementation details to callers and log consumers.
-                -- Vulnerability: Numeric codes can help an attacker fingerprint
-                --   the proxy software, understand internal routing topology,
-                --   or confirm the existence of specific target services.
-                -- Fix: Map codes 0x01-0x08 to fixed generic descriptions that
-                --   convey only what the caller needs to act on.  Unknown codes
-                --   produce a generic fallback without exposing the raw value.
-                -- Verified: Error strings below contain no numeric status codes.
-                then throwIO (userError ("SOCKS5 CONNECT failed: "
-                                         ++ socks5StatusMessage status))
-                else consumeBindAddr sock atyp
-        _ -> throwIO (userError "SOCKS5 proxy: malformed CONNECT reply")
+    header <- BS.unpack <$> recvExact sock 4
+    case header of
+        [0x05, 0x00, 0x00, atyp] -> consumeBindAddr sock atyp
+        [0x05, status, _, _] | status /= 0x00 ->
+            -- Numeric codes are never shown: they help to fingerprint the proxy.
+            ioError (userError ("SOCKS5 CONNECT failed: " ++ socks5StatusMessage status))
+        _ -> throwIO ProxyUnanswered
 
 -- | Map a SOCKS5 reply status code to an opaque human-readable message.
 -- Known codes 0x01-0x08 are described generically; unknown codes produce
@@ -148,8 +188,7 @@ consumeBindAddr sock atyp = case atyp of
         lenBs <- recvExact sock 1
         let dlen = fromIntegral (BS.head lenBs)
         void (recvExact sock (dlen + 2))
-    _    -> throwIO (userError ("SOCKS5 proxy: unknown address type "
-                                ++ show atyp))
+    _    -> throwIO ProxyUnanswered
 
 -- | Read exactly @n@ bytes from a socket, failing on premature EOF.
 recvExact :: NS.Socket -> Int -> IO ByteString
@@ -159,7 +198,7 @@ recvExact sock n = go n []
     go remaining acc = do
         chunk <- NSB.recv sock remaining
         if BS.null chunk
-            then throwIO (userError "SOCKS5 proxy: connection closed during handshake")
+            then throwIO ProxyUnanswered
             else go (remaining - BS.length chunk) (chunk : acc)
 
 s5Send :: Socks5Transport -> ByteString -> IO ()

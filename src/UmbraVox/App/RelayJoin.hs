@@ -23,6 +23,7 @@ import Data.Time.Clock.POSIX (getPOSIXTime)
 import GHC.Clock (getMonotonicTimeNSec)
 import System.Timeout (timeout)
 
+import UmbraVox.Network.ProxyState (allowProxy)
 import UmbraVox.App.Config (AppConfig(..))
 import UmbraVox.App.KnockKeys (knockTargetFor)
 import UmbraVox.Chat.Session (ChatSession)
@@ -61,7 +62,9 @@ monotonicUs :: IO Int
 monotonicUs = fromIntegral . (`div` 1000) <$> getMonotonicTimeNSec
 
 newDeadline :: IO Deadline
-newDeadline = Deadline . (+ dialTimeoutUs) <$> monotonicUs
+newDeadline = do
+    limit <- allowProxy dialTimeoutUs
+    Deadline . (+ limit) <$> monotonicUs
 
 remainingUs :: Deadline -> IO Int
 remainingUs (Deadline end) = (\now -> max 0 (end - now)) <$> monotonicUs

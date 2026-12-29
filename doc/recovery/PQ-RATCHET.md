@@ -1,7 +1,8 @@
-# Continuous post-quantum renewal of a running chat: design proposal
+# Continuous post-quantum renewal of a running chat: design
 
-Date: 2026-12-28. Accepted as the base by the lead; not built yet. Owner decision: this is part of the MVP. Nothing
-here was built or run; code facts come from reading the tree at a03da704. Numbers marked "to be measured" are not
+Date: 2026-12-28. Accepted as the base by the lead. **Built 2026-12-29** (section 6; suites `pq-ratchet`,
+`tui-send-failure`, `scripts/dev/pq-cross-check.sh`); the F* specifications are not changed yet. Owner decision:
+this is part of the MVP. The code facts below come from reading the tree at a03da704. Numbers marked "to be measured" are not
 measured. Sources and what could not be confirmed are at the end.
 
 ## 0. In short

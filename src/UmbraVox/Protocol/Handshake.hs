@@ -125,8 +125,11 @@ genPQPreKey = do
 -- Version 4 (2026-12-23, L22-10): chat payloads are padded
 -- ('UmbraVox.Chat.Wire.encodeInnerPayload'); a peer without padding is
 -- refused here.
+-- Version 5: the session secret is split for the post-quantum ratchet and
+-- every frame carries its field and epoch ('UmbraVox.Chat.Session'); a peer
+-- without it is refused here.
 bundleVersion :: Word8
-bundleVersion = 0x04
+bundleVersion = 0x05
 
 -- TODO(M15.9): CRITICAL — Multiple toByteString calls in this module (serializeBundle,
 -- initiateHandshake, acceptHandshake) create plain ByteString GC-heap copies of
@@ -356,7 +359,8 @@ initiatorV3Keys t ik mPin mTarget mNearby = do
     -- first chat frames.  Until 2026-12-28 this was the identity key, which
     -- told everybody on the path who had started the chat.
     firstRatchetSecret <- randomBytes 32
-    mSession <- initChatSession (pqxdhSharedSecret result) firstRatchetSecret (pqpkbSignedPreKey (orBundle opened))
+    mSession <- initChatSession (pqxdhSharedSecret result) transcriptHash firstRatchetSecret
+        (pqpkbSignedPreKey (orBundle opened))
     session <- orFail "PQXDH: ratchet init DH returned all-zero (low-order point rejected)" mSession
     pure (session, (pqpkbIdentityEd25519 (orBundle opened), pqpkbIdentityKey (orBundle opened)))
 
@@ -555,7 +559,7 @@ handshakeResponderWith t bobIK policy trustCheck = do
     unless ok2 $ fail "PQXDH: key confirmation failed (possible MitM detected)"
     !ourMAC <- keyConfirmMAC shared "responder" transcriptHash
     anySend t . encodeMessage $ ourMAC
-    initChatSessionBob shared spkSecretBS
+    initChatSessionBob shared transcriptHash spkSecretBS
 
 -- | Whether the first message is a nearby request we answer: the gate is
 -- open, the knock is the announced ID's, it was not seen before, and the

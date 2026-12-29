@@ -367,6 +367,29 @@ the address.
   they cannot; then the page says "this computer cannot be reached" and
   nothing else changes for you.
 
+### 5.8 A proxy
+
+You can send everything UmbraVOX does on the internet through a SOCKS5 proxy, for example a Tor
+that you run. Press F4, **Advanced**, **Set proxy address**, and type `host:port`: a numeric
+address or `localhost`, for example `localhost:9050`. The same can be set at start with
+`socks_proxy = localhost:9050` in the options file, or `--socks-proxy`. Open chats are closed and
+connected again through the proxy.
+
+While a proxy is set:
+
+- every connection goes through it, and it looks up the names. The status line says "through your
+  proxy";
+- when it does not answer, UmbraVOX says "Your proxy does not answer." and waits. It does not
+  connect without it;
+- nobody can connect in to you directly, your computer helps nobody, and Find Nearby is off. This
+  includes contacts on your own network;
+- your `advertised_endpoint` is not given out. Cards you made before may still carry it.
+
+Your contacts need no proxy. What the proxy, a helper or a contact can still work out depends on
+the proxy; UmbraVOX does not promise that nobody can tell who you are.
+
+To go back, choose **Turn proxy off**.
+
 ## 6. Invitations and contact cards
 
 The simple way is **Invite someone** (section 3.3). An invitation is a

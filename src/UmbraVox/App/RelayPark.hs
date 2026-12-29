@@ -80,6 +80,7 @@ import UmbraVox.Network.Listener
     , registerRequestInbound)
 import UmbraVox.Network.LiveRelay.Client
 import UmbraVox.Network.LiveRelay.Protocol
+import UmbraVox.Network.ProxyState (proxyDown)
 import UmbraVox.Network.TransportClass (AnyTransport, anyClose)
 import UmbraVox.Protocol.Handshake
     (InboundPeer(..), KnockPolicy(..), handshakeResponderWith, untrustedRefusal)
@@ -357,7 +358,8 @@ failedPark w e = do
     let cfg = pxConfig (wkContext w)
     logEvent cfg "relay.park.failed" [("reason", show e)]
     -- A claimed address that fails says nothing about the relay.
-    when (isNothing (wkClaim w)) $ do
+    down <- proxyDown
+    when (isNothing (wkClaim w) && not down) $ do
         noteHealth cfg (if countsAsFailure use then healthFailed else healthReached) (reKey (wkRelay w))
         noteRelayFailed cfg (reKey (wkRelay w)) use
     when (e == RelayRefusedWith RefuseVersion) $ do

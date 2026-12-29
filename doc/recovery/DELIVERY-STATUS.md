@@ -42,7 +42,8 @@ every message, and would recognise every acknowledgement. `padToBucket` is not o
 Decision: the encrypted payload carries its true length and is padded with zero bytes so that the plaintext is 256,
 512 or 1024 bytes, above that a multiple of 1024; the same for texts and control payloads. The receiver checks the
 length and the zero bytes and refuses anything else. A version mark refuses a peer without padding clearly at the
-handshake. What remains visible: the size class, the time and the direction of every frame. An acknowledgement can
+handshake. Since 2026-12-29 every frame is 160 bytes longer (the post-quantum field of 156 bytes and the epoch in the
+header), whatever it carries. What remains visible: the size class, the time and the direction of every frame. An acknowledgement can
 still be guessed from its timing.
 
 ## Tests

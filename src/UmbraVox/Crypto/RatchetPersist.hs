@@ -36,7 +36,8 @@ import UmbraVox.Crypto.Signal.DoubleRatchet
     ( RatchetError(..)
     , RatchetHeader
     , RatchetState(..)
-    , ratchetEncrypt
+    , MessageKeyFinish
+    , ratchetEncryptWith
     )
 
 ------------------------------------------------------------------------
@@ -118,15 +119,17 @@ loadRatchetCounter path = do
 -- 'ratchetEncrypt' directly.
 --
 -- When @ephemeral@ is 'True' the counter write is skipped and
--- 'ratchetEncrypt' is called directly (no disk I/O).
+-- 'ratchetEncryptWith' is called directly (no disk I/O).  The caller names
+-- the post-quantum epoch and its finishing step; no chat uses this module.
 withPersistentEncrypt
     :: Bool       -- ^ ephemeral: skip persistence when True
     -> FilePath
+    -> (Word32, MessageKeyFinish)  -- ^ epoch and its key step
     -> RatchetState
     -> ByteString
     -> IO (Either RatchetError (RatchetState, RatchetHeader, ByteString, ByteString))
-withPersistentEncrypt ephemeral path st plaintext
-    | ephemeral = ratchetEncrypt st plaintext
+withPersistentEncrypt ephemeral path (epoch, finish) st plaintext
+    | ephemeral = ratchetEncryptWith epoch finish st plaintext
     | otherwise = do
         -- Defense-in-depth: reject counter overflow before persisting.
         -- DoubleRatchet.hs has its own check (M8.1.1), but we guard here too
@@ -144,4 +147,4 @@ withPersistentEncrypt ephemeral path st plaintext
                                 :: IO (Either IOException ())
                 case persistResult of
                     Left ioErr -> pure (Left (PersistenceError (show ioErr)))
-                    Right ()   -> ratchetEncrypt st plaintext
+                    Right ()   -> ratchetEncryptWith epoch finish st plaintext
