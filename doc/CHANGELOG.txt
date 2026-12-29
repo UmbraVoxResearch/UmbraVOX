@@ -1,5 +1,7 @@
 Interface round (2026-12-25; UNRELEASED)
 - A helper's entry code can be printed while the helper runs.
+- The app keeps a second helper from another network and changes over when the
+  first has not answered for about 3 minutes. Cards name both.
 - The list of contacts to reconnect follows who comes back, and closes when
   everybody is connected.
 - Fixes from a review. A second start on the same data folder or identity is

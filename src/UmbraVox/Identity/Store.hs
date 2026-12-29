@@ -66,6 +66,8 @@
 -- version 11; a version 10 store opens with no relays.  In version 11 each
 -- personal card also has its "Ask me first" tick and the relays it names; a
 -- version 10 card opens ticked and with none.
+-- 12: version 11 with the longer relay section (standby, claimed addresses).
+-- Every save writes version 12.
 -- Migration (FINISH-PRODUCTION-MVP.md section 8): a contact of version 7 or
 -- older that is verified becomes accepted and verified (verification was
 -- only ever done on a mutual invitation (then) or an explicitly accepted
@@ -194,6 +196,7 @@ module UmbraVox.Identity.Store
     , identityStoreRelays
     , identityStoreChangeRelays
     , encodeStorePayloadV11
+    , encodeStorePayloadV12
     , decodeStorePayloadV11
     , storePadBlock
     , deriveStoreKey
@@ -219,7 +222,8 @@ import UmbraVox.Identity.Cards
     , encodeCardsV11, freshCardToken, noteCardTried, useCard )
 import UmbraVox.Identity.Relationship (ContactState(..))
 import UmbraVox.App.RelayPick (RelayState, emptyRelayState, relayStateValid)
-import UmbraVox.Identity.RelayStore (decodeRelayState, encodeRelayState)
+import UmbraVox.Identity.RelayStore
+    (decodeRelayState, decodeRelayStateV11, encodeRelayState, encodeRelayStateV11)
 import qualified Data.Map.Strict as Map
 import Data.Word (Word8, Word16, Word32)
 import System.Directory
@@ -456,6 +460,9 @@ cardsPayloadVersion = 10
 relaysPayloadVersion :: Word8
 relaysPayloadVersion = 11
 
+pairPayloadVersion :: Word8
+pairPayloadVersion = 12
+
 -- | Maximum number of blocked identities.
 storeMaxBlocked :: Int
 storeMaxBlocked = 256
@@ -684,17 +691,25 @@ encodeStorePayloadV10 identity contacts mDHT settings blocked token cards boot
         let tail10 = encodeCards cards <> encodeBootstrap boot
         pure (mv8 >>= unpadBody >>= \body -> padBody cardsPayloadVersion (body <> tail10))
 
--- | The payload every save writes (version 11, padded): version 8, the
+-- | The payload every save writes (version 12, padded): version 8, the
 -- personal cards, the relays and the bootstrap section.
-encodeStorePayloadV11
+encodeStorePayloadV12, encodeStorePayloadV11
     :: IdentityKey -> [StoredContact] -> Maybe ByteString -> Map.Map String ByteString
     -> [BlockedKey] -> ByteString -> [OwnCard] -> RelayState -> BootstrapState -> IO (Maybe ByteString)
-encodeStorePayloadV11 identity contacts mDHT settings blocked token cards relays boot
+encodeStorePayloadV12 = encodeRelaysPayload pairPayloadVersion encodeRelayState
+-- | The former layout, for the tests of reading it.
+encodeStorePayloadV11 = encodeRelaysPayload relaysPayloadVersion encodeRelayStateV11
+
+encodeRelaysPayload
+    :: Word8 -> (RelayState -> ByteString)
+    -> IdentityKey -> [StoredContact] -> Maybe ByteString -> Map.Map String ByteString
+    -> [BlockedKey] -> ByteString -> [OwnCard] -> RelayState -> BootstrapState -> IO (Maybe ByteString)
+encodeRelaysPayload version section identity contacts mDHT settings blocked token cards relays boot
     | not (cardsValid token cards && relayStateValid relays) = pure Nothing
     | otherwise = do
         mv8 <- encodeStorePayloadV8 identity contacts mDHT settings blocked token
-        let tail11 = encodeCardsV11 cards <> encodeRelayState relays <> encodeBootstrap boot
-        pure (mv8 >>= unpadBody >>= \body -> padBody relaysPayloadVersion (body <> tail11))
+        let tail11 = encodeCardsV11 cards <> section relays <> encodeBootstrap boot
+        pure (mv8 >>= unpadBody >>= \body -> padBody version (body <> tail11))
 
 -- | One contact, laid out as @layout@: before version 8 the status byte is
 -- the verified flag alone and there is no card token (the relationship
@@ -818,8 +833,8 @@ decodeStorePayloadV11 bs
     | otherwise = decodeLayout (BS.head bs) (BS.drop 1 bs)
   where
     paddedVersions =
-        [ relaysPayloadVersion, cardsPayloadVersion, bootstrapPayloadVersion, relationshipPayloadVersion
-        , blockedPayloadVersion, paddedPayloadVersion ]
+        [ pairPayloadVersion, relaysPayloadVersion, cardsPayloadVersion, bootstrapPayloadVersion
+        , relationshipPayloadVersion, blockedPayloadVersion, paddedPayloadVersion ]
     layoutOf v = if v == paddedPayloadVersion then payloadVersion else v
 
 -- | Decode the bytes after the version byte, laid out as @version@.
@@ -872,7 +887,8 @@ cardsAndRelays version token section
         (\(cards, rest) -> (cards, emptyRelayState, rest)) <$> decodeCards token section
     | otherwise = do
         (cards, rest) <- decodeCardsV11 token section
-        (relays, after) <- decodeRelayState rest
+        let readRelays = if version < pairPayloadVersion then decodeRelayStateV11 else decodeRelayState
+        (relays, after) <- readRelays rest
         pure (cards, relays, after)
 
 -- | The bytes after the contacts: nothing before version 3; from version 3
@@ -1163,7 +1179,7 @@ unlockExactly path passphrase = do
                                     mdecoded <- decodeStorePayloadV11 plaintext
                                     case mdecoded of
                                         -- A newer version's payload.
-                                        _ | Just (v, _) <- BS.uncons plaintext, v > relaysPayloadVersion ->
+                                        _ | Just (v, _) <- BS.uncons plaintext, v > pairPayloadVersion ->
                                             pure (Left (StoreUnsupportedVersion v))
                                         Nothing -> pure (Left (StoreCorrupted "malformed payload"))
                                         Just ((identity, contacts, mDHT, settings, extras, boot), cards, relays) -> do
@@ -1947,7 +1963,7 @@ writeStoreFile store = do
     cards <- readIORef (isCards store)
     boot <- readIORef (isBootstrap store)
     relays <- readIORef (isRelays store)
-    mpayload <- encodeStorePayloadV11 (isIdentity store) contacts mDHT settings blocked token cards relays boot
+    mpayload <- encodeStorePayloadV12 (isIdentity store) contacts mDHT settings blocked token cards relays boot
     case mpayload of
         Nothing -> pure (Left StoreTooLarge)
         Just payload

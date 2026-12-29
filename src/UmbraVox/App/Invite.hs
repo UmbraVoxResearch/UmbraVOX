@@ -63,8 +63,11 @@ data InviteError
 -- as a name, with the announce key when known; those a card cannot carry are
 -- left out.
 cardRelays :: AppConfig -> IO [CardRelay]
-cardRelays cfg = do
-    refreshOwnRelay cfg
+cardRelays cfg = refreshOwnRelay cfg >> currentRelays cfg
+
+-- | 'cardRelays' as they are known now: nothing is drawn or looked up.
+currentRelays :: AppConfig -> IO [CardRelay]
+currentRelays cfg = do
     entries <- namedRelays cfg
     fit <- filterM usableHost (map relay entries)
     pure (take cardMaxRelays (nubBy (\a b -> crKey a == crKey b) fit))
@@ -98,26 +101,30 @@ createInvitation cfg spec = readIORef (cfgIdentityStore cfg) >>= \case
 
 signed :: AppConfig -> IdentityStore -> OwnCard -> [InvEndpoint] -> IO (Either InviteError Invitation)
 signed cfg store card endpoints = do
-    link <- signLink cfg store card endpoints
+    link <- signLink cfg store card (ctRelays (ocTerms card)) endpoints
     off <- (/= RequestsCard) <$> readIORef (cfgRequestPolicy cfg)
     pure (maybe (Left InviteNotSigned) (\l -> Right (Invitation l card off)) link)
 
--- | The link of a card, signed with the record's own dates, kind and relays.
-signLink :: AppConfig -> IdentityStore -> OwnCard -> [InvEndpoint] -> IO (Maybe String)
-signLink cfg store card endpoints = do
+-- | The link of a card, signed with the record's own dates and kind.
+signLink :: AppConfig -> IdentityStore -> OwnCard -> [CardRelay] -> [InvEndpoint] -> IO (Maybe String)
+signLink cfg store card relays endpoints = do
     name <- readIORef (cfgDisplayName cfg)
     let ik = identityStoreIdentity store
     secret <- toByteString (ikEd25519Secret ik)
     made <- signCardFor secret (ikX25519Public ik) (ocToken card) (CardDates (ocMade card) (ocUntil card))
-        (if null name then Nothing else Just name) (CardOffer (ocKind card) (ctRelays (ocTerms card)))
+        (if null name then Nothing else Just name) (CardOffer (ocKind card) relays)
         endpoints
     pure (made >>= contactCardURI)
 
--- | The link of a card made before.
+-- | The link of a card made before, with the relays as they are now; with
+-- those it was made with when there is none.
 invitationLink :: AppConfig -> OwnCard -> Bool -> IO (Maybe String)
 invitationLink cfg card direct = readIORef (cfgIdentityStore cfg) >>= \case
     Nothing -> pure Nothing
-    Just store -> directAddresses cfg direct >>= signLink cfg store card
+    Just store -> do
+        now <- currentRelays cfg
+        let relays = if null now then ctRelays (ocTerms card) else now
+        directAddresses cfg direct >>= signLink cfg store card relays
 
 -- | End a card: the requests waiting on it close and its slot goes.
 cancelInvitation :: AppConfig -> ByteString -> IO (Either InviteError ())

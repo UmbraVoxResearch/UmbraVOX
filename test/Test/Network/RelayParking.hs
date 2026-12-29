@@ -6,7 +6,7 @@
 module Test.Network.RelayParking (runTests) where
 
 import Control.Concurrent (forkIO, killThread, threadDelay)
-import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
+import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar, tryPutMVar)
 import Control.Exception
     (MaskingState(..), SomeException, catch, finally, getMaskingState, mask_, try)
 import Control.Monad (forever, unless, void)
@@ -239,7 +239,7 @@ testNewEpoch = withRelay 19562 $ \rs _ entry -> withProxy 19563 19562 $ \count -
     writeIORef (cfgRelayEntries cfg) [entry { rePort = 19563 }]
     (`finally` mapM_ endPeer [bob, alice]) $ case ids of
         [Just now, Just next] -> do
-            startParking (ParkContext cfg (pIk bob) g callbacks clock (pure ()) (30 * 1000000))
+            startParking (ParkContext cfg (pIk bob) g callbacks clock (pure ()) (30 * 1000000) (pure ()))
             parked <- holds rs 1 16
             writeIORef ahead relayEpochSeconds
             nudgeRelayRuntime cfg
@@ -337,7 +337,7 @@ testStalledCardJoins = withRelay 19567 $ \rs _ entry -> do
     (`finally` mapM_ endPeer [bob, alice]) $ case cardRid of
         Just rid -> do
             let clock = floor <$> getPOSIXTime
-            startParking (ParkContext cfg (pIk bob) g callbacks clock (pure ()) (15 * 1000000))
+            startParking (ParkContext cfg (pIk bob) g callbacks clock (pure ()) (15 * 1000000) (pure ()))
             parked <- holds rs 1 16
             stalled <- mapM (const (relayJoin entry [rid])) [1 :: Int, 2]
             third <- relayJoin entry [rid]
@@ -375,7 +375,7 @@ testStopEndsAccepting = withRelay 19569 $ \rs _ entry -> do
     (`finally` endPeer bob) $ case cardRid of
         Just rid -> do
             let clock = floor <$> getPOSIXTime
-            startParking (ParkContext cfg (pIk bob) g callbacks clock (pure ()) (600 * 1000000))
+            startParking (ParkContext cfg (pIk bob) g callbacks clock (pure ()) (600 * 1000000) (pure ()))
             parked <- holds rs 1 16
             joined <- relayJoin entry [rid]
             _ <- stopRelayRuntime cfg
@@ -419,15 +419,17 @@ testCallbacksUnmasked = withRelay 19568 $ \_ _ entry -> do
     rid <- randomBytes 32
     ids <- padded [rid]
     seen <- newEmptyMVar
+    listed <- newEmptyMVar
     openPark entry (niSecret keys, niPublic keys) ids >>= \case
         Left e -> assertEq ("park: " ++ show e) True False
         Right park -> do
             let events = ParkEvents
-                    { peParked = pure ()
+                    { peParked = void (tryPutMVar listed ())
                     , peIncoming = \_ _ -> getMaskingState >>= putMVar seen
                     , peHelpers = \_ -> pure () }
             runner <- forkIO (mask_ (void (runPark park defaultParkTiming events)))
-            joiner <- forkIO (void (relayJoin entry [rid]))
+            -- Only once the relay holds the id: before, it refuses the join.
+            joiner <- forkIO (takeMVar listed >> void (relayJoin entry [rid]))
             state <- timeout (60 * 1000000) (takeMVar seen)
             stopPark park
             mapM_ killThread [joiner, runner]

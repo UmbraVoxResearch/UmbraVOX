@@ -8,7 +8,9 @@
 -- is noticed, and a first contact does not show as the start of parking.  A
 -- new list is sent on the same connection at each epoch and when contacts,
 -- cards or requests change.  A joined circuit is accepted by the rule of the
--- slot its id names, and of that slot only.
+-- slot its id names, and of that slot only.  While the own relay fails, the
+-- standby serves and both are waited at, and claimed addresses are tried
+-- beside the old ones.
 module UmbraVox.App.RelayPark
     ( ParkSlot(..)
     , ParkContext(..)
@@ -17,6 +19,8 @@ module UmbraVox.App.RelayPark
     , parkRetryDelayUs
     , cardParkInputs
     , relayRefusedStatus
+      -- * Saying that the relays changed
+    , tellChanged
       -- * Asking for other relays
     , askHelpersHourly
     , takeAnswer
@@ -34,7 +38,7 @@ import Control.Concurrent.STM
 import Control.Exception
     (AsyncException, SomeException, bracket, catch, finally, fromException, mask, mask_, onException, throwIO
     , try, tryJust)
-import Control.Monad (forM_, forever, unless, void, when)
+import Control.Monad (forM_, forever, mfilter, unless, void, when)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as C8
@@ -56,8 +60,10 @@ import UmbraVox.App.Config
     (AppConfig(..), PathMode(..), ReachMode(..), currentReachMode)
 import UmbraVox.App.KnockKeys (cardSlotEntries, contactKnockEntry, knockPolicyFor)
 import UmbraVox.App.RelayJoin (updateNeeded)
-import UmbraVox.App.OwnRelay (noteHelpers, noteRelayFailed, noteRelayReached, refreshOwnRelay)
-import UmbraVox.App.Relays (usableRelays)
+import UmbraVox.App.OwnRelay
+    (noteClaimProved, noteHelpers, noteRelayFailed, noteRelayReached, refreshOwnRelay)
+import UmbraVox.App.RelayPick (Address)
+import UmbraVox.App.Relays (claimedRelays, namedRelays, standbyRelay, usableRelays)
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.App.SessionTrust (contactLabelNow)
 import UmbraVox.App.Shutdown (isStaleWork, killAll, refuseStale)
@@ -96,6 +102,7 @@ data ParkContext = ParkContext
     , pxNow        :: !(IO Word64)  -- ^ seconds since 1970; gives the epoch
     , pxEachRound  :: !(IO ())
     , pxHandshakeUs :: !Int  -- ^ bound on the handshake of a joined circuit
+    , pxRelaysChanged :: !(IO ())  -- ^ cards and notices name other relays now
     }
 
 -- | The slots parked at every relay in use.
@@ -114,15 +121,26 @@ startParking ctx = do
     nudge <- newEmptyMVar
     board <- newTVarIO (Board 0 [])
     told <- newIORef False
+    named <- newIORef =<< namedNow (pxConfig ctx)
     mask_ $ do
-        tid <- forkIOWithUnmask (\unmask -> unmask (loop ctx board told nudge))
+        tid <- forkIOWithUnmask (\unmask -> unmask (loop ctx board told named nudge))
         writeIORef (cfgRelayThread (pxConfig ctx)) (Just (tid, nudge))
 
-loop :: ParkContext -> TVar Board -> IORef Bool -> MVar () -> IO ()
-loop ctx board told nudge = forever $ do
+loop :: ParkContext -> TVar Board -> IORef Bool -> IORef [RelayEntry] -> MVar () -> IO ()
+loop ctx board told named nudge = forever $ do
     pxEachRound ctx
     reconcile ctx board told
+    namedNow (pxConfig ctx) >>= \now -> tellChanged named now (pxRelaysChanged ctx)
     void (timeout (60 * 1000000) (takeMVar nudge))
+
+namedNow :: AppConfig -> IO [RelayEntry]
+namedNow cfg = map fst <$> namedRelays cfg
+
+-- | Run @tell@ when @now@ differs from what was told last.
+tellChanged :: Eq a => IORef a -> a -> IO () -> IO ()
+tellChanged told now tell = do
+    before <- atomicModifyIORef' told (\old -> (now, old))
+    when (before /= now) tell
 
 -- | The relays to wait at, the user's or the own one, as the settings allow
 -- now.  Offline and locked park nowhere; direct only parks nowhere outside
@@ -140,10 +158,13 @@ reconcile ctx board told = do
     let cfg = pxConfig ctx
     refreshOwnRelay cfg
     relays <- allowedRelays cfg
+    claims <- if null relays then pure [] else claimedRelays cfg
     (slots, dropped) <- currentSlots cfg (pxIdentity ctx)
     unless (null relays) (tellDropped ctx told dropped)
     let byKey = Map.fromList [ (reKey e, e) | e <- relays ]
-        wanted = Map.fromList [ (C8.pack (renderRelayEntry e), e) | e <- Map.elems byKey ]
+        wanted = Map.fromList $
+            [ (C8.pack (renderRelayEntry e), (e, Nothing)) | e <- Map.elems byKey ]
+            ++ [ (C8.pack ("claim " ++ renderRelayEntry e), (e, Just a)) | (e, a) <- claims ]
     stopUnwanted cfg wanted
     atomically (modifyTVar' board (\b -> Board (bdRound b + 1) slots))
     startMissing ctx board wanted
@@ -155,12 +176,12 @@ stopUnwanted cfg wanted = do
     killAll (Map.elems unwanted)
     modifyIORef' (cfgRelayParked cfg) (`Map.difference` unwanted)
 
-startMissing :: ParkContext -> TVar Board -> Map.Map ByteString RelayEntry -> IO ()
+startMissing :: ParkContext -> TVar Board -> Map.Map ByteString (RelayEntry, Maybe Address) -> IO ()
 startMissing ctx board wanted = do
     let cfg = pxConfig ctx
     current <- readIORef (cfgRelayParked cfg)
-    forM_ (Map.toList (Map.difference wanted current)) $ \(k, e) -> mask_ $ do
-        worker <- Worker ctx board e <$> newTVarIO (Just Set.empty) <*> newIORef False
+    forM_ (Map.toList (Map.difference wanted current)) $ \(k, (e, claim)) -> mask_ $ do
+        worker <- Worker ctx board e claim <$> newTVarIO (Just Set.empty) <*> newIORef False
             <*> newIORef Nothing
         tid <- forkIOWithUnmask (\unmask -> unmask (parkWorker worker))
         modifyIORef' (cfgRelayParked cfg) (Map.insert k tid)
@@ -271,6 +292,7 @@ data Worker = Worker
     { wkContext  :: !ParkContext
     , wkBoard    :: !(TVar Board)
     , wkRelay    :: !RelayEntry
+    , wkClaim    :: !(Maybe Address)  -- ^ set: a claimed address being tried
     , wkHandlers :: !(TVar (Maybe (Set.Set ThreadId)))
       -- ^ threads accepting a join; 'Nothing' once the worker ends
     , wkOutdated :: !(IORef Bool)  -- ^ 'updateNeeded' was said
@@ -333,8 +355,10 @@ failedPark :: Worker -> RelayError -> IO ()
 failedPark w e = do
     let cfg = pxConfig (wkContext w)
     logEvent cfg "relay.park.failed" [("reason", show e)]
-    noteHealth cfg (if countsAsFailure e then healthFailed else healthReached) (reKey (wkRelay w))
-    noteRelayFailed cfg (reKey (wkRelay w)) e
+    -- A claimed address that fails says nothing about the relay.
+    when (isNothing (wkClaim w)) $ do
+        noteHealth cfg (if countsAsFailure e then healthFailed else healthReached) (reKey (wkRelay w))
+        noteRelayFailed cfg (reKey (wkRelay w)) e
     when (e == RelayRefusedWith RefuseVersion) $ do
         said <- atomicModifyIORef' (wkOutdated w) (\v -> (True, v))
         unless said $ lcOnStatus (pxCallbacks (wkContext w)) updateNeeded
@@ -375,13 +399,42 @@ events w park awaited parked lists = ParkEvents
     { peParked = do
         writeIORef parked True
         noteHealth cfg healthReached (reKey (wkRelay w))
-        noteRelayReached cfg (reKey (wkRelay w))
-        askHelpersHourly (askHelpers park) (wkAsked w) awaited
+        maybe (noteRelayReached cfg (reKey (wkRelay w))) (noteClaimProved cfg (reKey (wkRelay w))) (wkClaim w)
+        askHelpersHourly (askBoth w park) (wkAsked w) awaited
     , peIncoming = \rid token -> tracked w $ readIORef lists >>= mapM_ (acceptJoin w token) . slotForId rid
     , peHelpers = takeAnswer awaited . noteHelpers cfg (wkRelay w)
     }
   where
     cfg = pxConfig (wkContext w)
+
+-- | Ask this relay, and with it the standby.
+askBoth :: Worker -> Park -> IO Bool
+askBoth w park = do
+    sent <- askHelpers park
+    when sent $ void (forkIOWithUnmask (\unmask -> unmask (tracked w (askStandby w))))
+    pure sent
+
+-- | The standby is not waited at: a short connection under decoys asks it,
+-- unless it is this worker's relay.
+askStandby :: Worker -> IO ()
+askStandby w = standbyRelay cfg >>= mapM_ ask . mfilter ((/= reKey (wkRelay w)) . reKey)
+  where
+    cfg = pxConfig (wkContext w)
+    ask relay = do
+        fresh <- genNodeIdentity
+        ids <- mapM (const (randomBytes 32)) [1 .. paddedSlotCount 0]
+        mask $ \restore -> restore (openPark relay (niSecret fresh, niPublic fresh) ids) >>= \case
+            Left e -> logEvent cfg "relay.standby.failed" [("reason", show e)]
+            Right park -> restore (void (timeout standbyAskUs (runPark park defaultParkTiming (answers relay park))))
+                `finally` stopPark park
+    answers relay park = ParkEvents
+        { peParked = void (askHelpers park)
+        , peIncoming = \_ _ -> pure ()
+        , peHelpers = \entries -> noteHelpers cfg relay entries >> stopPark park
+        }
+
+standbyAskUs :: Int
+standbyAskUs = 30 * 1000000
 
 -- | PARKED comes with each new list and each new connection; the relay is
 -- asked at most hourly, over all of the worker's connections.  @awaited@ is

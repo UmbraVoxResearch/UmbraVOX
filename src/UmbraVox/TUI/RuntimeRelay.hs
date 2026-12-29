@@ -29,6 +29,7 @@ module UmbraVox.TUI.RuntimeRelay
     , relayRefusedStatus
     ) where
 
+import Control.Concurrent (forkIO)
 import Control.Concurrent.MVar (tryPutMVar)
 import Control.Exception (SomeException, displayException)
 import Control.Monad (void, when)
@@ -153,7 +154,15 @@ ensureRelayRuntime st handed = do
             -- An expiry is said here too: with discovery off no watcher runs.
             let say = nowSeconds >>= noticeExpiry cfg
                     >>= mapM_ (\m -> applyRuntimeEvents st [EventSetStatus m])
-            startParking (ParkContext cfg ik g (tuiCallbacksSince g st) nowSeconds say relayHandshakeTimeoutUs)
+            startParking (ParkContext cfg ik g (tuiCallbacksSince g st) nowSeconds say relayHandshakeTimeoutUs
+                (noticeOpenChats cfg))
+
+-- | A relay notice to every open chat, in its own thread: a stalled peer
+-- must not hold the relay loop.
+noticeOpenChats :: AppConfig -> IO ()
+noticeOpenChats cfg = do
+    peers <- Map.keys <$> readIORef (cfgSessionPeers cfg)
+    void (forkIO (mapM_ (sendRelayNotice cfg) peers))
 
 -- | Re-plan the parking at once (security review 2026-12-17, F8): a
 -- setting change takes effect now, not at the next minute.

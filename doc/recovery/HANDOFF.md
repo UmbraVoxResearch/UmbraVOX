@@ -248,8 +248,11 @@ the six fast checks passed: every one of the 15 scenarios has passed since f9cc3
 owner's trial is a73effcd, kept in `build/trial/` (local).
 
 **Step 2 (everybody helps): work order [STEP-2.md](STEP-2.md)**, written after an expert review (local: `build/test-tmp/step2/review.md`).
-Part A (own relay and standby, better list) is drafted, never compiled, in `build/test-tmp/step2/a/` with `notes.md`; it has not been
-reviewed in detail. Before part D two questions go to the owner (named in STEP-2.md).
+Part A (own relay and standby, better list) is **on `main`**: build without warnings, 16 affected suites, the six fast checks and `uat`
+passed. The store payload is version 12; 11 is read. Not tested: the switch to the standby between machines (on one computer both
+relays are in one network, so there is none), claimed addresses, asking the standby, the notice to open chats: all for the lab of part
+F. Not run on it: the full `./uv test`, the strict profile. The own keys (`ownRelayKeys`) are empty until part C. Part B (REACH and
+limits) is drafted, not compiled, in `build/test-tmp/step2/b/` with `notes.md`. Before part D two questions go to the owner (named in STEP-2.md).
 
 Open of A1 to A3: no test times the 3 s bound on Lock and Quit; a relay names no helpers unless `relay_helpers` is set.
 

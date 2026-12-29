@@ -12,6 +12,7 @@ module UmbraVox.App.OwnRelay
     , noteCardRelays
     , noteHelpers
     , noteRelayReached
+    , noteClaimProved
     , noteRelayFailed
     , noteRelayFailedWith
     , takeEntryText
@@ -50,10 +51,16 @@ import UmbraVox.Network.LiveRelay.Protocol (HelperEntry, RelayEntry(..))
 data Probe = Probe
     { prResolve    :: Resolver
     , prHasNetwork :: IO Bool
+    , prOwnKeys    :: IO [ByteString]  -- ^ 'ownRelayKeys'
     }
 
 systemProbe :: Probe
-systemProbe = Probe systemResolver systemHasNetwork
+systemProbe = Probe systemResolver systemHasNetwork ownRelayKeys
+
+-- | The relay keys of this app itself, which are never drawn.  The one place
+-- that names them; there is none until the app runs a helper.
+ownRelayKeys :: IO [ByteString]
+ownRelayKeys = pure []
 
 -- | Whether there is a route to a public address.  A UDP connect sends
 -- nothing.  The addresses are documentation addresses.
@@ -103,11 +110,15 @@ refreshOwnRelayWith probe cfg = withStore cfg $ \store -> do
     dice <- newDice
     choose <- mayChoose cfg
     st <- identityStoreRelays store
-    first <- roundFor cfg (Round (Env now [] (const Nothing)) dice hints choose) st
-    -- Names are looked up only when a relay is about to be drawn.
-    when (dcDrew (roundDecision first st) /= Nothing) $
+    own <- prOwnKeys probe
+    first <- roundFor cfg (Round (Env now own (const Nothing)) dice hints choose) st
+    -- Names are looked up only when a relay is about to be drawn or the
+    -- standby changes.
+    let ahead = roundDecision first st
+    when (dcDrew ahead /= Nothing || rsStandby (dcState ahead) /= rsStandby st) $
         resolveCandidates probe cfg (rdEnv first) (applyHints now hints st)
-    final <- roundFor cfg first st
+    -- 'first' already excludes what did not resolve before; start again.
+    final <- roundFor cfg first { rdEnv = (rdEnv first) { envOwnKeys = own } } st
     saved <- change cfg store (dcState . roundDecision final)
     when saved $ mapM_ (\why -> logEvent cfg "relay.own.drawn" [("reason", show why)])
         (dcDrew (roundDecision final st))
@@ -144,8 +155,9 @@ roundFor cfg r st = do
     names <- lookedUp cfg
     let noted = applyHints (envNow (rdEnv r)) (rdHints r) st
         dead = [ krKey k | k <- rsKnown noted, Map.lookup (krHost k) names == Just Nothing
-                         , FromUser `notElem` krSources k, Just (krKey k) /= fmap drKey (rsDrawn noted) ]
-        env = (rdEnv r) { envOwnKeys = dead, envResolve = \n -> Map.findWithDefault Nothing n names }
+                         , FromUser `notElem` krSources k, krKey k `notElem` pairKeys noted ]
+        resolved n = Map.findWithDefault Nothing n names
+        env = (rdEnv r) { envOwnKeys = envOwnKeys (rdEnv r) ++ dead, envResolve = resolved }
     pure r { rdEnv = env }
 
 resolveCandidates :: Probe -> AppConfig -> Env -> RelayState -> IO ()
@@ -157,12 +169,12 @@ resolveCandidates probe cfg env st =
         [] -> provisionalCandidates env st
         cs -> cs
 
--- | A drawn name that does not resolve is never dialled, so it fails here.
+-- | A name in use that does not resolve is never dialled, so it fails here.
 noteUnresolved :: Probe -> AppConfig -> IdentityStore -> IO ()
 noteUnresolved probe cfg store = do
     st <- identityStoreRelays store
     names <- lookedUp cfg
-    let drawn = [ krKey k | k <- rsKnown st, Just (krKey k) == fmap drKey (rsDrawn st)
+    let drawn = [ krKey k | k <- rsKnown st, krKey k `elem` servingKeys st
                           , Map.lookup (krHost k) names == Just Nothing ]
     mapM_ (failedNow probe cfg store) drawn
 
@@ -172,13 +184,20 @@ noteHelpers :: AppConfig -> RelayEntry -> [HelperEntry] -> IO ()
 noteHelpers cfg teller entries = withStore cfg $ \store -> do
     now <- nowSeconds
     chosen <- settingsRelayKeys cfg
-    let note st = applyHints now (helperHints (helperSource chosen st (reKey teller)) teller entries) st
+    let hints st = helperHints (helperSource chosen st (reKey teller)) teller entries
+        note st = hearAnswer now (reKey teller) (answerOrder entries (hints st)) st
     unless (null entries) $ () <$ change cfg store note
 
 noteRelayReached :: AppConfig -> ByteString -> IO ()
 noteRelayReached cfg key = withStore cfg $ \store -> do
     now <- nowSeconds
     () <$ change cfg store (relayReached now key)
+
+-- | A relay held a list at a claimed address: it is there.
+noteClaimProved :: AppConfig -> ByteString -> Address -> IO ()
+noteClaimProved cfg key address = withStore cfg $ \store -> do
+    now <- nowSeconds
+    () <$ change cfg store (claimProved now key address)
 
 noteRelayFailed :: AppConfig -> ByteString -> RelayError -> IO ()
 noteRelayFailed cfg = noteRelayFailedWith systemProbe { prHasNetwork = hasNetwork } cfg
@@ -187,14 +206,17 @@ noteRelayFailed cfg = noteRelayFailedWith systemProbe { prHasNetwork = hasNetwor
         if assumed then pure True else systemHasNetwork
 
 -- | Counted only while the computer has a network and the client is online.
--- A failure that makes a new draw due starts the next round at once.
+-- A failure that makes a new draw due, or the standby serve, starts the next
+-- round at once.
 noteRelayFailedWith :: Probe -> AppConfig -> ByteString -> RelayError -> IO ()
 noteRelayFailedWith probe cfg key e =
     when (countsAsFailure e) $ withStore cfg $ \store -> do
+        away <- waAway . rsWatch <$> identityStoreRelays store
         failedNow probe cfg store key
         now <- nowSeconds
         st <- identityStoreRelays store
-        when (unansweredDue (Env now [] (const Nothing)) st) $
+        own <- prOwnKeys probe
+        when (unansweredDue (Env now own (const Nothing)) st || away /= waAway (rsWatch st)) $
             readIORef (cfgRelayThread cfg) >>= mapM_ (\(_, nudge) -> void (tryPutMVar nudge ()))
 
 failedNow :: Probe -> AppConfig -> IdentityStore -> ByteString -> IO ()
@@ -214,9 +236,10 @@ takeEntryText cfg raw = entryCodeFromText raw >>= \case
         Nothing -> pure CodeNotSaved
         Just store -> do
             now <- nowSeconds
-            (result, _) <- takeCode now [] code <$> identityStoreRelays store
+            own <- ownRelayKeys
+            (result, _) <- takeCode now own code <$> identityStoreRelays store
             case result of
                 CodeTaken _ _ -> do
-                    saved <- change cfg store (snd . takeCode now [] code)
+                    saved <- change cfg store (snd . takeCode now own code)
                     pure (if saved then result else CodeNotSaved)
                 _ -> pure result

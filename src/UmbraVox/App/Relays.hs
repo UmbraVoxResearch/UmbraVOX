@@ -10,6 +10,10 @@
 module UmbraVox.App.Relays
     ( usableRelays
     , usableRelaysWith
+    , pairRelays
+    , claimedRelays
+    , standbyRelay
+    , heldRelays
     , namedRelays
     , publicAddressOf
     , settingsNameRelay
@@ -29,13 +33,15 @@ import Data.IORef (atomicModifyIORef', readIORef)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import Data.List (find, nubBy)
-import Data.Maybe (catMaybes, listToMaybe)
+import Data.Maybe (catMaybes, isJust, listToMaybe)
 import qualified Data.Map.Strict as Map
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word64)
 
 import UmbraVox.App.Config (AppConfig(..), BootstrapRun(..))
-import UmbraVox.App.RelayPick (DrawnRelay(..), KnownRelay(..), RelaySource(..), RelayState(..))
+import UmbraVox.App.RelayPick
+    ( Address, DrawnRelay(..), KnownRelay(..), RelaySource(..), RelayState(..), Watch(..), pairKeys
+    , servingKeys )
 import UmbraVox.Identity.Bootstrap (AddressClass(..), Entry(..), classifyHost)
 import UmbraVox.Identity.BootstrapStore (tickedEntries)
 import UmbraVox.Identity.Store
@@ -72,25 +78,54 @@ usableRelays :: AppConfig -> IO [RelayEntry]
 usableRelays = usableRelaysWith systemResolver
 
 usableRelaysWith :: Resolver -> AppConfig -> IO [RelayEntry]
-usableRelaysWith resolve cfg = do
+usableRelaysWith resolve cfg = dialledWith servingKeys resolve cfg
+
+-- | 'usableRelays' with the standby also while it does not serve: what a
+-- relay notice names, and where a relay-only dial may go.
+pairRelays :: AppConfig -> IO [RelayEntry]
+pairRelays = dialledWith pairKeys systemResolver
+
+dialledWith :: (RelayState -> [ByteString]) -> Resolver -> AppConfig -> IO [RelayEntry]
+dialledWith which resolve cfg = do
     configured <- readIORef (cfgRelayEntries cfg)
     listed <- listedRelays cfg
-    own <- storedRelays cfg
+    own <- storedRelays which cfg
     found <- mapM (dialable resolve cfg) listed
     mine <- mapM (dialKnown resolve cfg) own
     pure (configured ++ catMaybes (found ++ mine))
 
--- | The stored relays in use: those entered in the store, else the drawn one.
--- None while the user's settings or ticks name a relay.
-storedRelays :: AppConfig -> IO [KnownRelay]
-storedRelays cfg = do
+-- | The claimed addresses to try beside relays in use that fail.
+claimedRelays :: AppConfig -> IO [(RelayEntry, Address)]
+claimedRelays cfg = do
+    own <- storedRelays servingKeys cfg
+    state <- relayState cfg
+    let failing = [ (k, a) | Just st <- [state], k <- own, fails st (krKey k), a <- krClaims k ]
+    catMaybes <$> mapM try' failing
+  where
+    fails st key
+        | fmap drKey (rsDrawn st) == Just key = isJust (rsDrawn st >>= drFailing)
+        | otherwise = isJust (waSpare (rsWatch st))
+    try' (k, a@(host, port)) = fmap (\e -> (e, a)) <$> dialAt systemResolver cfg host (fromIntegral port) (krKey k)
+
+-- | The standby, to ask it for other relays.
+standbyRelay :: AppConfig -> IO (Maybe RelayEntry)
+standbyRelay cfg = do
+    own <- storedRelays pairKeys cfg
+    key <- (>>= rsStandby) <$> relayState cfg
+    listToMaybe . catMaybes <$> mapM (dialKnown systemResolver cfg) (filter ((== key) . Just . krKey) own)
+
+-- | The stored relays in use: those entered in the store, else those of the
+-- drawn pair that @which@ names, in its order.  None while the user's
+-- settings or ticks name a relay.
+storedRelays :: (RelayState -> [ByteString]) -> AppConfig -> IO [KnownRelay]
+storedRelays which cfg = do
     relayOnly <- readIORef (cfgRelayOnly cfg)
-    storedRelaysFor relayOnly cfg
+    storedRelaysFor which relayOnly cfg
 
 -- | @strict@ (relay-only): never a relay that only a contact or a link named,
 -- since whoever sent the link would choose who sees this user's address.
-storedRelaysFor :: Bool -> AppConfig -> IO [KnownRelay]
-storedRelaysFor strict cfg = do
+storedRelaysFor :: (RelayState -> [ByteString]) -> Bool -> AppConfig -> IO [KnownRelay]
+storedRelaysFor which strict cfg = do
     named <- settingsNameRelay cfg
     if named then pure [] else maybe [] (filter fits . inUse) <$> relayState cfg
   where
@@ -98,7 +133,7 @@ storedRelaysFor strict cfg = do
     inUse st =
         let allowed = [ k | k <- rsKnown st, krKey k `notElem` rsForbidden st ]
             entered = [ k | k <- allowed, FromUser `elem` krSources k ]
-            drawn = [ k | k <- allowed, Just (krKey k) == fmap drKey (rsDrawn st) ]
+            drawn = [ k | key <- which st, k <- allowed, krKey k == key ]
         in if null entered then drawn else entered
 
 -- | Whether the relays setting or a ticked list names a relay: the user's
@@ -119,13 +154,18 @@ settingsRelayKeys cfg = do
 relayState :: AppConfig -> IO (Maybe RelayState)
 relayState cfg = readIORef (cfgIdentityStore cfg) >>= mapM identityStoreRelays
 
--- | The relays in use with names not looked up, each with its announce key
--- (zeros if unknown): what a card names.
-namedRelays :: AppConfig -> IO [(RelayEntry, ByteString)]
-namedRelays cfg = do
+-- | The relays with names not looked up, each with its announce key (zeros
+-- if unknown).  'namedRelays' is what a card names: both of the pair.
+-- 'heldRelays' are those waited at.
+namedRelays, heldRelays :: AppConfig -> IO [(RelayEntry, ByteString)]
+namedRelays = entriesWith pairKeys
+heldRelays = entriesWith servingKeys
+
+entriesWith :: (RelayState -> [ByteString]) -> AppConfig -> IO [(RelayEntry, ByteString)]
+entriesWith which cfg = do
     configured <- readIORef (cfgRelayEntries cfg)
     listed <- listedRelays cfg
-    own <- storedRelays cfg
+    own <- storedRelays which cfg
     known <- maybe [] rsKnown <$> relayState cfg
     let announce e = maybe (BS.replicate 32 0) krAnnounce (find ((== reKey e) . krKey) known)
         entries = configured ++ [ RelayEntry (enHost e) (fromIntegral (enPort e)) (enKey e) | e <- listed ]
@@ -173,14 +213,14 @@ relayCount :: AppConfig -> IO Int
 relayCount cfg = do
     configured <- length <$> readIORef (cfgRelayEntries cfg)
     listed <- length <$> listedRelays cfg
-    own <- length <$> storedRelays cfg
+    own <- length <$> storedRelays servingKeys cfg
     pure (configured + listed + own)
 
 -- | Whether there is a relay that also serves relay-only.
 hasRelay :: AppConfig -> IO Bool
 hasRelay cfg = do
     named <- settingsNameRelay cfg
-    own <- storedRelaysFor True cfg
+    own <- storedRelaysFor servingKeys True cfg
     pure (named || not (null own))
 
 -- | Whether the relay runtime has something to do: a relay in use, or one
@@ -198,7 +238,7 @@ relayInSight cfg = do
 -- | Our own entries for the keys of @theirs@: relay-only never dials a host
 -- or port somebody else named.
 ownRelays :: AppConfig -> [RelayEntry] -> IO [RelayEntry]
-ownRelays cfg theirs = filter ((`elem` map reKey theirs) . reKey) <$> usableRelays cfg
+ownRelays cfg theirs = filter ((`elem` map reKey theirs) . reKey) <$> pairRelays cfg
 
 -- | Whether 'usableRelays' would look a name up now.
 lookupPending :: AppConfig -> IO Bool
@@ -208,7 +248,7 @@ lookupPending cfg = do
     locked <- readIORef (cfgLocked cfg)
     now <- nowSeconds
     cached <- brNames <$> readIORef (cfgBootstrapRun cfg)
-    own <- storedRelays cfg
+    own <- storedRelays pairKeys cfg
     let stale host = classifyHost host == Just NamedHost
             && maybe True (not . stillFresh now) (Map.lookup host cached)
         names = map enHost listed ++ [ krHost k | k <- own, FromUser `notElem` krSources k ]

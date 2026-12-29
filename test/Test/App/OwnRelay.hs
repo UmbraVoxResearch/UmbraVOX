@@ -21,9 +21,9 @@ import Test.Util (assertEq, getProjectTmpDir, strToBS, withLoopback)
 import UmbraVox.App.OwnRelay
 import UmbraVox.App.Config (BootstrapRun(..))
 import UmbraVox.App.OwnRelayRules
-import UmbraVox.App.RelayPark (askHelpersHourly, takeAnswer)
+import UmbraVox.App.RelayPark (askHelpersHourly, takeAnswer, tellChanged)
 import UmbraVox.App.RelayPick
-import UmbraVox.App.Relays (namedRelays, usableRelaysWith)
+import UmbraVox.App.Relays (namedRelays, pairRelays, usableRelaysWith)
 import UmbraVox.App.Shutdown (stopRelayRuntime)
 import UmbraVox.App.Startup (addPersistentContact)
 import UmbraVox.Crypto.SecureBytes (fromByteString)
@@ -49,7 +49,8 @@ runTests = withLoopback $ do
         [ testHelperAddresses, testHostileAnswers, testMovedHelper, testWorthSaving, testFailureKinds
         , testCodeResults, testDrawnKept, testFailureNeedsNetwork, testNames, testUserSetting
         , testDeadReplaced, testCardOnlyNotes, testRelayOnlyNotContacts, testEntryCodeParks
-        , testOneAnswer, testTellerStanding, testSilentGivesWay ]
+        , testOneAnswer, testTellerStanding, testSilentGivesWay, testOwnKeyNeverDrawn, testBothNamed
+        , testNoNetworkNoSwitch, testToldOnce ]
 
 t0 :: Word64
 t0 = 1800000000
@@ -171,6 +172,7 @@ probe :: Bool -> [(String, [String])] -> IORef [String] -> Probe
 probe network names asked = Probe
     (\n -> atomicModifyIORef' asked (\l -> (n : l, ())) >> pure (maybe [] id (lookup n names)))
     (pure network)
+    (pure [])
 
 testDrawnKept :: IO Bool
 testDrawnKept = withClient "kept" $ \st -> do
@@ -494,3 +496,55 @@ within :: Int -> IO Bool -> IO Bool
 within tries cond = go tries
   where
     go n = cond >>= \ok -> if ok || n <= 0 then pure ok else threadDelay 50000 >> go (n - 1)
+
+testOwnKeyNeverDrawn :: IO Bool
+testOwnKeyNeverDrawn = withClient "own-key" $ \st -> do
+    seed st "11.1.0.1" 1
+    seed st "12.1.0.1" 2
+    asked <- newIORef []
+    refreshOwnRelayWith (probe True [] asked) { prOwnKeys = pure [key 1] } (asConfig st)
+    after <- stateOf st
+    assertEq "this app's own relay is neither drawn nor the standby" [key 2] (pairKeys after)
+
+testBothNamed :: IO Bool
+testBothNamed = withClient "both" $ \st -> do
+    let cfg = asConfig st
+    seed st "11.1.0.1" 1
+    seed st "12.1.0.1" 2
+    asked <- newIORef []
+    refreshOwnRelayWith (probe True [] asked) cfg
+    named <- map (reKey . fst) <$> namedRelays cfg
+    noticed <- map reKey <$> pairRelays cfg
+    used <- length <$> usableRelaysWith (const (pure [])) cfg
+    assertEq "a card and a notice name both; one is waited at" (2, True, 1)
+        (length named, noticed == named, used)
+
+-- | The own relay has failed for 200 s (the stored run is set back): the next
+-- failure makes the standby serve, but not one without a network.
+testNoNetworkNoSwitch :: IO Bool
+testNoNetworkNoSwitch = withClient "no-switch" $ \st -> do
+    let cfg = asConfig st
+        lost = RelayUnreachable "x"
+    seed st "11.1.0.1" 1
+    seed st "12.1.0.1" 2
+    asked <- newIORef []
+    refreshOwnRelayWith (probe True [] asked) cfg
+    now <- floor <$> getPOSIXTime
+    readIORef (cfgIdentityStore cfg) >>= mapM_ (\store -> identityStoreChangeRelays store
+        (\s -> s { rsWatch = noWatch { waOwn = Just (Run (now - 200) now) } }))
+    own <- maybe zeroKey drKey . rsDrawn <$> stateOf st
+    let away = waAway . rsWatch <$> stateOf st
+    noteRelayFailedWith (probe False [] asked) cfg own lost
+    without <- away
+    noteRelayFailedWith (probe True [] asked) cfg own lost
+    with <- away
+    assertEq "no switching without a network" (False, True) (without, with)
+  where
+    zeroKey = key 0
+
+testToldOnce :: IO Bool
+testToldOnce = do
+    told <- newIORef [1 :: Int]
+    count <- newIORef (0 :: Int)
+    mapM_ (\now -> tellChanged told now (modifyIORef' count (+ 1))) [[1], [1, 2], [1, 2], [3, 2]]
+    assertEq "told once per change" 2 =<< readIORef count

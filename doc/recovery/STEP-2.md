@@ -34,13 +34,13 @@ A and B are independent. C needs the limits of B, D needs C, E needs B and D, F 
 
 1. Own relay and standby are drawn from two networks (IPv4 /16, IPv6 /32); the standby never from a contact's or a link's relay.
    With one relay known there is no standby, and the state line does not pretend one.
-2. The app parks at one. Three minutes of failure while a network is there: park at the standby. Back when the first has
+2. The app parks at one (at both while the first one fails, to see it answer again). Three minutes of failure while a network is there: park at the standby. Back when the first has
    answered for 10 minutes. Both away for 1 hour: one new draw within the present limit (one in 24 h, three in 30 days).
 3. Cards and relay notices name both. When the pair changes, every open chat gets a notice, and invitations not yet used are
    refreshed where the screen shows them.
 4. Dialling a contact tries their relays in the order given, within the present 45 s of a whole dial.
 5. The list: each entry keeps who told it. At most 3 of one teller, at most 2 new ones per answer; a full class drops the entry
-   not heard of for longest; an entry nobody named for 7 days goes. Drawing prefers relays first heard of at least 3 days ago,
+   not heard of for longest; an entry that only other relays named goes when nobody named it for 7 days. Drawing prefers relays first heard of at least 3 days ago,
    where there is a choice. HELPERS is asked of the standby too.
 6. A claimed new address of a relay is tried beside the old one and replaces it only after the key was proved there.
 7. The own helper's key is never drawn: one function for the own keys, added in `roundFor` (today it overwrites `envOwnKeys`).

@@ -16,7 +16,7 @@ import Data.Maybe (listToMaybe)
 import UmbraVox.App.Config (AppConfig(..))
 import UmbraVox.App.RelayHealth (isFailing)
 import UmbraVox.App.RelayPick (KnownRelay(..), RelaySource(..), RelayState(..))
-import UmbraVox.App.Relays (namedRelays)
+import UmbraVox.App.Relays (heldRelays)
 import UmbraVox.Identity.Store (identityStoreRelays)
 import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..))
 
@@ -35,7 +35,7 @@ data ChatNow = NoChat | ChatHelped | ChatDirect | ChatDown
 helperNow :: AppConfig -> IO (Maybe HelperNow)
 helperNow cfg = do
     health <- readIORef (cfgRelayHealth cfg)
-    entries <- map fst <$> namedRelays cfg
+    entries <- map fst <$> heldRelays cfg
     let working = filter (not . isFailing health . reKey) entries
     state <- readIORef (cfgIdentityStore cfg) >>= mapM identityStoreRelays
     pure (describe health state <$> listToMaybe (working ++ entries))

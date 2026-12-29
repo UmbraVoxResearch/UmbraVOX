@@ -9,6 +9,7 @@ module UmbraVox.App.OwnRelayRules
     , announcedHints
     , contactHints
     , applyHints
+    , answerOrder
     , Round(..)
     , roundDecision
     , worthSaving
@@ -19,7 +20,7 @@ module UmbraVox.App.OwnRelayRules
 
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
-import Data.List (intercalate, nubBy, sortOn)
+import Data.List (elemIndex, intercalate, nubBy, sortOn)
 import Data.Maybe (fromMaybe)
 import Data.Word (Word64)
 import Numeric (showHex)
@@ -70,6 +71,11 @@ addressText a
     groups (h : l : rest) = (h * 256 + l) : groups rest
     groups _ = []
 
+-- | The hints in the order the answer named them, which is what the bound
+-- on new ones per answer goes by.
+answerOrder :: [HelperEntry] -> [Hint] -> [Hint]
+answerOrder entries = sortOn (\(_, h) -> elemIndex (hdKey h) (map heRelayKey entries))
+
 -- | Relays announced in the DHT: anybody may announce, so public only; a name
 -- is checked when it is resolved.
 announcedHints :: [RelayEntry] -> [Hint]
@@ -106,7 +112,8 @@ roundDecision r st
     | rdChoose r = decide (rdEnv r) (rdDice r) noted
     | otherwise = Decision noted NoRelay Nothing
   where
-    noted = applyHints (envNow (rdEnv r)) (rdHints r) st
+    noted = dropStale now (applyHints now (rdHints r) st)
+    now = envNow (rdEnv r)
 
 -- | Whether the difference is worth a write: hearing of a known relay again
 -- on the same day is not.

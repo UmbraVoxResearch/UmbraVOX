@@ -28,7 +28,7 @@ import Data.Maybe (fromMaybe, isJust, isNothing)
 import UmbraVox.App.Defaults (maxFrameSize, maxHeldPerRequest, maxPendingRequests)
 import UmbraVox.Identity.LiveCards (cardQueueFull)
 import UmbraVox.Chat.Wire (headerSize, paddedSize, senderIdSize, tagSize)
-import UmbraVox.App.Relays (offCallerIfLookup, usableRelays)
+import UmbraVox.App.Relays (offCallerIfLookup, pairRelays)
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.App.KnockKeys (isBlockedFingerprint)
 import UmbraVox.App.Shutdown
@@ -477,7 +477,7 @@ relayNoticeNow cfg sid = do
     peers <- readIORef (cfgSessionPeers cfg)
     sessions <- readIORef (cfgSessions cfg)
     mStore <- readIORef (cfgIdentityStore cfg)
-    relays <- usableRelays cfg
+    relays <- pairRelays cfg
     case (Map.lookup sid peers, Map.lookup sid sessions, mStore) of
         (Just fpb, Just si, Just store) | maybe False (const True) (siTransport si) -> do
             contacts <- identityStoreContacts store

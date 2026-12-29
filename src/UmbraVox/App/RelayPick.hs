@@ -9,6 +9,9 @@
 -- link is taken provisionally while there is no other.  A drawn relay that
 -- never answered soon gives way to the next one of an entry code.
 --
+-- Beside the drawn relay a standby from another network is kept, never one
+-- that only a contact or a link named.  It serves while the drawn one fails.
+--
 -- Times are POSIX seconds.
 module UmbraVox.App.RelayPick
     ( -- * What is known
@@ -16,6 +19,10 @@ module UmbraVox.App.RelayPick
     , KnownRelay(..)
     , DrawnRelay(..)
     , Failing(..)
+    , Run(..)
+    , Watch(..)
+    , noWatch
+    , Address
     , HeldCode(..)
     , RelayState(..)
     , emptyRelayState
@@ -34,10 +41,20 @@ module UmbraVox.App.RelayPick
     , relayLifeShortest
     , relayLifeLongest
     , maxUnansweredDraws
+    , maxTellerRelays
+    , maxNewPerAnswer
+    , maxRelayClaims
+    , standbyAfter
+    , returnAfter
+    , bothAwayAfter
+    , preferredAge
     , relayStateValid
       -- * Changes
     , hearRelay
     , hearNewerCode
+    , hearAnswer
+    , dropStale
+    , claimProved
     , forbidRelay
     , removeRelay
     , holdCode
@@ -55,6 +72,8 @@ module UmbraVox.App.RelayPick
     , provisionalCandidates
     , drawAllowed
     , unansweredDue
+    , pairKeys
+    , servingKeys
     , decide
     ) where
 
@@ -86,6 +105,9 @@ data KnownRelay = KnownRelay
     , krSources  :: ![RelaySource]  -- ^ not empty, ascending
     , krFirst    :: !Word64
     , krLast     :: !Word64         -- ^ last heard of or reached
+    , krTeller   :: !ByteString     -- ^ the relay that first named it, zeros if none did
+    , krProved   :: !Bool           -- ^ its key was proved at this address
+    , krClaims   :: ![Address]      -- ^ other addresses claimed, newest first
     } deriving stock (Eq, Show)
 
 data DrawnRelay = DrawnRelay
@@ -101,6 +123,27 @@ data Failing = Failing
     , flDays    :: !Int     -- ^ days with a failed try, 1 to 255
     , flLastDay :: !Word64  -- ^ the last such day, counted from 1970
     } deriving stock (Eq, Show)
+
+-- | A host and a port.
+type Address = (String, Word16)
+
+-- | Failed tries without a long gap: a gap (no network, asleep, closed)
+-- starts anew.
+data Run = Run
+    { rnSince :: !Word64
+    , rnLast  :: !Word64
+    } deriving stock (Eq, Show)
+
+-- | How the pair does.
+data Watch = Watch
+    { waOwn   :: !(Maybe Run)     -- ^ the drawn relay's tries fail
+    , waSpare :: !(Maybe Run)     -- ^ the standby's
+    , waAway  :: !Bool            -- ^ the standby serves
+    , waBack  :: !(Maybe Word64)  -- ^ while away: the drawn one answers again since
+    } deriving stock (Eq, Show)
+
+noWatch :: Watch
+noWatch = Watch Nothing Nothing False Nothing
 
 -- | An entry code taken before: what tells an older one from a newer one.
 data HeldCode = HeldCode
@@ -118,10 +161,12 @@ data RelayState = RelayState
     , rsFirstSigners :: ![ByteString]   -- ^ entry code signers at the first draw
     , rsRedrawn      :: !Bool           -- ^ drawn again for further sources
     , rsCodes        :: ![HeldCode]     -- ^ newest first
+    , rsStandby      :: !(Maybe ByteString)  -- ^ relay key
+    , rsWatch        :: !Watch
     } deriving stock (Eq, Show)
 
 emptyRelayState :: RelayState
-emptyRelayState = RelayState [] Nothing [] [] [] [] False []
+emptyRelayState = RelayState [] Nothing [] [] [] [] False [] Nothing noWatch
 
 -- | A relay as somebody names it.
 data Heard = Heard
@@ -151,6 +196,32 @@ relayStaleAfter = 60 * day
 relayAwayLimit = 7 * day
 relayLifeShortest = 60 * day
 relayLifeLongest = 120 * day
+
+maxTellerRelays, maxNewPerAnswer, maxRelayClaims :: Int
+maxTellerRelays = 3
+maxNewPerAnswer = 2
+maxRelayClaims = 3
+
+-- | The standby serves after this much failing; the drawn relay serves again
+-- after answering this long; both failing this long draws anew.
+standbyAfter, returnAfter, bothAwayAfter :: Word64
+standbyAfter = 180
+returnAfter = 600
+bothAwayAfter = 3600
+
+-- | The longest gap between two tries of one run; tries are at most 90 s and
+-- a connect apart.  A run's last try is written once a minute.
+runGap, runGrain :: Word64
+runGap = 180
+runGrain = 60
+
+-- | Drawing prefers relays first heard of this long ago.
+preferredAge :: Word64
+preferredAge = 3 * day
+
+-- | How long a relay that only others named is kept unnamed.
+toldStaleAfter :: Word64
+toldStaleAfter = 7 * day
 
 -- | A drawn relay whose failing began within 'firstAnswerWindow' of its draw
 -- has not answered; after 'unansweredLimit' of that another one is tried, at
@@ -216,88 +287,147 @@ heardValid src h =
 -- | Note a relay.  One that does not fit the bounds is left out.  Entering a
 -- relay lifts an earlier ban on it.
 hearRelay :: Word64 -> RelaySource -> Heard -> RelayState -> RelayState
-hearRelay = hearWith False
+hearRelay now = hearWith False now noTeller
+
+noTeller :: ByteString
+noTeller = BS.replicate 32 0
 
 -- | A relay of an entry code newer than the one held of its signer: unlike
 -- another hint it may move the drawn relay while that one still answers.
 hearNewerCode :: Word64 -> Heard -> RelayState -> RelayState
-hearNewerCode now = hearWith True now FromEntryCode
+hearNewerCode now = hearWith True now noTeller FromEntryCode
 
-hearWith :: Bool -> Word64 -> RelaySource -> Heard -> RelayState -> RelayState
-hearWith newer now src h st0
+-- | One answer of the relay @teller@, in the order given: at most
+-- 'maxNewPerAnswer' relays not known before, and at most 'maxTellerRelays'
+-- kept of one teller.
+hearAnswer :: Word64 -> ByteString -> [(RelaySource, Heard)] -> RelayState -> RelayState
+hearAnswer now teller hints st0 = fst (foldl one (dropStale now st0, maxNewPerAnswer) hints)
+  where
+    one (st, left) (src, h)
+        | knows (hdKey h) st = (hearRelay now src h st, left)
+        | left <= 0 || toldBy st >= maxTellerRelays = (st, left)
+        | otherwise =
+            let new = hearTold now teller src h st
+            in (new, if knows (hdKey h) new then left - 1 else left)
+    toldBy st = length (filter ((== teller) . krTeller) (rsKnown st))
+    knows key = any ((== key) . krKey) . rsKnown
+
+hearTold :: Word64 -> ByteString -> RelaySource -> Heard -> RelayState -> RelayState
+hearTold = hearWith False
+
+hearWith :: Bool -> Word64 -> ByteString -> RelaySource -> Heard -> RelayState -> RelayState
+hearWith newer now teller src h st0
     | not (heardValid src h) = st0
-    | otherwise = noteRelay newer now src h (liftBan src (hdKey h) (dropStale now st0))
+    | otherwise = noteRelay newer now teller src h (liftBan src (hdKey h) (dropStale now st0))
 
 liftBan :: RelaySource -> ByteString -> RelayState -> RelayState
 liftBan src key st
     | src == FromUser = st { rsForbidden = filter (/= key) (rsForbidden st) }
     | otherwise = st
 
-noteRelay :: Bool -> Word64 -> RelaySource -> Heard -> RelayState -> RelayState
-noteRelay newer now src h st = case find ((== hdKey h) . krKey) (rsKnown st) of
-    Nothing -> addNew (KnownRelay (hdHost h) (hdPort h) (hdKey h) (hdAnnounce h) [src] now now) st
+noteRelay :: Bool -> Word64 -> ByteString -> RelaySource -> Heard -> RelayState -> RelayState
+noteRelay newer now teller src h st = case find ((== hdKey h) . krKey) (rsKnown st) of
+    Nothing -> addNew now (newRelay now teller src h) st
     Just old
         | src == FromUser && not (entered old) && enteredCount st >= maxEnteredRelays -> st
         | otherwise -> st { rsKnown = map (mergeSame newer now src h st) (rsKnown st) }
 
+newRelay :: Word64 -> ByteString -> RelaySource -> Heard -> KnownRelay
+newRelay now teller src h =
+    KnownRelay (hdHost h) (hdPort h) (hdKey h) (hdAnnounce h) [src] now now teller False []
+
 mergeSame :: Bool -> Word64 -> RelaySource -> Heard -> RelayState -> KnownRelay -> KnownRelay
 mergeSame newer now src h st k
-    | krKey k == hdKey h = merge (mayMove newer src st k) now src h k
+    | krKey k == hdKey h = merge (moveFor newer src st k) now src h k
     | otherwise = k
 
--- | Whether a hint may change where a known relay is.  The drawn relay is
--- moved by the user, by a newer entry code, or by anybody once it fails;
--- any other relay by a source at least as trusted as its best one.
-mayMove :: Bool -> RelaySource -> RelayState -> KnownRelay -> Bool
-mayMove newer src st k
-    | isDrawn st k && not (entered k) = src == FromUser || newer || failing
-    | otherwise = src <= best k
-  where
-    failing = maybe False (isJust . drFailing) (rsDrawn st)
+data Move = Move | Claim | Stay
 
-merge :: Bool -> Word64 -> RelaySource -> Heard -> KnownRelay -> KnownRelay
-merge moves now src h k
-    | moves = seen { krHost = hdHost h, krPort = hdPort h, krAnnounce = announce (hdAnnounce h) }
-    | otherwise = seen { krAnnounce = if unknown (krAnnounce k) then hdAnnounce h else krAnnounce k }
+-- | What a hint may do to where a known relay is.  The user and a newer
+-- entry code move it.  One of the pair, or one whose key was proved where it
+-- is, is otherwise not moved: the address is only claimed, and tried beside
+-- the old one while that fails.  Any other follows a source at least as
+-- trusted as its best one.
+moveFor :: Bool -> RelaySource -> RelayState -> KnownRelay -> Move
+moveFor newer src st k
+    | src == FromUser || (newer && not (entered k)) = Move
+    | entered k = Stay
+    | inPair st k || krProved k = Claim
+    | src <= best k = Move
+    | otherwise = Stay
+
+merge :: Move -> Word64 -> RelaySource -> Heard -> KnownRelay -> KnownRelay
+merge move now src h k = case move of
+    Move -> (moved (hdHost h, hdPort h) seen) { krAnnounce = announce (hdAnnounce h) }
+    Claim -> claimed (hdHost h, hdPort h) (filled seen)
+    Stay -> filled seen
   where
     seen = k { krSources = sort (nub (src : krSources k)), krLast = max now (krLast k) }
+    filled r = r { krAnnounce = if unknown (krAnnounce k) then hdAnnounce h else krAnnounce k }
     unknown = BS.all (== 0)
     announce new = if unknown new then krAnnounce k else new
+
+-- | The relay at another address: nothing is proved there.
+moved :: Address -> KnownRelay -> KnownRelay
+moved a@(host, port) k
+    | a == (krHost k, krPort k) = k
+    | otherwise = k { krHost = host, krPort = port, krProved = False, krClaims = [] }
+
+claimed :: Address -> KnownRelay -> KnownRelay
+claimed a k
+    | a == (krHost k, krPort k) || a `elem` krClaims k = k
+    | otherwise = k { krClaims = take maxRelayClaims (a : krClaims k) }
+
+-- | The key was proved at a claimed address: the relay is there.
+claimProved :: Word64 -> ByteString -> Address -> RelayState -> RelayState
+claimProved now key a@(host, port) st
+    | any claims (rsKnown st) = relayReached now key st { rsKnown = map move (rsKnown st) }
+    | otherwise = st
+  where
+    claims k = krKey k == key && a `elem` krClaims k
+    move k = if claims k then k { krHost = host, krPort = port, krClaims = [] } else k
 
 enteredCount :: RelayState -> Int
 enteredCount = length . filter entered . rsKnown
 
-addNew :: KnownRelay -> RelayState -> RelayState
-addNew k st
+addNew :: Word64 -> KnownRelay -> RelayState -> RelayState
+addNew now k st
     | entered k = if enteredCount st < maxEnteredRelays then appended st else st
-    | full ((== best k) . best) maxRelaysPerSource = st
-    | full sameNet maxRelaysPerNetwork = pushOut sameNet
+    | full sameNet maxRelaysPerNetwork = pushOut (\v -> sameNet v && (not sourceFull || sameSource v))
+    | sourceFull = pushOut sameSource
     | length others < maxKnownRelays = appended st
     | otherwise = pushOut (const True)
   where
     others = filter (not . entered) (rsKnown st)
+    sameSource = (== best k) . best
+    sourceFull = full sameSource maxRelaysPerSource
     full among most = length (filter among others) >= most
     net = relayNetwork (const Nothing) . krHost
     sameNet = (== net k) . net
     appended s = s { rsKnown = rsKnown s ++ [k] }
-    pushOut among = maybe st (\v -> appended (removeRelay (krKey v) st)) (victim among k st)
+    pushOut among = maybe st (\v -> appended (removeRelay (krKey v) st)) (victim now among k st)
 
--- | The relay among those given that a more trusted new one may push out:
--- never the drawn one.
-victim :: (KnownRelay -> Bool) -> KnownRelay -> RelayState -> Maybe KnownRelay
-victim among new st = case filter lower (rsKnown st) of
+-- | The relay among those given that a new one may push out: a less trusted
+-- one, or one as trusted that was not heard of for longer; the least trusted,
+-- then the longest unheard of; never one of the pair.
+victim :: Word64 -> (KnownRelay -> Bool) -> KnownRelay -> RelayState -> Maybe KnownRelay
+victim now among new st = case filter gives (rsKnown st) of
     [] -> Nothing
     vs -> Just (maximumBy (comparing (\v -> (best v, Down (krLast v)))) vs)
   where
-    lower v = among v && not (entered v) && not (isDrawn st v) && best v > best new
+    gives v = among v && not (entered v) && not (inPair st v)
+        && (best v > best new || (best v == best new && krLast v < now))
 
-isDrawn :: RelayState -> KnownRelay -> Bool
+isDrawn, inPair :: RelayState -> KnownRelay -> Bool
 isDrawn st k = fmap drKey (rsDrawn st) == Just (krKey k)
+inPair st k = isDrawn st k || rsStandby st == Just (krKey k)
 
 dropStale :: Word64 -> RelayState -> RelayState
 dropStale now st = st { rsKnown = filter fresh (rsKnown st) }
   where
-    fresh k = entered k || isDrawn st k || now < krLast k + relayStaleAfter
+    fresh k = entered k || inPair st k || now < krLast k + kept k
+    kept k = if told k then toldStaleAfter else relayStaleAfter
+    told k = best k `elem` [FromRelay, FromDHT] || (best k == FromContact && krTeller k /= noTeller)
 
 forbidRelay :: ByteString -> RelayState -> RelayState
 forbidRelay key st
@@ -307,7 +437,8 @@ forbidRelay key st
 removeRelay :: ByteString -> RelayState -> RelayState
 removeRelay key st = st
     { rsKnown = filter ((/= key) . krKey) (rsKnown st)
-    , rsDrawn = if fmap drKey (rsDrawn st) == Just key then Nothing else rsDrawn st }
+    , rsDrawn = if fmap drKey (rsDrawn st) == Just key then Nothing else rsDrawn st
+    , rsStandby = if rsStandby st == Just key then Nothing else rsStandby st }
 
 -- | Keep the newest code of a signer; an older one changes nothing.
 holdCode :: HeldCode -> RelayState -> RelayState
@@ -319,11 +450,22 @@ holdCode c st
 
 relayReached :: Word64 -> ByteString -> RelayState -> RelayState
 relayReached now key st = st
-    { rsKnown = [ if krKey k == key then k { krLast = max now (krLast k) } else k | k <- rsKnown st ]
-    , rsDrawn = fmap (\d -> if drKey d == key then answered d else d) (rsDrawn st) }
+    { rsKnown = [ if krKey k == key then k { krLast = max now (krLast k), krProved = True } else k
+                | k <- rsKnown st ]
+    , rsDrawn = fmap (\d -> if drKey d == key then answered d else d) (rsDrawn st)
+    , rsWatch = watchReached now key st }
   where
     -- An answer also ends a run of unanswered draws.
     answered d = d { drFailing = Nothing, drUntil = min (drUntil d) (drDrawn d + relayLifeLongest) }
+
+watchReached :: Word64 -> ByteString -> RelayState -> Watch
+watchReached now key st
+    | fmap drKey (rsDrawn st) == Just key = w { waOwn = Nothing, waBack = back }
+    | rsStandby st == Just key = w { waSpare = Nothing }
+    | otherwise = w
+  where
+    w = rsWatch st
+    back = if waAway w then Just (fromMaybe now (waBack w)) else Nothing
 
 -- | How many draws in a row led to this one because the relay before never
 -- answered.  Kept in the life: an ordinary one is at most 'relayLifeLongest',
@@ -335,11 +477,37 @@ unansweredDraws d
 
 -- | A try failed while this computer had a network.
 relayFailed :: Word64 -> ByteString -> RelayState -> RelayState
-relayFailed now key st = st { rsDrawn = fmap note (rsDrawn st) }
+relayFailed now key st = st { rsDrawn = fmap note (rsDrawn st), rsWatch = watchFailed now key st }
   where
     note d
         | drKey d == key = d { drFailing = Just (failedAgain now (drFailing d)) }
         | otherwise = d
+
+-- | The standby serves once the drawn relay has failed long enough.
+watchFailed :: Word64 -> ByteString -> RelayState -> Watch
+watchFailed now key st
+    | fmap drKey (rsDrawn st) == Just key =
+        let run = extendRun now (waOwn w)
+            due = isJust (rsStandby st) && now >= rnSince run + standbyAfter
+        in w { waOwn = Just run, waBack = Nothing, waAway = waAway w || due }
+    | rsStandby st == Just key = w { waSpare = Just (extendRun now (waSpare w)) }
+    | otherwise = w
+  where
+    w = rsWatch st
+
+extendRun :: Word64 -> Maybe Run -> Run
+extendRun now (Just r)
+    | now <= rnLast r + runGap = if now >= rnLast r + runGrain then r { rnLast = now } else r
+extendRun now _ = Run now now
+
+-- | Back to the drawn relay once it has answered long enough.
+settle :: Word64 -> RelayState -> RelayState
+settle now st = case waBack w of
+    Just since | waAway w && now >= since + returnAfter ->
+        st { rsWatch = w { waAway = False, waBack = Nothing } }
+    _ -> st
+  where
+    w = rsWatch st
 
 failedAgain :: Word64 -> Maybe Failing -> Failing
 failedAgain now Nothing = Failing now 1 (now `div` day)
@@ -370,6 +538,7 @@ data DrawReason
     | Unusable             -- ^ forbidden, or this app itself
     | ProvisionalGivesWay
     | NeverAnswered        -- ^ not once since it was drawn
+    | BothAway             -- ^ it and the standby
     | LongAway
     | LifeOver
     | MoreSources
@@ -406,10 +575,57 @@ sourcesKnown :: Env -> RelayState -> [RelaySource]
 sourcesKnown env st =
     sort (nub [ s | k <- rsKnown st, usable env st k, s <- krSources k, s /= FromContact ])
 
+-- | The drawn relay and the standby; the second only while there is one.
+pairKeys :: RelayState -> [ByteString]
+pairKeys st = maybe [] (\d -> [drKey d]) (rsDrawn st) ++ maybe [] pure (rsStandby st)
+
+-- | The relay or relays to wait at: the drawn one; while the standby serves,
+-- it first and the drawn one beside it, to see whether that answers again.
+servingKeys :: RelayState -> [ByteString]
+servingKeys st
+    | waAway (rsWatch st), Just s <- rsStandby st = s : filter (/= s) (pairKeys st)
+    | otherwise = take 1 (pairKeys st)
+
 decide :: Env -> Dice -> RelayState -> Decision
-decide env dice st = case filter (\k -> entered k && usable env st k) (rsKnown st) of
-    [] -> maybe (draw env dice FirstDraw Nothing st) (reconsider env dice st) (drawnOf st)
-    own -> Decision st (Chosen own) Nothing
+decide env dice st0 = case filter (\k -> entered k && usable env st k) (rsKnown st) of
+    [] -> pairUp env dice st (maybe (draw env dice FirstDraw Nothing st) (reconsider env dice st) (drawnOf st))
+    own -> Decision st { rsStandby = Nothing, rsWatch = noWatch } (Chosen own) Nothing
+  where
+    st = settle (envNow env) st0
+
+-- | Keep the standby, or take another one, beside what was decided.
+pairUp :: Env -> Dice -> RelayState -> Decision -> Decision
+pairUp env dice before d = d { dcState = fresh { rsStandby = standby, rsWatch = watch } }
+  where
+    fresh = dcState d
+    own = drawnOf fresh
+    avoid = if dcDrew d == Just BothAway then pairKeys before else []
+    standby = own >>= \(_, k) -> standbyFor env dice avoid fresh k
+    watch
+        | fmap (drKey . fst) own /= fmap drKey (rsDrawn before) = noWatch
+        | standby == rsStandby before = rsWatch fresh
+        | otherwise = (rsWatch fresh) { waSpare = Nothing, waAway = False, waBack = Nothing }
+
+-- | A relay of another network than @own@ that a draw could take, so never
+-- one that only a contact or a link named.  The present one stays unless it
+-- is to be avoided.
+standbyFor :: Env -> Dice -> [ByteString] -> RelayState -> KnownRelay -> Maybe ByteString
+standbyFor env dice avoid st own = case filter ((== rsStandby st) . Just . krKey) others of
+    (k : _) -> Just (krKey k)
+    [] -> krKey <$> pick (diceLife dice) (preferred env (unlessNone (`notElem` avoid) krKey pool))
+  where
+    net = relayNetwork (envResolve env) . krHost
+    fits k = usable env st k && drawableSource k && krKey k /= krKey own && net k /= net own
+    others = [ k | k <- rsKnown st, fits k, krKey k `notElem` avoid ]
+    pool = filter fits (candidates env st)
+
+unlessNone :: (b -> Bool) -> (a -> b) -> [a] -> [a]
+unlessNone good f xs = case filter (good . f) xs of
+    [] -> xs
+    ys -> ys
+
+preferred :: Env -> [KnownRelay] -> [KnownRelay]
+preferred env = unlessNone (\first -> first + preferredAge <= envNow env) krFirst
 
 drawnOf :: RelayState -> Maybe (DrawnRelay, KnownRelay)
 drawnOf st = do
@@ -435,6 +651,7 @@ reasonToDraw env st d k = listToMaybe
         [ (Unusable, not (usable env st k))
         , (ProvisionalGivesWay, provisional k && not (null (candidates env st)))
         , (NeverAnswered, neverAnswered env st d k)
+        , (BothAway, bothAway (envNow env) (rsWatch st))
         , (LongAway, maybe False (away (envNow env)) (drFailing d))
         , (LifeOver, envNow env >= drUntil d)
         , (MoreSources, furtherSources env st k)
@@ -467,6 +684,11 @@ nextEntry env st k = listToMaybe (after ++ before)
   where
     (before, after) = span ((< krKey k) . krKey) (sortOn krKey (otherEntries env st k))
 
+bothAway :: Word64 -> Watch -> Bool
+bothAway now w = waAway w && maybe False long (waOwn w) && maybe False long (waSpare w)
+  where
+    long r = now >= rnSince r + bothAwayAfter && now <= rnLast r + runGap + runGrain
+
 away :: Word64 -> Failing -> Bool
 away now f = now >= flSince f + relayAwayLimit && flDays f >= relayAwayDays
 
@@ -496,11 +718,13 @@ draw env dice why current st = case picked of
   where
     picked
         | why == NeverAnswered = current >>= nextEntry env st
-        | otherwise = pick (dicePick dice) (filter other pool)
+        | otherwise = pick (dicePick dice) (preferred env (filter other pool))
     pool = case candidates env st of
         [] -> provisionalCandidates env st
         cs -> cs
-    other k = why `notElem` [LongAway, LifeOver] || Just (krKey k) /= fmap krKey current
+    other k
+        | why == BothAway = krKey k `notElem` pairKeys st
+        | otherwise = why `notElem` [LongAway, LifeOver] || Just (krKey k) /= fmap krKey current
 
 nothingToDraw :: Env -> Maybe KnownRelay -> RelayState -> Decision
 nothingToDraw env current st = case current of
@@ -542,6 +766,8 @@ knownValid :: KnownRelay -> Bool
 knownValid k =
     all ((== 32) . BS.length) [krKey k, krAnnounce k] && krPort k >= 1 && printable (krHost k)
         && not (null (krSources k)) && ascending (krSources k)
+        && BS.length (krTeller k) == 32 && length (krClaims k) <= maxRelayClaims
+        && all (\(h, p) -> printable h && p >= 1) (krClaims k)
 
 -- | The bounds and shape of a state; the per-source and per-network limits
 -- are rules for adding and are not checked here.
@@ -555,7 +781,11 @@ relayStateValid st = and
     , ascending (rsFirstSources st)
     , signersValid (rsFirstSigners st)
     , codesValid (rsCodes st)
+    , maybe True (standbyValid st) (rsStandby st)
     ]
+
+standbyValid :: RelayState -> ByteString -> Bool
+standbyValid st key = key `elem` map krKey (rsKnown st) && fmap drKey (rsDrawn st) /= Just key
 
 drawnValid :: RelayState -> DrawnRelay -> Bool
 drawnValid st d = drKey d `elem` map krKey (rsKnown st) && maybe True failingValid (drFailing d)

@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: Apache-2.0
--- | Tests for the relays in the identity store (payload version 11).
+-- | Tests for the relays in the identity store (payload version 12, and reading 11).
 module Test.Identity.RelayStore (runTests) where
 
 import Control.Exception (IOException, try)
@@ -40,10 +40,17 @@ key n = BS.replicate 32 (fromIntegral n)
 
 sample :: RelayState
 sample = RelayState
-    [ KnownRelay "11.1.0.1" 7855 (key 1) (key 2) [FromEntryCode, FromContact] 10 20
-    , KnownRelay "relay.example.org" 443 (key 3) (key 0) [FromUser] 11 21 ]
+    [ KnownRelay "11.1.0.1" 7855 (key 1) (key 2) [FromEntryCode, FromContact] 10 20 (key 5) True
+        [("11.2.0.1", 7855)]
+    , KnownRelay "relay.example.org" 443 (key 3) (key 0) [FromUser] 11 21 (key 0) False [] ]
     (Just (DrawnRelay (key 1) 30 40 (Just (Failing 35 2 1)))) [30, 20, 10] [key 9] [FromEntryCode] [key 4] True
-    [HeldCode (key 4) 5 6]
+    [HeldCode (key 4) 5 6] (Just (key 3)) (Watch (Just (Run 1 2)) (Just (Run 3 4)) True (Just 5))
+
+-- | 'sample' as version 11 holds it.
+former :: RelayState
+former = sample
+    { rsKnown = [ k { krTeller = key 0, krProved = False, krClaims = [] } | k <- rsKnown sample ]
+    , rsStandby = Nothing, rsWatch = noWatch }
 
 testSection :: IO Bool
 testSection = do
@@ -63,19 +70,27 @@ testSection = do
     -- the second byte of an empty section is the drawn flag
     d <- assertEq "a flag of 2 is refused" Nothing
             (decodeRelayState (BS.take 1 empty <> BS.singleton 2 <> BS.drop 2 empty))
-    pure (and [a, b, c, d])
+    e <- assertEq "the layout of version 11 is read" (Just (former, BS.empty))
+            (decodeRelayStateV11 (encodeRelayStateV11 sample))
+    f <- assertEq "a standby that is not known is refused" Nothing
+            (decodeRelayState (encodeRelayState sample { rsStandby = Just (key 8) }))
+    pure (and [a, b, c, d, e, f])
 
 testPayload :: IdentityKey -> IO Bool
 testPayload identity = do
+    v12 <- encodeStorePayloadV12 identity [] Nothing Map.empty [] BS.empty [] sample emptyBootstrap
+        >>= maybe (ioError (userError "v12")) pure
+    new <- decodeStorePayloadV11 v12
+    c <- assertEq "version 12 round trip" (12, Just sample) (BS.head v12, fmap (\(_, _, r) -> r) new)
     v11 <- encodeStorePayloadV11 identity [] Nothing Map.empty [] BS.empty [] sample emptyBootstrap
         >>= maybe (ioError (userError "v11")) pure
     got <- decodeStorePayloadV11 v11
-    a <- assertEq "version 11 round trip" (11, Just sample) (BS.head v11, fmap (\(_, _, r) -> r) got)
+    a <- assertEq "version 11 is still read" (11, Just former) (BS.head v11, fmap (\(_, _, r) -> r) got)
     v10 <- encodeStorePayloadV10 identity [] Nothing Map.empty [] BS.empty [] emptyBootstrap
         >>= maybe (ioError (userError "v10")) pure
     old <- decodeStorePayloadV11 v10
     b <- assertEq "version 10 opens with no relays" (Just emptyRelayState) (fmap (\(_, _, r) -> r) old)
-    pure (a && b)
+    pure (a && b && c)
 
 testStore :: FilePath -> IdentityKey -> IO Bool
 testStore path identity = do

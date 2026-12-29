@@ -18,7 +18,8 @@ runTests = do
         , testFirstDraw, testChoiceWins, testOwnAndForbidden, testProvisional, testMoreSources
         , testAway, testAwayDays, testDrawnAddress, testFurtherCodes, testLife, testKnockedOver
         , testLimitTable, testNeverAnswered, testAnsweredStays, testUnansweredElsewhere, testUnansweredBound
-        , testUnansweredOthers
+        , testUnansweredOthers, testPairNetworks, testStandbyNotContact, testStandbyServes, testBothAway
+        , testNinthHelper, testTellerBound, testUnnamedGoes, testOlderPreferred, testClaim
         ]
     let passed = length (filter id results)
     putStrLn $ "[RelayPick] " ++ show passed ++ "/" ++ show (length results) ++ " passed."
@@ -235,14 +236,18 @@ testDrawnAddress = do
         hint src st = map krHost (rsKnown (hearRelay t0 src (heard "11.200.0.1" 1) st))
     a <- assertEq "a drawn relay that answers is not moved" (replicate 4 ["11.1.0.1"])
             (map (`hint` first) [FromRelay, FromDHT, FromContact, FromEntryCode])
-    b <- assertEq "one that fails is" (replicate 2 ["11.200.0.1"])
-            (map (`hint` failOn [1] first) [FromRelay, FromDHT])
+    b <- assertEq "one that fails is not either: the address is only claimed"
+            (replicate 2 (["11.1.0.1"], [("11.200.0.1", 7855)]))
+            [ (hint src failing, claimsAfter src failing) | src <- [FromRelay, FromDHT] ]
     c <- assertEq "the user and a newer code move it" (["11.200.0.1"], [["11.200.0.1"]])
             ( hint FromUser first
             , [ map krHost (rsKnown (hearNewerCode t0 (heard "11.200.0.1" 1) first)) ] )
     d <- assertEq "one not drawn takes an equal source" ["11.200.0.1"]
             (hint FromRelay (hear FromRelay [1] emptyRelayState))
     pure (and [a, b, c, d])
+  where
+    failing = failOn [1] (dcState (at t0 (hear FromRelay [1] emptyRelayState)))
+    claimsAfter src st = concatMap krClaims (rsKnown (hearRelay t0 src (heard "11.200.0.1" 1) st))
 
 testFurtherCodes :: IO Bool
 testFurtherCodes = do
@@ -376,3 +381,104 @@ testUnansweredOthers = do
     b <- assertEq "after an answer the bound is free again" (Just NeverAnswered)
             (dcDrew (at (since + 7200) silentAgain))
     pure (a && b)
+
+-- | Relay 1 drawn, relay 2 its standby, relay 3 a further one.
+paired :: RelayState
+paired = dcState (at t0 (hear FromEntryCode [1, 2, 3] emptyRelayState))
+
+testPairNetworks :: IO Bool
+testPairNetworks = do
+    let near = hearRelay t0 FromEntryCode (heard "11.1.9.9" 9) (hear FromEntryCode [1] emptyRelayState)
+        alone = at t0 (hear FromEntryCode [1] emptyRelayState)
+    a <- assertEq "own and standby" [key 1, key 2] (pairKeys paired)
+    b <- assertEq "only the own one is waited at" [key 1] (servingKeys paired)
+    c <- assertEq "no standby from the same network, none with one relay" ([key 1], [key 1])
+            (pairKeys (dcState (at t0 near)), pairKeys (dcState alone))
+    d <- assertEq "it is storable" True (relayStateValid paired)
+    pure (and [a, b, c, d])
+
+testStandbyNotContact :: IO Bool
+testStandbyNotContact = do
+    let st = hear FromContact [2, 3] (hear FromEntryCode [1] emptyRelayState)
+    assertEq "a contact's or a link's relay is never the standby" [key 1] (pairKeys (dcState (at t0 st)))
+
+-- | A try at each of these seconds after @start@ fails at each relay of @ns@.
+failingAt :: Word64 -> [Int] -> [Word64] -> RelayState -> RelayState
+failingAt start ns offsets st =
+    List.foldl' (\s (o, n) -> relayFailed (start + o) (key n) s) st [ (o, n) | o <- offsets, n <- ns ]
+
+testStandbyServes :: IO Bool
+testStandbyServes = do
+    let early = failingAt t0 [1] [10, 100] paired
+        down = failingAt t0 [1] [190] early
+        gap = failingAt t0 [1] [10, 1000] paired
+        back = relayReached (t0 + 300) (key 1) down
+        serving s = servingKeys (dcState s)
+    a <- assertEq "not before 3 minutes of failure" [key 1] (servingKeys early)
+    b <- assertEq "then the standby, with the own one beside it" [key 2, key 1] (servingKeys down)
+    c <- assertEq "a gap (no network, asleep) starts anew" [key 1] (servingKeys gap)
+    d <- assertEq "back after 10 minutes of answering" ([key 2, key 1], [key 1])
+            (serving (at (t0 + 899) back), serving (at (t0 + 900) back))
+    e <- assertEq "a failure meanwhile starts the 10 minutes anew" [key 2, key 1]
+            (serving (at (t0 + 900) (relayReached (t0 + 500) (key 1) (failingAt t0 [1] [400] back))))
+    f <- assertEq "it is storable" True (relayStateValid back)
+    pure (and [a, b, c, d, e, f])
+
+testBothAway :: IO Bool
+testBothAway = do
+    let start = t0 + day
+        down = failingAt start [1, 2] [0, 90 .. 3600] paired
+        d = at (start + 3600) down
+        full = down { rsDraws = [t0 - 2 * day, t0 - 3 * day, t0 - 4 * day] }
+    a <- assertEq "not before an hour" Nothing (dcDrew (at (start + 3599) down))
+    b <- assertEq "then one new draw, counted" (Just (key 3), Just BothAway, [start + 3600, t0])
+            (drawnKey (dcState d), dcDrew d, rsDraws (dcState d))
+    c <- assertEq "and no second one" Nothing (dcDrew (at (start + 3601) (dcState d)))
+    e <- assertEq "three in 30 days hold" Nothing (dcDrew (at (start + 3600) full))
+    f <- assertEq "one in 24 hours holds" Nothing
+            (dcDrew (at (start + 3600) down { rsDraws = [start] }))
+    pure (and [a, b, c, e, f])
+
+answer :: Word64 -> Int -> [Int] -> RelayState -> RelayState
+answer now teller ns = hearAnswer now (key teller) [ (FromRelay, relay n) | n <- ns ]
+
+testNinthHelper :: IO Bool
+testNinthHelper = do
+    let full = hear FromRelay [11 .. 18] emptyRelayState
+        after = answer (t0 + day) 99 [50] full
+    assertEq "a ninth helper gets in" (maxRelaysPerSource, True)
+        (length (rsKnown after), key 50 `elem` keysOf (rsKnown after))
+
+testTellerBound :: IO Bool
+testTellerBound = do
+    let one = answer t0 99 [1 .. 5] emptyRelayState
+        two = answer t0 99 [6 .. 8] one
+        three = answer t0 99 [9 .. 10] two
+        other = answer t0 98 [9 .. 10] three
+    assertEq "2 new per answer, 3 per teller, another teller counts apart" [2, 3, 3, 5]
+        (map (length . rsKnown) [one, two, three, other])
+
+testUnnamedGoes :: IO Bool
+testUnnamedGoes = do
+    let st = hear FromRelay [2] (hear FromEntryCode [1] emptyRelayState)
+        left now = keysOf (rsKnown (dropStale now st))
+    assertEq "one only a relay named goes after 7 days unnamed" ([key 1, key 2], [key 1])
+        (left (t0 + 7 * day - 1), left (t0 + 7 * day))
+
+testOlderPreferred :: IO Bool
+testOlderPreferred = do
+    let st = hearRelay (t0 + 3 * day) FromEntryCode (relay 2) (hear FromEntryCode [1] emptyRelayState)
+    assertEq "a relay known for 3 days is preferred" (Just (key 1))
+        (drawnKey (dcState (decide (env (t0 + 3 * day)) (Dice 1 0) st)))
+
+testClaim :: IO Bool
+testClaim = do
+    let proved = relayReached t0 (key 1) (hear FromRelay [1] emptyRelayState)
+        wrong = hearRelay t0 FromRelay (heard "11.200.0.1" 1) proved
+        at' st = [ (krHost k, krClaims k) | k <- rsKnown st ]
+    a <- assertEq "a claim never replaces a proved address" [("11.1.0.1", [("11.200.0.1", 7855)])] (at' wrong)
+    b <- assertEq "an address nobody claimed is not taken" (at' wrong)
+            (at' (claimProved t0 (key 1) ("11.201.0.1", 7855) wrong))
+    c <- assertEq "the claimed one, once the key was proved there" [("11.200.0.1", [])]
+            (at' (claimProved t0 (key 1) ("11.200.0.1", 7855) wrong))
+    pure (and [a, b, c])
