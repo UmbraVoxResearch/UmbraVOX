@@ -1,22 +1,14 @@
 (**
  * Spec.SessionState -- Specification of Signal session state serialization
  *
- * This module specifies the serialization and deserialization of the
- * UmbraVOX Signal double-ratchet session state (RatchetState) into a
- * length-prefixed binary format with HMAC-SHA-256 integrity protection.
- *
- * Binary layout (big-endian integers):
- *   [dh_send_secret:32][dh_send_public:32][dh_recv_present:1][dh_recv_public:32]
- *   [root_key:32][send_chain:32][recv_chain:32]
- *   [send_n:4][recv_n:4][prev_chain_n:4]
- *   [skip_seq:8][nonce_counter:8]
- *   [skipped_count:4][skipped_keys:N*109]
- *   [hmac:32]
- *
- * Fixed body size (no skipped keys): 225 bytes
- * Maximum skipped entries: 500 (MAX_TOTAL_SKIPPED)
- *
- * Reference: UmbraVox.Crypto.Signal.Session, UmbraVox.Crypto.RatchetPersist
+ * THIS MODULE DOES NOT DESCRIBE THE PROGRAM'S STORED FORMAT, and never has.
+ * It models a fixed 225-byte body with an HMAC-SHA-256 tag (skipped entries
+ * of 109 bytes); serialize returns zeros and deserialize returns None.  The
+ * program's serializeSession (UmbraVox.Crypto.Signal.Session) writes
+ * length-prefixed fields, a version byte for the skipped keys, the peer
+ * identity and the seen DH keys, and no HMAC.  The lemmas are about the
+ * model's own sizes and say nothing about the program.  Writing a
+ * specification of the real format is open work (doc/TODO.txt).
  *)
 module Spec.SessionState
 
@@ -173,20 +165,4 @@ let presence_flag_valid p = ()
 (** NOT PROVED (L22-11): integrity of the sealed state under HMAC-SHA-256.  A computational claim; it was
     written as an assumed "Lemma True", which states nothing. *)
 
-(** -------------------------------------------------------------------- **)
-(** Correspondence to Haskell implementation                             **)
-(** -------------------------------------------------------------------- **)
-
-(**
- * +-------------------------+----------------------------------------------+
- * | F* definition           | Haskell counterpart                          |
- * +-------------------------+----------------------------------------------+
- * | serialize               | UmbraVox.Crypto.RatchetPersist.serialize     |
- * | deserialize             | UmbraVox.Crypto.RatchetPersist.deserialize   |
- * | ratchet_state           | UmbraVox.Crypto.Signal.DoubleRatchet.RatchetState |
- * | skipped_entry           | SkippedKeyEntry in RatchetPersist            |
- * | fixed_body_size         | fixedBodySize constant                       |
- * | skipped_entry_size      | skippedEntrySize constant                    |
- * | max_skipped             | MAX_TOTAL_SKIPPED                            |
- * +-------------------------+----------------------------------------------+
- *)
+(** No correspondence to the implementation: see the header. *)

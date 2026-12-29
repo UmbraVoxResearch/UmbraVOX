@@ -312,6 +312,8 @@ expectedModules =
     , "Spec.MessageFormat"
     , "Spec.NetworkProtocol"
     , "Spec.NoiseIK"
+    , "Spec.PQRatchet"           -- continuous post-quantum renewal (2026-12-29)
+    , "Spec.PQRatchetKAT"        -- its values from the vector file
     , "Spec.PQWrapper"
     , "Spec.PQXDH"
     , "Spec.Poly1305"

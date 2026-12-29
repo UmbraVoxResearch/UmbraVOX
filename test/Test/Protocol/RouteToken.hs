@@ -10,6 +10,8 @@ import qualified Data.ByteString as BS
 import Data.ByteString (ByteString)
 
 import Test.Util (assertEq)
+import qualified UmbraVox.Crypto.HKDF as RefHKDF
+import qualified UmbraVox.Crypto.HMAC as RefHMAC
 import UmbraVox.Protocol.RouteToken
     ( RouteTokenState(..)
     , deriveRouteTokens
@@ -33,6 +35,7 @@ runTests = do
         , testKeyConfirmMACDeterminism
         , testKeyConfirmMACRoleSeparation
         , testMitMKeySubstitutionDetected
+        , testConfirmKeyIsSeparate
         ]
     let passed = length (filter id results)
         total  = length results
@@ -245,3 +248,18 @@ testMitMKeySubstitutionDetected = do
     r3 <- check "MitM detection: legitimate session verifies" legitimateOk
 
     pure (r1 && r2 && r3)
+
+-- | The MAC is keyed with a key derived for it, not with the session secret.
+-- The expected values come from the Haskell reference implementations.
+testConfirmKeyIsSeparate :: IO Bool
+testConfirmKeyIsSeparate = do
+    let message = "UmbraVox_TokenConfirm_initiator" <> testHandshakeHash
+        confirmKey = RefHKDF.hkdfSHA256 (BS.replicate 32 0) testTransportKey
+            ("UmbraVox_HS_v6 confirm" <> testHandshakeHash) 32
+        oldMAC = RefHMAC.hmacSHA256 testTransportKey message
+    mac <- keyConfirmMAC testTransportKey "initiator" testHandshakeHash
+    r1 <- assertEq "confirmation MAC under the derived key"
+            (RefHMAC.hmacSHA256 confirmKey message) mac
+    oldAccepted <- verifyKeyConfirmation testTransportKey "initiator" testHandshakeHash oldMAC
+    r2 <- check "a MAC keyed with the session secret itself is refused" (not oldAccepted)
+    pure (r1 && r2)

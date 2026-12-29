@@ -71,7 +71,8 @@ the crypto paths is commit 36deb106 (2026-12-18), recorded here on
   and verifiers share each function.  The signatures are Ed25519 on the
   runtime binding (`Hacl_Ed25519`; the row *HACL\* primitives*), as before:
   the label is a prefix of the signed message, not a new primitive.  Bundle
-  version 3 at that commit, 4 since 2026-12-23 (padded payloads, L22-10; the
+  version 3 at that commit, 4 since 2026-12-23 (padded payloads, L22-10), 5 at
+  859159c3 (post-quantum renewal), 6 since 2026-12-29 (key of the confirmation MAC; the
   bundle's layout is unchanged; `UmbraVox.Protocol.Handshake.bundleVersion`); `deserializeBundle`
   refuses a bundle of any other version by its version byte.  Tests on the
   runtime path build and verify bundles through these functions: suites
@@ -98,12 +99,21 @@ primitives; no primitive, proof or level changes):
   `UmbraVox.Chat.Session`, `doc/recovery/PQ-RATCHET.md`): a sparse ML-KEM-768
   exchange beside the Double Ratchet, combined for each message with
   HKDF-SHA-256; existing primitives and bindings only. Evidence by test only:
+  `Spec.PQRatchet` states the key schedule and the two byte layouts (not
+  secrecy or healing), `Spec.PQRatchetKAT` evaluates vector values
+  against it (both passed the gate on their own, 2026-12-29);
   suites `pq-ratchet` (agreement, the receiver's rules, replay, frame sizes,
   healing, erasure, vectors of an independent Go implementation) and
   `tui-send-failure`; `scripts/dev/pq-cross-check.sh` (the Go implementation
   checks a session of the program). No proof or symbolic model of secrecy or
   healing; one key for each epoch; secrets returned by the bindings are copied
   to ordinary memory; constant time not proved; no independent review.
+- Fresh randomness and key confirmation (`UmbraVox.Crypto.Random`,
+  `UmbraVox.Protocol.Handshake`): ratchet, ML-KEM and handshake ephemeral
+  secrets are drawn after a reseed from the operating system; the
+  confirmation HMAC has a key derived from the session secret by
+  HKDF-SHA-256. Existing primitives only. Tests: suites `random` and
+  `route-token`. No proof; no independent review.
 - Double Ratchet start (`UmbraVox.Crypto.Signal.DoubleRatchet`,
   `UmbraVox.Crypto.Signal.Compat`): the responder's sending chain is a zero
   placeholder until its first received message, and `ratchetEncrypt` and
@@ -296,7 +306,7 @@ assurance levels:
 
 | Domain | Level | Evidence |
 |--------|-------|----------|
-| Crypto primitives | Medium (High until 2026-12-24: not above the AES-256-GCM and SHA-256 rows below, no constant-time proof, no independent review) | F* specs (56 modules in the gate: 43 specifications and 13 Low* implementation modules; all 56 passed the complete run of 2026-12-24 on commit 45542030; `Spec.VRF` is a structural model, not the product's VRF), Coq proofs (25 files, 671 Qed, 0 Admitted, 9 Axiom/Parameter; comments excluded, 2026-12-24), differential testing against HACL*, Monocypher (X25519), PQClean (ML-KEM-768) and the Haskell references (no fiat-crypto: the `csrc/fiat` code is of unverified origin; per-primitive coverage and gaps: `doc/VERIFIED-C.md` section 3; no libsodium is used) |
+| Crypto primitives | Medium (High until 2026-12-24: not above the AES-256-GCM and SHA-256 rows below, no constant-time proof, no independent review) | F* specs (58 modules in the gate: 45 specifications and 13 Low* implementation modules; the 56 of 2026-12-24 passed the complete run on commit 45542030, `Spec.PQRatchet`, `Spec.PQRatchetKAT` and the changed `Spec.DoubleRatchet` passed on their own on 2026-12-29, not yet in a complete run; `Spec.VRF` is a structural model, not the product's VRF), Coq proofs (25 files, 671 Qed, 0 Admitted, 9 Axiom/Parameter; comments excluded, 2026-12-24), differential testing against HACL*, Monocypher (X25519), PQClean (ML-KEM-768) and the Haskell references (no fiat-crypto: the `csrc/fiat` code is of unverified origin; per-primitive coverage and gaps: `doc/VERIFIED-C.md` section 3; no libsodium is used) |
 | AES-256-GCM (runtime) | Medium | `csrc/extracted/Impl_AES256GCM_Api.c` (sha256 `9af40928…` in `csrc/extracted/MANIFEST.txt`) behind the adapter `aesgcm.c`. Own Low* implementation verified by the F* gate (nine modules; the complete GCM module cold: 510 queries, none failed). The extracted C is tested on the runtime path: NIST SP 800-38D, NIST CAVP (375 encryption and 375 decryption records), negative tests, a three-way differential with the Haskell implementation (M40.87). Not High: constant time of the C is by construction of the Low* code (a reviewed property, not a theorem) and no C-level constant-time gate exists; 25 "not Low*" declarations put krmllib's int32 runtime in the trusted computing base; the extraction, the C compiler and the adapter are not verified; throughput is about 0.10 MB/s in the build VM; no independent review (MVP-11) |
 | SHA-256 (runtime) | Medium | `csrc/extracted/Impl_SHA256_Api.c` (sha256 `77bc264a…` in `csrc/extracted/MANIFEST.txt`) behind the adapter `sha256.c`. Own Low* implementation, `Impl.SHA256.Api.sha256` proved equal to `Spec.SHA256.sha256` (four modules, `Impl.SHA256.Core`, `.SpecAux`, `.Low`, `.Api`); checked with the F* gate's flags by a per-module runner (2026-12-15: 15, 43, 194 and 141 queries, none failed), then by the gate itself (`fstar-verify`, 2026-12-15): `Spec.SHA256` PASS (179 s, after proof repairs with unchanged statements) and, against it, the four `Impl.SHA256.*` modules PASS (1207 s); the provisional mark that waited for `Spec.SHA256` is removed. `Spec.SHA256KAT` (F*-evaluated vectors, not part of the proof chain) has not yet passed in the gate. The extracted C is tested on the runtime path: FIPS 180-4 vectors (empty, "abc", 448 and 896 bits, one million "a"), every length 0 to 300 and 200 random lengths up to 70000 against both the Haskell implementation and HACL*, buffer and length-guard tests (`extracted-sha256`). Not High: as for AES-256-GCM, constant time is by construction (no secret-dependent branches or indices in the Low* code, not a theorem); the extraction, the C compiler and the adapter are not verified; no independent review (MVP-11) |
 | ML-KEM-768 (runtime) | Low (pending) | mlkem-native portable C (`csrc/mlkem-native/mlkem`, upstream d2cae2be, unmodified, vendor check in `./uv check provenance`) behind the adapter `csrc/mlkem-native/integration/umbravox/mlkem768.c`, FIPS 202 from HACL* SHA-3 (decision T13, 2026-12-15). Upstream CBMC proves memory and type safety; functional correctness is tested, not proved (ledger T13.1). Tests on the runtime path: `vectors-mlkem-kat` (Wycheproof), `vectors-mlkem-acvp` (NIST ACVP c719d09b, 80 ML-KEM-768 vectors) and `oracle-mlkem-pqclean` (runtime = PQClean = Haskell reference, boundary cases), both passing in the dev VM (2026-12-15), with `./uv check isa-baseline` (entry points resolve to mlkem-native) and `generated-drift`. The level stays Low until a clean full `./uv test` on the switch, the T13.1 ledger review and the owner's review (TODO M36E.8). Replaced by our own extraction after the MVP (M36E.BF.15) |

@@ -103,6 +103,7 @@ label must be unique to prevent cross-context key confusion.
 | `"UmbraVox_Ratchet_v1"` | `Crypto.Signal.DoubleRatchet` (`ratchetInfo`) | Root-key + chain-key derivation in `kdfRK`; salt = current root key, IKM = X25519 DH output |
 | `"UmbraVox_Nonce_v1"` | `Crypto.Signal.DoubleRatchet` (`nonceInfo`) | 8-byte nonce base in `makeNonce`; salt = zeros, IKM = chain key |
 | `"UmbraVox_X3DH_v1"` | `Crypto.Signal.X3DH` (`x3dhInfo`) | Master-secret derivation from DH outputs; info is `label || IK_A_pub || IK_B_pub` for identity binding |
+| `"UmbraVox_HS_v6 confirm"` | `Protocol.Handshake` (`keyConfirmMAC`) | Key of the handshake's confirmation HMAC; salt = zeros, IKM = session secret, info is `label \|\| transcript hash` |
 | `"UmbraVox_PQXDH_v1"` | `Crypto.Signal.PQXDH` (`pqxdhInfo`) | Post-quantum extended DH master-secret derivation; info is `label || IK_A_pub || IK_B_pub` |
 | `"UmbraVox_StealthKey_v1"` | `Crypto.StealthAddress` (`stealthKeyInfo`) | Stealth payment key derivation |
 | `"UmbraVox_ViewTag_v2"` | `Crypto.StealthAddress` (`viewTagInfo`) | View-tag derivation for stealth scanning |

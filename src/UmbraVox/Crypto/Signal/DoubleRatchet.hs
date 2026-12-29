@@ -46,7 +46,7 @@ import qualified UmbraVox.Crypto.Generated.FFI.HMAC as HMACFFI
 import qualified UmbraVox.Crypto.Generated.FFI.HKDF as HKDFFFI
 import qualified UmbraVox.Crypto.Generated.FFI.X25519 as X25519FFI
 import qualified UmbraVox.Crypto.Generated.FFI.GCM as GCMFFI
-import UmbraVox.Crypto.Random (randomBytes)
+import UmbraVox.Crypto.Random (freshRandomBytes)
 import UmbraVox.Crypto.SecureBytes (SecureBytes, fromByteString, toByteString, zeroAndFree)
 
 ------------------------------------------------------------------------
@@ -537,7 +537,7 @@ ratchetDecrypt :: RatchetState
                -> ByteString          -- ^ Ciphertext
                -> ByteString          -- ^ GCM tag (16 bytes)
                -> IO (Either RatchetError (Maybe (RatchetState, ByteString)))
-ratchetDecrypt = ratchetDecryptWith randomBytes classicalKeys
+ratchetDecrypt = ratchetDecryptWith freshRandomBytes classicalKeys
 
 -- | 'ratchetDecrypt' with the post-quantum epochs that may be opened and the
 -- source of a new DH secret.  An epoch without a key is refused before any

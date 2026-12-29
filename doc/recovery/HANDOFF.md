@@ -274,12 +274,26 @@ the strict profile, the lab. Then G (router opening).
 
 **Step 3 (SOCKS5 proxy: `Network/ProxyState.hs`, `App/Proxy.hs`, `TUI/ProxyScreen.hs`) and the post-quantum renewal
 ([PQ-RATCHET.md](PQ-RATCHET.md), Q1 to Q4) are on `main`**: build without warnings, 44 affected suites, the six fast checks and
-`scripts/dev/pq-cross-check.sh` (run it with `./uv exec -- bash scripts/dev/pq-cross-check.sh`) passed. The handshake is version 5, the
+`scripts/dev/pq-cross-check.sh` (run it with `./uv exec -- bash scripts/dev/pq-cross-check.sh`) passed. The handshake was version 5 at that commit, the
 frame header 44 bytes; older programs are refused. The unused resend of an old session's encrypted queue is removed. Not run on
 them: the full `./uv test`, the strict profile, the lab, a real Tor. No test of the proxy screens, of a DHT node behind a proxy
 or of a slow proxy (limits of 5 to 10 s start after the dial).
-**Next:** `./uv vm testnet all-servers-gone` on this version; the two F* specifications (`Spec.DoubleRatchet`, `Spec.SessionState`)
-**need the owner's approval first**; Q5 to Q8 of PQ-RATCHET.md; then step 4 (two relays in a row, [TWO-RELAYS.md](TWO-RELAYS.md)).
+**F* specifications of the renewal (approved by the owner 2026-12-29):** `Spec.PQRatchet` and `Spec.PQRatchetKAT` added,
+`Spec.DoubleRatchet` changed, `Spec.SessionState` header corrected (it has never described the program's stored format,
+TODO.txt). The three modules passed the F* gate, run on their own (the complete `./uv verify` was not run). The recorded values
+in `Spec.PQRatchetKAT` are written by `fstar-eval --write-pq-kat`; its drift test passes and runs only by hand
+(`go test ./cmd/fstar-eval` in `tools/`) and in the hosted workflow, in no `./uv` gate.
+
+**Hardening after the expert review (2026-12-29):** `freshRandomBytes` for healing and handshake ephemeral secrets; the
+handshake's confirmation HMAC has its own key; the handshake is version 6 (version 5 is refused plainly). Also fixed, found by
+reading: an exception at the wrong moment of a reseed could put a zeroed key back into the generator (no test shows it). Still on
+the ordinary draw, for a later decision: ephemerals of the relay, Noise and stealth layers, the bridge ratchet
+(`Crypto/Signal/Compat.hs`) and group sender keys. Passed: 17 affected suites, 11 of them again after the version change, and
+the fast checks. Not run: the full `./uv test`, the strict profile, the lab. The trial `all-servers-gone` of 859159c3 was stopped
+on purpose after 49 passed steps; it runs again once step 4 is in.
+
+**Next:** step 4 (two relays in a row, [TWO-RELAYS.md](TWO-RELAYS.md)), step 6 small items, step 5 (dummy traffic); then
+`./uv vm testnet all-servers-gone`; Q5 to Q8 of PQ-RATCHET.md.
 
 Open of A1 to A3: no test times the 3 s bound on Lock and Quit; a relay names no helpers unless `relay_helpers` is set.
 

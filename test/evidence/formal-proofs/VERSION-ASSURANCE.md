@@ -61,7 +61,7 @@ Build/CI:
 **What this version does NOT claim:**
 - Does not claim ML-KEM-768 formal verification (F* spec is stubs only)
 - Does not claim constant-time behavior across all code paths (assessed per-primitive)
-- Does not claim X3DH/NoiseIK/DoubleRatchet security from F* alone (crypto = constant stubs in those specs)
+- Does not claim X3DH/NoiseIK/DoubleRatchet security from F* alone (crypto = constant stubs in those specs; since 2026-12-29 `Spec.DoubleRatchet` uses `Spec.HMAC` and `Spec.HKDF`, and still proves no security property)
 - Does not claim F* verification suite completes in CI (infrastructure work ongoing: M13.7, M13.13.6)
 
 ---

@@ -40,6 +40,10 @@ Proofs and test data
     to test/vectors and compare every literal with them in a check.
 [ ] The Kyber differential suite needs a corrected trace generator (M13).
 [ ] Constant time of our own extracted C is not proved (M36D.CT).
+[ ] Spec.SessionState has never described the program's stored session format
+    (Crypto/Signal/Session.hs, serializeSession): write a specification that does, or remove it.
+[ ] F* lemmas that prove only True under security names (Spec.HMAC, Spec.Poly1305, Spec.PQXDH,
+    Spec.NoiseIK, Spec.SenderKeys, Spec.ChaCha20): replace each with a "NOT PROVED" comment (L22-11).
 
 After the first release
 -----------------------

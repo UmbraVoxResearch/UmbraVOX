@@ -1,12 +1,20 @@
 (**
  * Spec.DoubleRatchet -- Pure functional specification of Signal Double Ratchet
  *
- * MODELING LIMITATION: hmac_sha256 is a constant-zero stub. KDF outputs are
- * deterministic constants, not real PRF outputs.  Forward secrecy proofs are
- * structural (counter monotonicity), not computational (one-wayness).
- * No assume val.  That HMAC(ck, 0x02) differs from ck and from HMAC(ck, 0x01)
- * is not proved: it is false for the stub and, as a universal statement, a
- * computational claim.
+ * MODELING LIMITATION: HMAC-SHA-256 and HKDF-SHA-512 are those of Spec.HMAC
+ * and Spec.HKDF.  The lemmas are about lengths and restate definitions;
+ * forward secrecy and break-in recovery are not proved.  No assume val.
+ * That HMAC(ck, 0x02) differs from ck and from HMAC(ck, 0x01) is not proved.
+ * For all keys it is probably false; what matters is that such a key cannot
+ * be found, which no lemma here can state.
+ *
+ * Not the whole of what a chat does: the message key of kdf_ck is not the
+ * AEAD key.  It is finished with the post-quantum epoch key, and the header
+ * that is the associated data carries the epoch (44 bytes); both are in
+ * Spec.PQRatchet (message_key, encode_header).  The first root key of a chat
+ * is rootDR of Spec.PQRatchet.split_session.  Not modelled: headers, the
+ * AEAD, the nonce derivation, skipped keys (max_skip is a constant with no
+ * rule) and the DH ratchet step.  kdf_ck returns (chain key, message key).
  *
  * This module specifies the Double Ratchet Algorithm for forward-secure
  * end-to-end encrypted messaging.  It mirrors the Haskell implementation
@@ -16,7 +24,7 @@
  *)
 module Spec.DoubleRatchet
 
-#set-options "--z3rlimit 300 --fuel 4 --ifuel 2"
+#set-options "--z3rlimit 300 --fuel 1 --ifuel 1"
 
 open FStar.Seq
 open FStar.UInt8
@@ -43,32 +51,28 @@ let ratchet_info : seq UInt8.t =
   ]
 
 (** -------------------------------------------------------------------- **)
-(** Abstract cryptographic primitives                                    **)
+(** Primitives, from their specifications                                **)
 (** -------------------------------------------------------------------- **)
 
-(** HMAC-SHA-256 *)
+(** HMAC-SHA-256 (Spec.HMAC).  The three wrappers are opaque to Z3: the
+    lemmas need their result types only. *)
+[@@"opaque_to_smt"]
 val hmac_sha256 : key:seq UInt8.t -> msg:seq UInt8.t
     -> Tot (s:seq UInt8.t{Seq.length s = 32})
-let hmac_sha256 key msg =
-  (* Seq.create 32 0uy has length 32 by the definition of Seq.create;
-     the refinement is established by the return value. *)
-  Seq.create 32 0uy  (* abstract -- specified by Spec.HMAC *)
+let hmac_sha256 key msg = Spec.HMAC.hmac_sha256_bounded key msg
 
-(** HKDF-SHA-512 extract *)
+(** HKDF-SHA-512 extract (Spec.HKDF) *)
+[@@"opaque_to_smt"]
 val hkdf_extract : salt:seq UInt8.t -> ikm:seq UInt8.t
     -> Tot (seq UInt8.t)
-let hkdf_extract salt ikm = Seq.create 64 0uy
+let hkdf_extract salt ikm = Spec.HKDF.hkdf_sha512_extract salt ikm
 
-(** HKDF-SHA-512 expand *)
-val hkdf_expand : prk:seq UInt8.t -> info:seq UInt8.t -> len:nat
-    -> Tot (seq UInt8.t)
-let hkdf_expand prk info len = Seq.create len 0uy
-
-(** X25519 scalar multiplication *)
-val x25519 : secret:seq UInt8.t{Seq.length secret = key_size}
-    -> public_key:seq UInt8.t{Seq.length public_key = key_size}
-    -> Tot (s:seq UInt8.t{Seq.length s = key_size})
-let x25519 secret public_key = Seq.create key_size 0uy
+(** HKDF-SHA-512 expand (Spec.HKDF) *)
+[@@"opaque_to_smt"]
+val hkdf_expand : prk:seq UInt8.t -> info:seq UInt8.t
+    -> len:nat{len > 0 /\ len <= 255 * 64}
+    -> Tot (s:seq UInt8.t{Seq.length s = len})
+let hkdf_expand prk info len = Spec.HKDF.hkdf_sha512_expand prk info len
 
 (** -------------------------------------------------------------------- **)
 (** Symmetric Ratchet: KDF_CK                                           **)
@@ -96,29 +100,18 @@ val kdf_ck_length_lemma : ck:seq UInt8.t{Seq.length ck = chain_key_size}
               Seq.length mk = msg_key_size)
 let kdf_ck_length_lemma ck = ()
 
-(** Chain key advancement: structural proof that kdf_ck produces a
-    well-formed new chain key of the correct length from any valid input.
-    This is the structural backbone of forward secrecy: each ratchet step
-    feeds the current chain key through HMAC-SHA256 with constant input 0x02,
-    producing a deterministic but one-way chain.
-
-    The cryptographic non-fixpoint property (HMAC(ck, 0x02) != ck) is not
-    proved (L22-11). *)
-val kdf_ck_distinct_lemma :
+(** The new chain key is HMAC of the chain key over the byte 0x02.  Proved by
+    definition; nothing about it differing from the old one. *)
+val kdf_ck_chain_key_is_hmac_02 :
     ck:seq UInt8.t{Seq.length ck = chain_key_size}
     -> Lemma (let (ck1, mk1) = kdf_ck ck in
               Seq.length ck1 = chain_key_size /\
               ck1 == hmac_sha256 ck (Seq.create 1 0x02uy))
-let kdf_ck_distinct_lemma ck = ()
+let kdf_ck_chain_key_is_hmac_02 ck = ()
 
-(** Chain key / message key independence: structural proof that kdf_ck
-    derives the chain key and message key from distinct HMAC inputs.
-    The chain key uses constant 0x02; the message key uses constant 0x01.
-    Input separation is the structural guarantee; collision resistance
-    of HMAC-SHA256 elevates this to key independence.
-
-    That the two outputs differ is not proved (L22-11). *)
-val kdf_ck_independence_lemma :
+(** The two HMAC inputs, 0x01 and 0x02, differ; the lengths and definitions of
+    the two outputs.  That the outputs differ is not proved. *)
+val kdf_ck_inputs_differ :
     ck:seq UInt8.t{Seq.length ck = chain_key_size}
     -> Lemma (let (ck', mk) = kdf_ck ck in
               Seq.length ck' = chain_key_size /\
@@ -126,7 +119,7 @@ val kdf_ck_independence_lemma :
               ck' == hmac_sha256 ck (Seq.create 1 0x02uy) /\
               mk == hmac_sha256 ck (Seq.create 1 0x01uy) /\
               Seq.create 1 0x01uy =!= Seq.create 1 0x02uy)
-let kdf_ck_independence_lemma ck =
+let kdf_ck_inputs_differ ck =
   (* The two HMAC inputs are single-byte sequences with distinct values.
      F*/Z3 can discharge 0x01 != 0x02 and therefore the sequences differ. *)
   assert (Seq.index (Seq.create 1 0x01uy) 0 == 0x01uy);
@@ -170,10 +163,6 @@ let kdf_rk_length_lemma rk dh =
 
 (** -------------------------------------------------------------------- **)
 (** Message Key Derivation                                               **)
-(**                                                                       **)
-(** Each message key is derived from a unique chain key and used exactly **)
-(** once.  This provides forward secrecy: compromising a later chain key **)
-(** does not reveal earlier message keys.                                **)
 (** -------------------------------------------------------------------- **)
 
 (** Derive n-th message key from an initial chain key *)
@@ -185,73 +174,47 @@ let rec derive_msg_key chain_key n =
   else
     let (ck', _) = kdf_ck chain_key in
     (* kdf_ck_length_lemma establishes Seq.length ck' = chain_key_size.
-       This is a structural fact: kdf_ck calls hmac_sha256 which returns
-       Seq.create 32 0uy, and chain_key_size = 32. *)
+       This is a structural fact: hmac_sha256 returns 32 bytes, and
+       chain_key_size = 32. *)
     kdf_ck_length_lemma chain_key;
     derive_msg_key ck' (n - 1)
 
 (** -------------------------------------------------------------------- **)
-(** Forward secrecy property                                             **)
-(**                                                                       **)
-(** Knowing chain key at step i does not reveal message keys at step j   **)
-(** where j < i.  This is because chain keys are one-way: given ck_i,    **)
-(** computing ck_{i-1} requires inverting HMAC-SHA256.                   **)
+(** Lengths over several steps                                           **)
 (** -------------------------------------------------------------------- **)
 
-(** Forward secrecy: chain key advancement is one-way.
-    Knowing ck_i = kdf_ck^i(ck_0) does not reveal ck_{i-1} or earlier
-    message keys, because HMAC-SHA256 is a one-way function (PRF assumption).
-    We state the structural property: the chain key at step n+1 is derived
-    deterministically from the chain key at step n via kdf_ck. *)
-val forward_secrecy_structural :
+(** The keys after n steps have their lengths.  Nothing else. *)
+val chain_lengths :
     ck:seq UInt8.t{Seq.length ck = chain_key_size}
     -> n:nat
     -> Lemma
         (ensures (let (ck', mk) = derive_msg_key ck n in
                   Seq.length ck' = chain_key_size /\ Seq.length mk = msg_key_size))
         (decreases n)
-let rec forward_secrecy_structural ck n =
+let rec chain_lengths ck n =
   if n = 0 then
     kdf_ck_length_lemma ck
   else begin
     kdf_ck_length_lemma ck;
     let (ck', _) = kdf_ck ck in
     assert (Seq.length ck' = chain_key_size);
-    forward_secrecy_structural ck' (n - 1)
+    chain_lengths ck' (n - 1)
   end
 
-(** The one-way property of chain key advancement is a cryptographic
-    assumption (pre-image resistance of HMAC-SHA256). *)
-val forward_secrecy_placeholder :
-    ck:seq UInt8.t{Seq.length ck = chain_key_size}
-    -> Lemma (True)
-    (** PLACEHOLDER: proves True, not actual forward secrecy.
-        Real forward secrecy (pre-image resistance of HMAC-SHA256) is a
-        computational assumption, not provable in F*. *)
-let forward_secrecy_placeholder ck = ()
+(** NOT PROVED (L22-11): forward secrecy.  It rests on HMAC-SHA-256 being
+    one-way, a computational claim. *)
 
 (** -------------------------------------------------------------------- **)
-(** Break-in recovery property                                           **)
-(**                                                                       **)
-(** After a DH ratchet step with a new ephemeral key, the root key and   **)
-(** chain keys are refreshed.  An attacker who compromised the old root  **)
-(** key cannot derive the new one without the new DH secret.             **)
+(** Root step                                                            **)
 (** -------------------------------------------------------------------- **)
 
-(** Structural: kdf_rk produces a fresh root key and chain key from the
-    current root key and a DH output.  The lengths are correct. *)
-val break_in_recovery_structural :
+(** A root step gives a root key and a chain key of 32 bytes each. *)
+val root_step_lengths :
     rk:seq UInt8.t{Seq.length rk = root_key_size}
     -> dh:seq UInt8.t{Seq.length dh = key_size}
     -> Lemma (let (rk', ck') = kdf_rk rk dh in
               Seq.length rk' = root_key_size /\ Seq.length ck' = chain_key_size)
-let break_in_recovery_structural rk dh = kdf_rk_length_lemma rk dh
+let root_step_lengths rk dh = kdf_rk_length_lemma rk dh
 
-val break_in_recovery_placeholder :
-    rk:seq UInt8.t{Seq.length rk = root_key_size}
-    -> dh:seq UInt8.t{Seq.length dh = key_size}
-    -> Lemma (True)
-    (** PLACEHOLDER: proves True, not actual break-in recovery.
-        Real break-in recovery (HKDF PRF security + fresh DH contribution)
-        is a computational assumption, not provable in F*. *)
-let break_in_recovery_placeholder rk dh = ()
+(** NOT PROVED (L22-11): break-in recovery.  It rests on HKDF and on a fresh
+    DH secret the thief does not hold, a computational claim. *)

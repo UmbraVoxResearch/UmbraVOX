@@ -3,7 +3,9 @@
 --
 -- Pure Haskell reference implementation. NOT constant-time.
 --
--- The product draws with 'randomBytes' only.  The exports under "Test seam"
+-- The product draws with 'randomBytes', and with 'freshRandomBytes' for keys
+-- that have to be out of reach of a copied generator state.  The exports
+-- under "Test seam"
 -- run the same code on a generator of the caller's own with the caller's OS
 -- inputs, so that a test can make the entropy source fail.  They are for the
 -- @random@ suite alone, which fails if another module of src/ or app/ names
@@ -13,6 +15,7 @@ module UmbraVox.Crypto.Random
   , chacha20Encrypt
   , initCSPRNG
   , randomBytes
+  , freshRandomBytes
   , readEntropy
     -- * Test seam
   , OSInputs(..)
@@ -20,6 +23,7 @@ module UmbraVox.Crypto.Random
   , newGenerator
   , seedGenerator
   , drawFrom
+  , drawFreshFrom
   , readEntropyFrom
   ) where
 
@@ -556,17 +560,43 @@ randomBytes n
         Entropy.entropyInit
         drawFrom productInputs globalGenerator n
 
+-- | 'randomBytes' after a reseed from OS entropy: what it returns cannot be
+-- computed from any earlier state of the generator.  For the secrets with
+-- which a chat or handshake recovers from a stolen state.  If the OS source
+-- fails this is an error, and so is every later draw until a read succeeds.
+freshRandomBytes :: Int -> IO ByteString
+freshRandomBytes n
+    | n <= 0    = return BS.empty
+    | otherwise = do
+        Entropy.entropyInit
+        drawFreshFrom productInputs globalGenerator n
+
 -- | 'randomBytes' on a given generator.
 drawFrom :: OSInputs -> Generator -> Int -> IO ByteString
-drawFrom os gen@(Generator _ stateVar) n
+drawFrom = drawOwing id
+
+-- | 'freshRandomBytes' on a given generator.
+drawFreshFrom :: OSInputs -> Generator -> Int -> IO ByteString
+drawFreshFrom = drawOwing $ \s ->
+    if csDue s == Just Fresh then s else s { csDue = Just Mix }
+
+-- | Draw, after recording the reseed that @owe@ adds to what is owed.
+--
+-- The reseed runs masked: it zeroes the old key, so an asynchronous
+-- exception between that and the put-back must not restore the old state.
+-- The entropy read is therefore not interruptible.
+drawOwing :: (CSPRNGState -> CSPRNGState) -> OSInputs -> Generator -> Int
+          -> IO ByteString
+drawOwing owe os gen@(Generator _ stateVar) n
     | n <= 0    = return BS.empty
     | otherwise = do
         seedGenerator os gen
         mask $ \restore -> do
             -- 'markDue' runs masked, so a fork flag once read is recorded.
-            st <- takeMVar stateVar >>= \s ->
-                markDue os s `onException` putMVar stateVar s
-            (result, st'') <- restore (ensureState os st >>= generate n)
+            owed <- takeMVar stateVar >>= \s ->
+                (owe <$> markDue os s) `onException` putMVar stateVar s
+            st <- ensureState os owed `onException` putMVar stateVar owed
+            (result, st') <- restore (generate n st)
                 `onException` putMVar stateVar st
-            putMVar stateVar st''
+            putMVar stateVar st'
             return result

@@ -12,16 +12,18 @@ summarises them.
 **Baseline (2026-12-24, counted from the sources):**
 
 - F\*: the gate (`./uv verify`, `src/UmbraVox/Tools/FStarVerify.hs`) checks
-  every `Spec.*.fst` in `test/evidence/formal-proofs/fstar/` (43) and the 13
+  every `Spec.*.fst` in `test/evidence/formal-proofs/fstar/` (45) and the 13
   Low\* implementation modules listed in `verifiedImplModules` (9 of
-  AES-256-GCM, 4 of SHA-256): 56 modules.  0 `admit()`.  30 active
+  AES-256-GCM, 4 of SHA-256): 58 modules.  0 `admit()`.  30 active
   `assume val` (the sources hold the same 30).
 - Coq: 25 files built by `test/evidence/formal-proofs/coq/Makefile`, 671
   `Qed`, 0 `Admitted`, 9 `Axiom`/`Parameter` (comments excluded).  The
   draft `coq/draft/Ed25519GroupLaw.v` is not built and holds 8
   `Admitted`.
 - Gate result: the complete `./uv verify` passed 2026-12-24 on commit
-  45542030: 56 of 56 modules (55 MVP, 1 post-MVP), 0 failed.  A result is
+  45542030: 56 of 56 modules (55 MVP, 1 post-MVP), 0 failed.
+  `Spec.PQRatchet`, `Spec.PQRatchetKAT` (added 2026-12-29) and the changed
+  `Spec.DoubleRatchet` passed on their own on 2026-12-29, not yet in a complete run.  A result is
   evidence only for that run and tree: read its log before relying on a
   module.
 
@@ -33,7 +35,7 @@ Everything runs inside the dev VM through `./uv` (AGENTS.md); nothing is
 built on the host and no `nix-shell` is used.
 
 ```bash
-./uv verify                                   # F* gate: all 56 modules, per-module bounds
+./uv verify                                   # F* gate: all 58 modules, per-module bounds
 ./uv exec make -C test/evidence/formal-proofs/coq   # Coq proofs (a rejected file fails)
 ./uv evidence --fast                          # assumption ledger and hygiene gates
 ./uv check assurance                          # assurance-matrix consistency
@@ -119,6 +121,11 @@ Low\* implementation yet (`doc/recovery/CRYPTO-EXTRACTION.md`).
   universal group-law properties over the field structure; the draft
   `Ed25519GroupLaw.v` is not built; `scalar_mult_congruence` (ED-008a) and
   the other `PARTIALLY_PROVED` entries are not proved in F\*.
+- **No proof of secrecy, forward secrecy or healing** for the Double Ratchet
+  or the post-quantum renewal; `Spec.DoubleRatchet` and `Spec.PQRatchet`
+  state what is computed.
+- **No specification of the stored session format.** `Spec.SessionState`
+  models a layout the program does not write.
 - **No VRF proof.** `Spec.VRF` is a structural model, not RFC 9381 and not
   the product's VRF (which is not in the MVP).
 - **No ML-KEM-768 functional correctness.** `Spec.MLKEM768` declares 9

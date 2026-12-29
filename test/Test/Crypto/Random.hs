@@ -18,7 +18,8 @@ import System.Posix.Types (CPid(..))
 import System.Timeout (timeout)
 import Test.Util
 import UmbraVox.Crypto.Random
-    ( OSInputs(..), drawFrom, newGenerator, randomBytes, readEntropy, seedGenerator )
+    ( OSInputs(..), drawFreshFrom, drawFrom, newGenerator, randomBytes, readEntropy
+    , seedGenerator )
 
 runTests :: IO Bool
 runTests = do
@@ -44,6 +45,9 @@ runTests = do
         , testFailedTimeReseed
         , testFailedPidReseed
         , testFailedForkReseed
+        , testFreshAfterStateCopy
+        , testFreshFailingSource
+        , testFreshWiring
         , testSeamUnused
         ]
     pure (and results)
@@ -292,12 +296,78 @@ testFailedForkReseed = failedReseed "reseed after the fork flag, same PID"
     (\f -> writeIORef (fakeForked f) True)
     (const (pure ()))
 
+-- | Two generators in one state stand for a generator and a thief's copy.
+testFreshAfterStateCopy :: IO Bool
+testFreshAfterStateCopy = do
+    (f, os) <- newFake
+    (thiefF, thiefOS) <- newFake
+    gen <- newGenerator
+    copy <- newGenerator
+    a0 <- drawFrom os gen 1
+    b0 <- drawFrom thiefOS copy 1
+    a1 <- drawFrom os gen 32
+    b1 <- drawFrom thiefOS copy 32
+    control <- assertEq "the copy predicts an ordinary draw" (a0, a1) (b0, b1)
+    -- The thief does not see the operating system's later bytes.
+    writeIORef (fakeReads thiefF) 100
+    before <- readIORef (fakeReads f)
+    secret <- drawFreshFrom os gen 32
+    now <- readIORef (fakeReads f)
+    guess <- drawFrom thiefOS copy 32
+    guess' <- drawFreshFrom thiefOS copy 32
+    r1 <- assertEq "a fresh draw reads the source once" (before + 1) now
+    r2 <- assertEq "the copy predicts a fresh draw neither way" (True, True)
+            (secret /= guess, secret /= guess')
+    second <- drawFreshFrom os gen 32
+    third <- readIORef (fakeReads f)
+    r3 <- assertEq "each fresh draw reads again" (now + 1, True) (third, second /= secret)
+    pure (control && r1 && r2 && r3)
+
+testFreshFailingSource :: IO Bool
+testFreshFailingSource = do
+    (f, os) <- newFake
+    gen <- newGenerator
+    _ <- drawFrom os gen 1            -- 63 bytes stay buffered
+    writeIORef (fakeSource f) Absent
+    a <- failsClosed "fresh draw, no entropy: fails" (drawFreshFrom os gen 16)
+    b <- failsClosed "then an ordinary draw fails too: no buffered bytes"
+            (drawFrom os gen 16)
+    before <- readIORef (fakeReads f)
+    writeIORef (fakeSource f) Good
+    out <- timeout (10 * 1000000) (drawFrom os gen 16)
+    now <- readIORef (fakeReads f)
+    c <- assertEq "a good read is taken and gives bytes" (before + 1, Just 16)
+            (now, fmap BS.length out)
+    pure (a && b && c)
+
+-- | A check of the source text, not of behaviour: the draws of healing keys
+-- and handshake ephemerals name the fresh draw.
+testFreshWiring :: IO Bool
+testFreshWiring = fmap and . forM wanted $ \(path, line) -> do
+    text <- readFile path
+    assertEq (path ++ ": " ++ line) True (line `isInfixOf` text)
+  where
+    handshake = "src/UmbraVox/Protocol/Handshake.hs"
+    chat = "src/UmbraVox/Chat/Session.hs"
+    wanted =
+        [ (chat, "sendChatMessage = sendChatMessageWith freshRandomBytes")
+        , (chat, "recvChatMessage = recvChatMessageWith freshRandomBytes")
+        , ("src/UmbraVox/Crypto/Signal/DoubleRatchet.hs",
+           "ratchetDecryptWith freshRandomBytes classicalKeys")
+        , (handshake, "spkSec <- freshRandomBytes 32")
+        , (handshake, "d <- freshRandomBytes 32; z <- freshRandomBytes 32")
+        , (handshake, "firstRatchetSecret <- freshRandomBytes 32")
+        , (handshake, "eSec <- freshRandomBytes 32")
+        , (handshake, "ekRand <- freshRandomBytes 32; mlkemRand <- freshRandomBytes 32")
+        ]
+
 -- | No module of the product names the test seam.
 testSeamUnused :: IO Bool
 testSeamUnused = do
     files <- concat <$> mapM sources ["src", "app"]
     let own = "src/UmbraVox/Crypto/Random.hs"
-        seam = ["OSInputs", "newGenerator", "seedGenerator", "drawFrom", "readEntropyFrom"]
+        seam = [ "OSInputs", "newGenerator", "seedGenerator", "drawFrom"
+               , "drawFreshFrom", "readEntropyFrom" ]
     users <- filterM (\p -> do
                         text <- readFile p
                         pure (any (`isInfixOf` text) seam))

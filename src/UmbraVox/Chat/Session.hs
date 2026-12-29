@@ -19,7 +19,7 @@ import Data.Word (Word32, Word64)
 
 import UmbraVox.Chat.Wire (decodeWire, encodeWire, encodeInnerPayload, decodeInnerPayload)
 
-import UmbraVox.Crypto.Random (randomBytes)
+import UmbraVox.Crypto.Random (freshRandomBytes)
 import UmbraVox.Crypto.SecureBytes (zeroAndFree)
 import UmbraVox.Crypto.Signal.DoubleRatchet
     ( RatchetError(..)
@@ -122,7 +122,7 @@ sendChatMessage :: ChatSession
                 -> ByteString  -- ^ application plaintext
                 -> Word64      -- ^ current wall-clock seconds (monotonic)
                 -> IO (Either RatchetError (ChatSession, ByteString))
-sendChatMessage = sendChatMessageWith randomBytes
+sendChatMessage = sendChatMessageWith freshRandomBytes
 
 -- | 'sendChatMessage' with the source of a new ML-KEM key pair.
 sendChatMessageWith :: Random -> ChatSession -> ByteString -> ByteString -> Word64
@@ -164,7 +164,7 @@ recvChatMessage :: ChatSession
                 -> Maybe ByteString  -- ^ optional inbound route token to validate
                 -> ByteString        -- ^ wire bytes
                 -> IO (Either RatchetError (Maybe (ChatSession, ByteString, ByteString)))
-recvChatMessage = recvChatMessageWith randomBytes
+recvChatMessage = recvChatMessageWith freshRandomBytes
 
 -- | 'recvChatMessage' with the source of new DH and encapsulation
 -- randomness.

@@ -1,7 +1,10 @@
 # Continuous post-quantum renewal of a running chat: design
 
 Date: 2026-12-28. Accepted as the base by the lead. **Built 2026-12-29** (section 6; suites `pq-ratchet`,
-`tui-send-failure`, `scripts/dev/pq-cross-check.sh`); the F* specifications are not changed yet. Owner decision:
+`tui-send-failure`, `scripts/dev/pq-cross-check.sh`); F* `Spec.PQRatchet` (key schedule and layouts) and
+`Spec.PQRatchetKAT` added and `Spec.DoubleRatchet` changed the same day, each passed the gate on its own; `Spec.SessionState` has
+unchanged definitions: it models a layout that is not the program's stored format, before and after this work (now
+said in its header; TODO.txt). Owner decision:
 this is part of the MVP. The code facts below come from reading the tree at a03da704. Numbers marked "to be measured" are not
 measured. Sources and what could not be confirmed are at the end.
 
@@ -165,6 +168,10 @@ changes by 4 bytes only.
   delay that is **about 32 frames in each direction, or about 40 minutes in a silent chat**; usually about half.
   (Estimated by hand at 31 to 33; the vector tool's healing test measures it and allows 34.) Delay and one-sided
   bursts add frames, so the general bound is in phases, not in a number of frames.
+- **The secrets that heal are drawn after a reseed from the operating system** (`freshRandomBytes`): the ML-KEM
+  key seed, the encapsulation randomness, the new X25519 ratchet keys and the handshake's ephemeral keys. A copy of
+  the generator state therefore does not predict them. This does not help against a thief who still reads the
+  process, or who controls the operating system's random source.
 - **The key pair is made at the moment its first piece is sent**, not when the role changes; made earlier, it
   would lie in a stolen state and that epoch would not heal.
 - **If the other side sends nothing at all**, nothing can be renewed, with this or any other key-agreement
@@ -181,6 +188,9 @@ frame. 148 is proposed because it adds less than the smallest class itself; meas
 All derivations use HKDF-SHA-256 (`Crypto/Generated/FFI/HKDF`), ML-KEM-768 through the existing binding,
 AES-256-GCM as now. No new primitive.
 
+**Key confirmation.** The HMACs of the handshake are keyed with a key derived for them (HANDSHAKE-V3.md), so the
+session secret is only ever an input of HKDF.
+
 **At the handshake.** Today the 32-byte session secret goes straight into the Double Ratchet as its first root key
 (`Handshake.hs:354`, `:548`). Split it after key confirmation:
 
@@ -190,7 +200,7 @@ AES-256-GCM as now. No new primitive.
 ```
 
 `rootDR` starts the Double Ratchet, `PR0` is the post-quantum root, `K0` the epoch key of epoch 0.
-`sessionSecret` is erased. Epoch 0 is already quantum-safe because the session secret is.
+`sessionSecret` is not used again (not erased, see "Erasure" below). Epoch 0 is already quantum-safe because the session secret is.
 
 **At the end of epoch e** (both sides, when `ss` is known):
 
@@ -199,7 +209,7 @@ AES-256-GCM as now. No new primitive.
                  info = "UmbraVox_TR_v1 epoch" || be64(e) || SHA-256(ek) || SHA-256(ct), 64)
 ```
 
-then `ss`, `PR(e-1)`, the pieces and, at the maker, `dk` are zeroed. The chain through `PR` means that every
+then `ss`, `PR(e-1)`, the pieces and, at the maker, `dk` are dropped, and their `SecureBytes` copies zeroed. The chain through `PR` means that every
 epoch key depends on all earlier secrets and on the handshake; the hashes bind the exact key and ciphertext both
 sides used.
 
@@ -213,6 +223,9 @@ key = HKDF(salt = Ke, ikm = mk, info = "UmbraVox_TR_v1 msg" || be32(e), 32)
 This is the instantiation Signal's specification recommends for `KDF_HYBRID` (post-quantum key as salt, classical
 key as input). The nonce stays as it is. The associated data becomes the 44-byte header: X25519 key, previous
 chain length, number, **epoch e**.
+
+With `Ke` known to a thief and only `mk` secret, the frame key rests on HMAC-SHA-256 being a pseudo-random function
+keyed through its message input. This is an assumption, next to those of the Double Ratchet.
 
 **Why breaking one is not enough.**
 
@@ -237,8 +250,17 @@ keys (96), the role and progress (a few bytes), one `dk` (2400) or one partly re
 1184), one outgoing key or ciphertext (at most 1184). Under 5 kB per session, fixed. Nothing is written to the
 identity store.
 
-**Erasure of old epoch keys.** `K(x)` is zeroed as soon as x is below both the floor and the epoch the own side
-sends under. `PR(e-1)` is zeroed when epoch e is derived.
+The program also refuses (ends the session) if it would hold more than three epoch keys; the Go implementation only
+prunes, and `Spec.PQRatchet` does not model it.
+
+**Erasure is partial.** A drawn secret can also be computed again from the state of the random generator until its
+next reseed (the next fresh draw, else up to 300 s), even after the program zeroed it. Only `SecureBytes` copies can be zeroed. The session secret, `ss`, `dk`, `PR`, `Ke`, `mk`
+and the frame key pass through `ByteString` values on the garbage-collected heap, which the program cannot zero.
+When a step is refused after an epoch was derived, the new root and key are left to the finalizer. Moving these
+paths to `SecureBytes` is later work.
+
+**Erasure of old epoch keys.** The kept copy of `K(x)` is zeroed as soon as x is below both the floor and the epoch the own side
+sends under. The kept copy of `PR(e-1)` is zeroed when epoch e is derived.
 
 **Order of checks.** An epoch outside the window is refused before any decryption. Nothing of the state (floor,
 switch, keys, pieces) changes before the frame's AEAD check has succeeded.
@@ -290,7 +312,7 @@ negotiation, no fallback, as with earlier format changes; the app says "Update n
 | `Protocol/Handshake.hs` | the 96-byte split after key confirmation; version byte; who is maker first. Correct the stale comment at `:97-102` |
 | `App/Startup.hs:1142`, `TUI/Actions/Session.hs:377` | the other two callers of `initChatSession` (find out what they are for; if test or loopback paths, they follow) |
 | `Crypto/RatchetPersist.hs` | not in the MVP profile; must not compile against the old state silently: adapt or keep excluded |
-| F*: `Spec.DoubleRatchet.fst`, `Spec.SessionState.fst` | the header and key step change: this touches specifications, so the approval rule of AGENTS.md applies before anybody edits them |
+| F*: new `Spec.PQRatchet.fst`; `Spec.DoubleRatchet.fst` | the new key step and header are in `Spec.PQRatchet`; `Spec.DoubleRatchet` points to it and uses the concrete HMAC and HKDF (owner approval 2026-12-29). `Spec.SessionState.fst`: definitions unchanged, header corrected (it never described the program's format) |
 | Documents | DELIVERY-STATUS.md (sizes), MVP-00-THREAT-MODEL.md (new rows, the handshake identity row), `doc/assurance-matrix.md` (the assurance gate requires it with any change to crypto sources), README and USER-GUIDE wording, HANDSHAKE-V3.md |
 | Limits | `maxFrameSize` 65536 (`App/Defaults.hs:104`) is far above the new sizes; relay limits and the delivery acknowledgement capacity per class are unchanged because the text limits are unchanged |
 
@@ -331,8 +353,11 @@ the active side; keep using `K(e-1)` for sending; let the epoch go back; make th
 **Formal work realistic before the release.**
 - A Lean 4 model of the exchange as a state machine (the project already uses Lean for such models, D09-A):
   agreement on the epoch, no deadlock on an ordered channel, monotonic epochs, bounded state.
-- The schedule of section 4 as a pure F* specification beside `Spec.DoubleRatchet`, evaluated on the vector file
-  by the existing `fstar-eval`. It states what is computed, not that it is secure.
+- `Spec.PQRatchet`: the schedule of section 4 and the two layouts as pure functions, with lemmas about lengths,
+  layouts, epoch arithmetic and that the three info strings differ from one another. It states what is computed, not
+  that it is secure or heals. `Spec.PQRatchetKAT` holds evaluations of a few values of the vector file, written by
+  `fstar-eval --write-pq-kat`; a Go test fails when the two differ (no `./uv` gate
+  runs that test; it runs by hand and in the hosted workflow). Both modules passed the F* gate on 2026-12-29, run on their own.
 
 **What stays open and must be said so.**
 - No machine-checked proof of secrecy or healing. The argument rests on Signal's published analysis of the same

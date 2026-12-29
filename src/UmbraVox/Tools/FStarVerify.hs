@@ -349,6 +349,7 @@ seqExposingModules =
     , "Spec.GCMKAT"              -- GCM known-answer tests by assert_norm (M40.79)
     , "Spec.HKDFKAT"             -- HKDF known-answer tests by assert_norm (2026-12-16)
     , "Spec.HMACKAT"             -- HMAC known-answer tests by assert_norm (2026-12-16)
+    , "Spec.PQRatchetKAT"        -- post-quantum renewal values by assert_norm (2026-12-29)
     , "Spec.Poly1305KAT"         -- Poly1305 known-answer test by assert_norm (2026-12-16)
     , "Spec.SHA256KAT"           -- SHA-256 known-answer tests by assert_norm
     , "Spec.SHA512KAT"           -- SHA-512 known-answer tests by assert_norm (2026-12-16)

@@ -9,6 +9,7 @@
 //
 //	fstar-eval --generate-all
 //	fstar-eval <primitive> <args...>
+//	fstar-eval --write-pq-kat
 package main
 
 import (
@@ -482,6 +483,7 @@ func singleVector(primitive string, rest []string) (vector, bool) {
 func usage() {
 	fmt.Print(`Usage:
   fstar-eval --generate-all
+  fstar-eval --write-pq-kat
   fstar-eval <primitive> <hex-input> [<hex-expected>] [extra-args...]
 
 Primitives (evaluable):
@@ -512,6 +514,8 @@ func main() {
 		usage()
 	case "--generate-all":
 		os.Exit(generateAll())
+	case "--write-pq-kat":
+		os.Exit(writePQKAT())
 	default:
 		os.Exit(verifySingle(os.Args[1:]))
 	}

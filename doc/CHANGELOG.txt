@@ -1,4 +1,7 @@
 Interface round (2026-12-25; UNRELEASED)
+- The secrets that renew a chat, and the one-time keys of a new connection, are
+  drawn right after new randomness from the operating system. The check at the
+  end of a handshake has a key of its own. Both sides need this version.
 - The keys of a running chat are renewed with post-quantum cryptography
   (ML-KEM-768) all the time, not only at its start. The message format changed:
   both sides need this version. A message that cannot be opened ends the

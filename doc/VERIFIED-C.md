@@ -295,12 +295,13 @@ proof of the VRF).  fiat-crypto's Coq proofs apply to `csrc/fiat/curve25519_64.c
 v0.1.6 since M36E.2a), which only the X25519 test oracle uses; they apply to
 no runtime code (see `csrc/fiat/` in section 1).
 
-The F* gate (`./uv verify`) covers 56 modules in
+The F* gate (`./uv verify`) covers 58 modules in
 `test/evidence/formal-proofs/fstar/`: the specifications, and the verified
 Low* implementations of AES-256-GCM (nine modules) and SHA-256 (four), which
 are the sources of `csrc/extracted/`.  The complete `./uv verify` passed
 2026-12-24 on commit 45542030: 56 of 56 modules (55 MVP, 1 post-MVP), 0
-failed.  `Spec.VRF` is a structural model, not RFC 9381 and not the product's
+failed (`Spec.PQRatchet` and `Spec.PQRatchetKAT`, added 2026-12-29, and the
+changed `Spec.DoubleRatchet` passed on their own on 2026-12-29, not yet in a complete run).  `Spec.VRF` is a structural model, not RFC 9381 and not the product's
 VRF (which is not in the MVP).
 
 ---

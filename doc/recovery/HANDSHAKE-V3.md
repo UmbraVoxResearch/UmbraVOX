@@ -131,8 +131,17 @@ on `X_I` (as today); PQXDH respond.
 SHA-256("UmbraVOX-handshake-transcript-v3" || msg1 || len(msg2) || msg2 || msg3 plaintext)
 ```
 
-then the two HMACs (initiator first). The session keys are the PQXDH
-secret's, as today.
+then the two HMACs (initiator first). The HMACs are keyed with a key of their
+own, not with the PQXDH secret (version 6 of the bundle, 2026-12-29):
+
+```
+confirmKey = HKDF-SHA-256(salt = zeros(32), ikm = secret,
+                          info = "UmbraVox_HS_v6 confirm" || transcript hash, 32)
+```
+
+The session keys are derived from the PQXDH secret
+(`PQ-RATCHET.md` section 4). Version 5 keyed the HMAC with the secret; it
+is refused by its version. No release has held version 5.
 
 ## 4. Who learns what
 

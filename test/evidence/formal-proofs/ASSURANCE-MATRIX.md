@@ -9,13 +9,15 @@ status are in `doc/assurance-matrix.md` and `doc/VERIFIED-C.md` (maintained
 with the code); the trust roots are in `ASSUMPTION-GRAPH.md`; the result of a
 gate run is in its log and in `attic/doc/recovery/MVP-IMPLEMENTATION-STATUS.md`
 (2026-12-24: the complete `./uv verify` passed on commit 45542030, 56 of 56
-modules).  A passing module shows only what its statements say.  Not
+modules).  `Spec.PQRatchet` and `Spec.PQRatchetKAT` were added on 2026-12-29, after
+that run, and `Spec.DoubleRatchet` was changed: the three passed on their own
+on that day, not yet in a complete run.  A passing module shows only what its statements say.  Not
 independently verified.
 
 ## Summary
 
-- 56 modules in the F\* gate (`./uv verify`): 43 `Spec.*.fst` and the 13
-  Low\* modules of `verifiedImplModules`; 55 count for the MVP, `Spec.VRF`
+- 58 modules in the F\* gate (`./uv verify`): 45 `Spec.*.fst` and the 13
+  Low\* modules of `verifiedImplModules`; 57 count for the MVP, `Spec.VRF`
   is post-MVP.
 - `assume val`: 30 in the sources, all 30 active in the ledger (11 of them
   `PARTIALLY_PROVED`: a Coq theorem backs only part of the F\* statement).
@@ -71,6 +73,8 @@ independently verified.
 | Spec.MessageFormat | specification | 0 | 0 | 0 | 0 | 0 |
 | Spec.NetworkProtocol | specification | 0 | 0 | 0 | 0 | 0 |
 | Spec.NoiseIK | specification | 0 | 0 | 0 | 0 | 0 |
+| Spec.PQRatchet | specification (key schedule and layouts of the post-quantum renewal) | 0 | 0 | 0 | 0 | 4 |
+| Spec.PQRatchetKAT | known-answer tests (assert_norm), from the vector file of the renewal | 0 | 0 | 0 | 0 | 23 |
 | Spec.PQWrapper | specification | 0 | 0 | 0 | 0 | 0 |
 | Spec.PQXDH | specification | 0 | 0 | 0 | 0 | 0 |
 | Spec.Poly1305 | specification | 0 | 0 | 0 | 0 | 1 |
@@ -81,11 +85,11 @@ independently verified.
 | Spec.SHA512 | specification | 0 | 0 | 0 | 0 | 137 |
 | Spec.SHA512KAT | known-answer tests (assert_norm), split from the specification | 0 | 0 | 0 | 0 | 6 |
 | Spec.SenderKeys | specification | 0 | 0 | 0 | 0 | 0 |
-| Spec.SessionState | specification | 0 | 0 | 0 | 0 | 0 |
+| Spec.SessionState | model of a layout that is not the program's stored format (never was) | 0 | 0 | 0 | 0 | 0 |
 | Spec.StealthAddress | specification | 0 | 0 | 0 | 0 | 3 |
 | Spec.UIntFacts | specification | 0 | 0 | 0 | 0 | 1 |
 | Spec.VRF | structural model (not RFC 9381, not the product VRF); post-MVP | 0 | 0 | 0 | 0 | 0 |
 | Spec.WireFormat | specification | 0 | 0 | 0 | 0 | 0 |
 | Spec.X25519 | specification | 3 | 3 | 2 | 0 | 29 |
 | Spec.X3DH | specification | 0 | 0 | 0 | 0 | 0 |
-| **Total** | | **30** | **30** | **11** | **0** | **611** |
+| **Total** | | **30** | **30** | **11** | **0** | **638** |

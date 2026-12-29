@@ -32,7 +32,7 @@ import UmbraVox.Chat.Session (ChatSession, initChatSession, initChatSessionBob)
 import UmbraVox.Crypto.ConstantTime (constantEq)
 import UmbraVox.Crypto.MLKEM.Types (MLKEMEncapKey(..), MLKEMDecapKey(..), MLKEMCiphertext(..))
 import qualified UmbraVox.Crypto.Generated.FFI.MLKEM768 as MLKEMFFI
-import UmbraVox.Crypto.Random (randomBytes)
+import UmbraVox.Crypto.Random (freshRandomBytes, randomBytes)
 import UmbraVox.Crypto.Signal.PQXDH
     (PQPreKeyBundle(..), PQXDHResult(..), pqKeySignedMessage, pqxdhInitiate, pqxdhRespond)
 import UmbraVox.Identity.Pin (Fingerprint, fingerprintsEqual, identityFingerprint)
@@ -87,7 +87,7 @@ genIdentity = do
 
 genSignedPreKey :: IdentityKey -> IO (KeyPair, BS.ByteString)
 genSignedPreKey ik = do
-    spkSec <- randomBytes 32
+    spkSec <- freshRandomBytes 32
     spk <- generateKeyPair spkSec
     sig <- signPreKey ik (kpPublic spk)
     pure (spk, sig)
@@ -101,7 +101,7 @@ genSignedPreKey ik = do
 -- replaced later.
 genPQPreKey :: IO (MLKEMEncapKey, MLKEMDecapKey)
 genPQPreKey = do
-    d <- randomBytes 32; z <- randomBytes 32; MLKEMFFI.mlkemKeyGen d z
+    d <- freshRandomBytes 32; z <- freshRandomBytes 32; MLKEMFFI.mlkemKeyGen d z
 
 -- Prekey bundle wire format -----------------------------------------------
 -- Layout (byte offsets):
@@ -128,8 +128,10 @@ genPQPreKey = do
 -- Version 5: the session secret is split for the post-quantum ratchet and
 -- every frame carries its field and epoch ('UmbraVox.Chat.Session'); a peer
 -- without it is refused here.
+-- Version 6: the key confirmation has a key of its own ('keyConfirmMAC'); a
+-- version 5 bundle is refused here instead of failing there as a possible MitM.
 bundleVersion :: Word8
-bundleVersion = 0x05
+bundleVersion = 0x06
 
 -- TODO(M15.9): CRITICAL — Multiple toByteString calls in this module (serializeBundle,
 -- initiateHandshake, acceptHandshake) create plain ByteString GC-heap copies of
@@ -358,7 +360,7 @@ initiatorV3Keys t ik mPin mTarget mNearby = do
     -- A fresh key: its public half stands unencrypted in the header of the
     -- first chat frames.  Until 2026-12-28 this was the identity key, which
     -- told everybody on the path who had started the chat.
-    firstRatchetSecret <- randomBytes 32
+    firstRatchetSecret <- freshRandomBytes 32
     mSession <- initChatSession (pqxdhSharedSecret result) transcriptHash firstRatchetSecret
         (pqpkbSignedPreKey (orBundle opened))
     session <- orFail "PQXDH: ratchet init DH returned all-zero (low-order point rejected)" mSession
@@ -408,7 +410,7 @@ handshakeProbe t ik target = do
 -- target), or the nearby knock of @mNearby@.
 firstMessage :: IdentityKey -> Maybe KnockTarget -> Maybe ByteString -> IO (ByteString, ByteString)
 firstMessage ik mTarget mNearby = do
-    eSec <- randomBytes 32
+    eSec <- freshRandomBytes 32
     ePub <- orFail "handshake: ephemeral key generation failed"
                 =<< X25519FFI.x25519 eSec X25519FFI.x25519Basepoint
     minute <- currentMinute
@@ -456,7 +458,7 @@ openReply ik eSec msg1 msg2 mPin = do
             mfp <- identityFingerprint (pqpkbIdentityEd25519 bundle) (pqpkbIdentityKey bundle)
             ok <- maybe (pure False) accept mfp
             unless ok (throwIO (PinMismatch mfp))
-    ekRand <- randomBytes 32; mlkemRand <- randomBytes 32
+    ekRand <- freshRandomBytes 32; mlkemRand <- freshRandomBytes 32
     result <- orFail "PQXDH: SPK signature verification failed" =<< pqxdhInitiate ik bundle ekRand mlkemRand
     h2 <- SHA256FFI.sha256 (h1 <> msg2)
     pure (OpenedReply { orBundle = bundle, orK3 = k3, orH2 = h2, orMsg2 = msg2 }, result)
@@ -522,7 +524,7 @@ handshakeResponderWith t bobIK policy trustCheck = do
         then nearbyMatch policy now km
         else pure False
     when (kpRequired policy && isNothing matched && not nearby) $ fail knockRefused
-    eSec <- randomBytes 32
+    eSec <- freshRandomBytes 32
     ePub <- orFail "handshake: ephemeral key generation failed"
                 =<< X25519FFI.x25519 eSec X25519FFI.x25519Basepoint
     ee <- orFail "handshake: ephemeral DH returned all-zero" =<< X25519FFI.x25519 eSec (kmEphemeral km)
@@ -681,15 +683,21 @@ label = BS.pack . map (fromIntegral . fromEnum)
 -- MACs will not match when compared by the legitimate peers.
 --
 -- @
---   confirmMAC = HMAC-SHA-256(tokenMaterial,
+--   confirmKey = HKDF-SHA-256(salt = zeros(32), ikm = tokenMaterial,
+--       info = "UmbraVox_HS_v6 confirm" <> handshakeHash, 32)
+--   confirmMAC = HMAC-SHA-256(confirmKey,
 --       "UmbraVox_TokenConfirm_" <> role <> handshakeHash)
 -- @
+--
+-- The session secret is thereby only ever an input of HKDF.
 keyConfirmMAC :: BS.ByteString  -- ^ Token material (shared secret from handshake)
               -> BS.ByteString  -- ^ Role: "initiator" or "responder"
               -> BS.ByteString  -- ^ Handshake transcript hash
               -> IO BS.ByteString  -- ^ 32-byte confirmation MAC
-keyConfirmMAC tokenMaterial role handshakeHash =
-    HMACFFI.hmacSHA256 tokenMaterial ("UmbraVox_TokenConfirm_" <> role <> handshakeHash)
+keyConfirmMAC tokenMaterial role handshakeHash = do
+    confirmKey <- HKDFFFI.hkdfSHA256 (BS.replicate 32 0) tokenMaterial
+        ("UmbraVox_HS_v6 confirm" <> handshakeHash) 32
+    HMACFFI.hmacSHA256 confirmKey ("UmbraVox_TokenConfirm_" <> role <> handshakeHash)
 
 -- | Verify the peer's key confirmation MAC.
 --

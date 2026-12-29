@@ -202,9 +202,9 @@ Twelve entries below. Historical M36B numbering differs from current TODO; use t
   behind a C link probe: not constant-time (VRF unreachable from the MVP
   executables, T14).  Ed25519 ran it too until M36E.1.  Runtime map:
   `doc/VERIFIED-C.md` section 1.
-- **F*: 56 modules** in the gate (43 specifications plus the 13 Low*
+- **F*: 58 modules** in the gate (45 specifications plus the 13 Low*
   implementation modules); the complete `./uv verify` passed 2026-12-24 on
-  commit 45542030 (56 of 56; 55 MVP, 1 post-MVP).  30 active `assume val`.
+  commit 45542030 (56 of 56; 55 MVP, 1 post-MVP; two added and one changed since; the three passed on their own 2026-12-29).  30 active `assume val`.
 - **ML-KEM-768 F* spec is partial.** K-PKE and the NTT are written out, but
   9 functions (hashes, byte coding, the ML-KEM layer) are `assume val`; there
   is no functional-correctness proof, and the NTT round trip is computed, not
@@ -246,7 +246,7 @@ Twelve entries below. Historical M36B numbering differs from current TODO; use t
 
 | Layer | What it proves | Status |
 |-------|---------------|--------|
-| F* pure specs | Algorithm correctness (math level) | 43 specification modules in the 56-module gate, all passing 2026-12-24 (45542030); ML-KEM-768 partial; 0 admit; 30 active assume val |
+| F* pure specs | Algorithm correctness (math level) | 45 specification modules in the 58-module gate, all but the two added and one changed on 2026-12-29 passing 2026-12-24 (45542030); ML-KEM-768 partial; 0 admit; 30 active assume val |
 | F* Low* impls | Same algorithm, extractable to C, with equivalence proof | AES-256-GCM (9 modules), SHA-256 (4 modules); the other ten primitives: M36B |
 | KaRaMeL extraction | C derived from Low* by KaRaMeL (not itself verified) | `scripts/fstar-extract.sh`, `csrc/extracted/`, drift gate; AES-256-GCM and SHA-256 |
 | Coq proofs | External computational facts (primality, field laws, DLEQ scalar identity) | 25 files, 671 Qed, 0 Admitted, 9 Axiom/Parameter |
