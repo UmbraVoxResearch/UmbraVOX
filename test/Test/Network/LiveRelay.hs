@@ -22,7 +22,10 @@ import qualified Test.Network.RelayClose as Close
 import qualified Test.Network.RelayCodec as Codec
 import qualified Test.Network.RelayMeeting as Meeting
 import qualified Test.Network.RelayReach as Reach
+import qualified Test.Network.RelayRoute as Route
 import qualified Test.Network.RelayServe as Serve
+import qualified Test.Network.TwoRelay as TwoRelay
+import qualified Test.Network.TwoRelayLimits as TwoRelayLimits
 import Test.Util (assertEq)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
 import UmbraVox.Identity.Pin (Fingerprint, identityFingerprint)
@@ -74,6 +77,9 @@ runTests = do
         , Meeting.runTests
         , Serve.runTests
         , Reach.runTests
+        , TwoRelay.runTests
+        , TwoRelayLimits.runTests
+        , Route.runTests
         ]
     pure (and results)
 

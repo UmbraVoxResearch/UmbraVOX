@@ -11,8 +11,9 @@
 -- is then one Noise frame (the DHT transport's length-prefixed framing):
 --
 -- The handshake uses 'relayPrologue', and the client's first message is
--- @version(1) = 2 || message@ ('encodeFirstMessage'); another version is
--- answered REFUSED version.
+-- @version(1) = 3 || message@ ('encodeFirstMessage'); another version is
+-- answered REFUSED version.  The prologue did not change with version 3, so
+-- that a relay of version 2 can still say so.
 --
 -- > CONNECT   0x02 || rid(32) x 1..3   join the first of these ids that is parked
 -- > PUBLISH   0x03 || record           publish this signed record for me
@@ -30,6 +31,10 @@
 -- > HELPERS_ARE 0x89 || n(1) || entry x n   n <= 16
 -- >   entry = addrLen(1: 4 or 16) || address || BE16 port || relayKey(32)
 -- >           || announceKey(32, zeros if unknown)
+-- > EXTEND    0x0A || address(16, IPv4 mapped) || BE16 port || relayKey(32)
+-- > EXTENDED  0x8A                     the circuit to that relay is open
+-- > TRANSIT   0x0B                     from a relay: I forward one client
+-- > TRANSIT_OK 0x8B                    DATA now holds the client's own session
 -- > REFUSED   0x8F || reason(1)        then the relay closes, except for HELPERS
 -- > DATA      0x10 || bytes            circuit data, forwarded as is
 --
@@ -40,6 +45,7 @@ module UmbraVox.Network.LiveRelay.Protocol
       RelayMsg(..)
     , RefuseReason(..)
     , HelperEntry(..)
+    , ExtendTarget(..)
     , encodeRelayMsg
     , decodeRelayMsg
     , ridLen
@@ -92,6 +98,7 @@ import UmbraVox.Network.DHT.Service (decodeHex, encodeHex, parseHostPort)
 import UmbraVox.Protocol.Encoding (renderHostPort)
 import UmbraVox.Network.DHT.Record (recordMaxSize)
 import UmbraVox.Network.DHT.Transport (recvFrame, sendFrame)
+import UmbraVox.Network.DialBack (unmapAddress)
 import UmbraVox.Network.Noise (NoiseState, noiseDecrypt, noiseEncrypt)
 import UmbraVox.Network.TransportClass (AnyTransport, anyClose, anyShutdown)
 
@@ -127,7 +134,18 @@ data RelayMsg
     | HelpersAre ![HelperEntry]
     | Reach !Bool !Word16   -- ^ list me; the port to dial
     | Reached !(Maybe ByteString) -- ^ the address dialled; 'Nothing' for any failure
+    | Extend !ExtendTarget  -- ^ first message: connect me to this relay
+    | Extended
+    | Transit               -- ^ first message, from a relay
+    | TransitOk
     deriving stock (Eq, Show)
+
+-- | The relay named in EXTEND: an address, never a name.
+data ExtendTarget = ExtendTarget
+    { etAddress :: !ByteString   -- ^ 4 or 16 raw bytes; never IPv4 mapped once decoded
+    , etPort    :: !Word16       -- ^ not zero
+    , etKey     :: !ByteString   -- ^ the relay's 32-byte static key
+    } deriving stock (Eq, Show)
 
 -- | One relay named in HELPERS_ARE.
 data HelperEntry = HelperEntry
@@ -179,6 +197,30 @@ encodeRelayMsg m = case m of
         BS.pack [0x04, if listMe then 1 else 0, fromIntegral (port `shiftR` 8), fromIntegral port]
     Reached Nothing -> BS.pack [0x85, 0, 0]
     Reached (Just a) -> BS.pack [0x85, 1, fromIntegral (BS.length a)] <> a
+    Extend target -> encodeExtend target
+    Extended     -> BS.singleton 0x8A
+    Transit      -> BS.singleton 0x0B
+    TransitOk    -> BS.singleton 0x8B
+
+-- | One size for both families, so that the size says nothing.
+encodeExtend :: ExtendTarget -> ByteString
+encodeExtend t = BS.concat
+    [ BS.singleton 0x0A, wide (etAddress t)
+    , BS.pack [fromIntegral (etPort t `shiftR` 8), fromIntegral (etPort t)]
+    , etKey t ]
+  where
+    wide a
+        | BS.length a == 4 = BS.replicate 10 0 <> BS.pack [0xff, 0xff] <> a
+        | otherwise = a
+
+decodeExtend :: ByteString -> Maybe RelayMsg
+decodeExtend bs
+    | BS.length bs /= 16 + 2 + helperKeyLen || port == 0 = Nothing
+    | otherwise = Just (Extend (ExtendTarget (unmapAddress address) port key))
+  where
+    (address, afterAddress) = BS.splitAt 16 bs
+    (portBytes, key) = BS.splitAt 2 afterAddress
+    port = fromIntegral (getBE32 portBytes) :: Word16
 
 encodeHelper :: HelperEntry -> ByteString
 encodeHelper e = BS.concat
@@ -204,6 +246,10 @@ decodeRelayMsg bs = case BS.uncons bs of
         0x09 | BS.null rest -> Just Helpers
         0x89 -> HelpersAre <$> decodeHelpers rest
         0x04 -> decodeReach rest
+        0x0A -> decodeExtend rest
+        0x8A | BS.null rest -> Just Extended
+        0x0B | BS.null rest -> Just Transit
+        0x8B | BS.null rest -> Just TransitOk
         0x85 -> Reached <$> decodeReached rest
         0x03 | not (BS.null rest) && BS.length rest <= recordMaxSize -> Just (Publish rest)
         0x84 | BS.null rest -> Just Published
@@ -289,7 +335,7 @@ helperBody alen body
 
 -- | The version byte of the client's first message.
 protocolVersion :: Word8
-protocolVersion = 2
+protocolVersion = 3
 
 -- | The Noise prologue of relay connections, apart from the DHT's.
 relayPrologue :: ByteString

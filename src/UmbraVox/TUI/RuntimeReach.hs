@@ -49,6 +49,7 @@ import Control.Monad (forM_, when)
 import Data.ByteString (ByteString)
 import Data.List (intercalate, isPrefixOf)
 import Data.IORef (atomicModifyIORef', readIORef, writeIORef)
+import Data.Maybe (catMaybes)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 
@@ -253,6 +254,10 @@ onOffName on = if on then "on" else "off"
 enterRelayOnly :: AppState -> IO (Int, [ByteString])
 enterRelayOnly st = do
     let cfg = asConfig st
+    -- The listed sessions first: the abort may hit a dial whose session is
+    -- listed but still sending its first frame, which would then end as if
+    -- the peer had left.  What a dial registers meanwhile is closed below.
+    early <- closeDirectSessions cfg
     _ <- abortDirectDials cfg
     writeIORef (cfgFindable cfg) False
     switchesOff st
@@ -264,8 +269,13 @@ enterRelayOnly st = do
     -- through a relay does (A5, 2026-12-19).
     _ <- closeRequestsWhere cfg
         (maybe True (not . ("relay:" `isPrefixOf`) . anyInfo) . siTransport . prSession)
-    peers <- closeDirectSessions st
+    late <- closeDirectSessions cfg
+    let closed = early ++ late
+    applyRuntimeEvents st [EventSetStatus
+        ("Relay-only on: " ++ show (length closed)
+            ++ " direct session(s) closed; reconnecting their contacts through relays")]
     _ <- syncListener st "stop"
+    let peers = catMaybes closed
     pure (length peers, peers)
 
 -- | The privacy settings and both switches off, in one write (security
@@ -401,16 +411,10 @@ closeNonContactSessions st = do
     pure (length taken)
 
 -- | Close every live direct session (any transport that is not a relay
--- circuit); returns the contacts (fingerprint bytes) they were with, when
--- known.
-closeDirectSessions :: AppState -> IO [ByteString]
-closeDirectSessions st = do
-    let cfg = asConfig st
+-- circuit); returns the contact (fingerprint bytes) of each, when known.
+closeDirectSessions :: AppConfig -> IO [Maybe ByteString]
+closeDirectSessions cfg = do
     peers <- readIORef (cfgSessionPeers cfg)
     taken <- takeSessions cfg (\_ si -> maybe False (not . ("relay:" `isPrefixOf`) . anyInfo) (siTransport si))
     closeTaken "Direct session closed: relay-only" taken
-    let closed = [ Map.lookup sid peers | (sid, _) <- taken ]
-    applyRuntimeEvents st [EventSetStatus
-        ("Relay-only on: " ++ show (length closed)
-            ++ " direct session(s) closed; reconnecting their contacts through relays")]
-    pure [ fp | Just fp <- closed ]
+    pure [ Map.lookup sid peers | (sid, _) <- taken ]

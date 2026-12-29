@@ -185,10 +185,15 @@ var tnScenarios = map[string]tnScenario{
 	// configured, with no direct attempt.
 	"nat": {
 		topo: testnet.Topology{
-			LANs: []testnet.LAN{{Name: "a", Index: 1}, {Name: "b", Index: 2, NAT: true}, {Name: "c", Index: 3, NAT: true}},
+			// The relays have public-looking addresses in two networks: one
+			// extends to no private address and to none of its own.
+			LANs: []testnet.LAN{
+				{Name: "a", Index: 1, Prefix: "11.1.0"}, {Name: "b", Index: 2, NAT: true},
+				{Name: "c", Index: 3, NAT: true}, {Name: "s", Index: 4, Prefix: "14.1.0"},
+			},
 			Clients: []testnet.Client{
 				{Name: "r1", LAN: "a", Host: 10}, {Name: "b1", LAN: "b", Host: 10},
-				{Name: "c1", LAN: "c", Host: 10}, {Name: "r2", LAN: "a", Host: 11},
+				{Name: "c1", LAN: "c", Host: 10}, {Name: "r2", LAN: "s", Host: 10},
 				{Name: "b2", LAN: "b", Host: 11},
 			},
 		},
@@ -1466,7 +1471,8 @@ func tnNAT(r *tnRun) {
 	if !r.pairUp("b1", "c1", fps) {
 		return
 	}
-	if !r.fastRelayChat("b1", "c1", fps["c1"]) {
+	if !r.fastRelayChat("b1", "c1", fps["c1"]) ||
+		!r.step("fast: the chat goes through two helpers", r.terms["b1"].WaitText(uiTwoHelpers, time.Minute)) {
 		return
 	}
 	// Relay-only (MVP-S08): b1 restarts with relay_only = on; it may reach

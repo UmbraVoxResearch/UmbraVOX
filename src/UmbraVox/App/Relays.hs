@@ -18,7 +18,7 @@ module UmbraVox.App.Relays
     , publicAddressOf
     , settingsNameRelay
     , settingsRelayKeys
-    , ownRelays
+    , privateRelays
     , lookupPending
     , offCallerIfLookup
     , relayCount
@@ -45,11 +45,12 @@ import UmbraVox.App.RelayPick
     , servingKeys )
 import UmbraVox.Identity.Bootstrap (AddressClass(..), Entry(..), classifyHost)
 import UmbraVox.Identity.BootstrapStore (tickedEntries)
+import UmbraVox.Identity.CardAddress (privateTargets)
 import UmbraVox.Identity.Store
     (StoredContact(..), identityStoreBootstrap, identityStoreContacts, identityStoreRelays)
 import UmbraVox.Network.BootstrapPeers (Resolver, systemResolver)
 import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..))
-import UmbraVox.Network.ProxyState (passedToProxy)
+import UmbraVox.Network.ProxyState (passedToProxy, proxyInUse)
 
 maxListedRelays :: Int
 maxListedRelays = 8
@@ -240,10 +241,10 @@ relayInSight cfg = do
     contactNamesRelay = readIORef (cfgIdentityStore cfg)
         >>= maybe (pure False) (fmap (any (not . null . scRelays)) . identityStoreContacts)
 
--- | Our own entries for the keys of @theirs@: relay-only never dials a host
--- or port somebody else named.
-ownRelays :: AppConfig -> [RelayEntry] -> IO [RelayEntry]
-ownRelays cfg theirs = filter ((`elem` map reKey theirs) . reKey) <$> pairRelays cfg
+-- | What relay-only may join of the relays @theirs@ a contact or card names
+-- ('privateTargets').
+privateRelays :: AppConfig -> [RelayEntry] -> IO [RelayEntry]
+privateRelays cfg theirs = (\proxied mine -> privateTargets proxied mine theirs) <$> proxyInUse <*> pairRelays cfg
 
 -- | Whether 'usableRelays' would look a name up now.
 lookupPending :: AppConfig -> IO Bool

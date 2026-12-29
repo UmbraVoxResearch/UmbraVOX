@@ -56,7 +56,7 @@ import qualified Data.ByteString as BS
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
-import Data.List (intercalate, isPrefixOf, nub, stripPrefix, (\\))
+import Data.List (intercalate, isPrefixOf, nub, partition, stripPrefix, (\\))
 import UmbraVox.App.Defaults (inboundHandshakeTimeoutUs)
 import UmbraVox.App.State (CoreState(..))
 import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe)
@@ -75,7 +75,7 @@ import UmbraVox.App.Options (Options(..), currentOptions)
 import UmbraVox.App.Shutdown
     (StaleWork(..), epochCurrent, epochIdentity, isStaleWork, lockedRefused, networkEpoch, stopPresenceRuntime)
 import System.IO.Error (isUserError, ioeGetErrorString)
-import UmbraVox.App.Relays (offCallerIfLookup, ownRelays, usableRelays)
+import UmbraVox.App.Relays (offCallerIfLookup, privateRelays, usableRelays)
 import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.TUI.RuntimeBootstrap (listedPeersNow, watchBootstrap)
 import UmbraVox.App.Shutdown (dhtGeneration, withDHTLock)
@@ -93,6 +93,7 @@ import UmbraVox.Identity.Card
     ( CardDates(..), CardKind(..), CardRelay(..), ContactCard(..), cardFingerprint, cardMaxRelays
     , parseContactCardURI )
 import UmbraVox.Identity.CardAddress (guardedCardHost, publicDialHost, recordRelayRoutes)
+import UmbraVox.App.RelayRoute (withReason)
 import UmbraVox.Identity.Store
     ( ContactState(..), IdentityStore, StoredContact(..), identityStoreAcceptedContacts
     , identityStoreBootstrap, identityStoreContacts, identityStoreDHTSecret, identityStoreIdentity
@@ -367,7 +368,7 @@ cardRelayOnlyRefused =
 -- handshake pinned to the card's keys; when none connects, through a relay
 -- ('joinCardViaRelays'): the card's slot is joined at the relays the
 -- owner's record names and at those the user configured.  Relay-only takes
--- no direct path and joins only the user's own relays (finding F2);
+-- no direct path and dials only the user's own relays (finding F2);
 -- direct only joins none.  The card's identity is stored pending before
 -- the first dial (our request is our consent), so the peer's acceptance
 -- notice finds it.  The lock generation is read first: once a lock
@@ -418,7 +419,8 @@ dialCardChecked st asked card fp = do
                     mismatches <- newMismatchLog
                     let known = nub (publishedFor card (fromMaybe [] cached) ++ ccEndpoints card)
                     if mode == Penumbra
-                        then cardViaRelays st again asked card fp g configured mismatches ""
+                        then cardViaRelays st again asked card fp g
+                            (nub (map entryOfCard (ccRelays card) ++ configured)) mismatches ""
                         else do
                             unless (null known) $ emitStatus st
                                 ("Connecting with a contact card to " ++ shortFingerprint fp ++ "...")
@@ -574,7 +576,7 @@ cardViaRelays st again asked card fp g relays mismatches addresses = do
     configured <- usableRelays cfg
     r <- try (do
         requireNotBlocked cfg fp
-        usable <- recordRelayRoutes (dialOpen cfg fp g) publicDialHost configured relays
+        usable <- cardUsable cfg fp g configured relays
         joinCardViaRelaysAs again st g ik card fp usable (noteMismatch cfg mismatches "a relay"))
     case r of
         Right (Right (lbl, sid)) -> do
@@ -587,17 +589,28 @@ cardViaRelays st again asked card fp g relays mismatches addresses = do
         Right (Left why) -> do
             logEvent cfg "connect.card.relay.failed" [("reason", why)]
             dropLookup cfg (cardLookupKey card)
-            dialFailed st g fp mismatches (cardRelayFailed fp ++ addresses)
+            dialFailed st g fp mismatches (withReason why (cardRelayFailed fp ++ addresses))
         Left (ex :: SomeException)
             | isStaleWork ex -> logEvent cfg "connect.card.ignored" [("reason", "lock")]
             | otherwise -> emitStatusIfCurrent st g ("Failed: " ++ renderRuntimeError ex)
+
+-- | The relays a card request may join, of ours and those somebody else
+-- named; relay-only looks nothing up.
+cardUsable :: AppConfig -> Fingerprint -> Int -> [RelayEntry] -> [RelayEntry] -> IO [RelayEntry]
+cardUsable cfg fp g configured relays = do
+    relayOnly <- readIORef (cfgRelayOnly cfg)
+    if not relayOnly
+        then recordRelayRoutes (dialOpen cfg fp g) publicDialHost configured relays
+        else do
+            let (ours, named) = partition (`elem` configured) relays
+            nub . (ours ++) <$> privateRelays cfg named
 
 -- | Shown when no relay connected for a card request (the reasons are in
 -- the log: a relay's entry names its key, which stays out of the status).
 cardRelayFailed :: Fingerprint -> String
 cardRelayFailed fp =
-    "No relay connected for a request to " ++ shortFingerprint fp
-    ++ ": its owner waits at the relays it set, so share one (Settings, F2: Discovery, 7),"
+    "No helper connected for a request to " ++ shortFingerprint fp
+    ++ ": its owner waits at the helpers it set, so share one (Settings, F2: Discovery, 7),"
     ++ " or try again later"
 
 -- | N1: the relays announced in the DHT (NODE-EXCHANGE.md section 5),
@@ -1516,9 +1529,10 @@ connectToContactPrivate st caller asked fp c = do
         -- Finding (A6 review): the entry the contact gave was dialled, so a
         --   contact naming the key of a relay we use, at its own address, saw
         --   our address before the relay handshake failed.
-        -- Fix: our own entry for that key is dialled ('ownRelays').
+        -- Fix: our own entry for that key is dialled ('privateRelays').
         -- Verified: reach-mode testPenumbraDialsOurEntry.
-        known <- ownRelays cfg contactRelays
+        -- A relay of the contact's own is only ever the second of two.
+        known <- privateRelays cfg contactRelays
         if null known
             then emitStatus st $ if null contactRelays
                 then "Relay-only: no relay known for " ++ shortFingerprint fp
@@ -1530,7 +1544,7 @@ connectToContactPrivate st caller asked fp c = do
                 emitStatus st ("Connecting to " ++ name ++ " through a relay...")
                 runDial caller (contactDialThread st
                     (newMismatchLog >>= \mismatches -> void (joinContactRelays st asked g fp known
-                        ("Relays of " ++ name ++ " did not connect") mismatches)))
+                        ("Helpers of " ++ name ++ " did not connect") mismatches)))
 
 -- | Fast, route order D22-37: the known addresses (cached, then stored), a
 -- lookup only when none of them connected, then the relays.
@@ -1596,7 +1610,7 @@ contactRoutes st asked fp c g mismatches cachedDirect known = do
                 then do
                     emitStatusIfCurrent st g ("Connecting to " ++ name ++ " through a relay...")
                     failed <- joinContactRelays st asked g fp relays
-                        ("Addresses and relays of " ++ name ++ " did not connect") mismatches
+                        ("Addresses and helpers of " ++ name ++ " did not connect") mismatches
                     when failed (notReached st asked g fp mismatches)
                 else if not (null known && null new)
                     then do
@@ -1728,7 +1742,7 @@ joinContactRelays st asked g fp relays failed mismatches = do
             logEvent cfg "transport.contact.relay.failed" [("reason", reason)]
             let Fingerprint fpb = fp
             dropLookup cfg (ContactLookup fpb)
-            dialFailed st g fp mismatches failed
+            dialFailed st g fp mismatches (withReason reason failed)
             pure True
         Left (ex :: SomeException) -> do
             if isStaleWork ex

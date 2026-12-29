@@ -2,7 +2,8 @@
 -- | What the Connection page says (D25-84): the helper in use, what it can
 -- see and how the chosen chat runs.
 module UmbraVox.App.Connection
-    ( helperMark
+    ( routeMark
+    , relayedChat
     , HelperNow(..)
     , ChatNow(..)
     , connectionLines
@@ -19,9 +20,19 @@ import UmbraVox.App.RelayPick (KnownRelay(..), RelaySource(..), RelayState(..))
 import UmbraVox.App.Relays (heldRelays)
 import UmbraVox.Identity.Store (identityStoreRelays)
 import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..))
+import UmbraVox.Network.TransportClass (HelperRoute(..), OneWhy(..))
 
-helperMark :: String
-helperMark = "[1 helper]"
+-- | The mark of a relayed chat.
+routeMark :: Maybe HelperRoute -> String
+routeMark (Just ViaTwoHelpers) = "[2 helpers]"
+routeMark (Just (ViaOneHelper _)) = "[1 helper]"
+routeMark Nothing = "[helper]"
+
+-- | What a relayed chat is; without a route the other side joined it.
+relayedChat :: Maybe HelperRoute -> ChatNow
+relayedChat (Just ViaTwoHelpers) = ChatTwo
+relayedChat (Just (ViaOneHelper why)) = ChatOne why
+relayedChat Nothing = ChatAnswered
 
 data HelperNow = HelperNow
     { hnName        :: !String
@@ -29,7 +40,8 @@ data HelperNow = HelperNow
     , hnFailing     :: !Bool  -- ^ every try since the last success failed
     }
 
-data ChatNow = NoChat | ChatHelped | ChatDirect | ChatDown
+data ChatNow = NoChat | ChatTwo | ChatOne OneWhy | ChatAnswered | ChatDirect | ChatDown
+    deriving stock (Eq, Show)
 
 -- | The first helper in use that does not fail; failing only when all do.
 helperNow :: AppConfig -> IO (Maybe HelperNow)
@@ -46,7 +58,11 @@ helperNow cfg = do
 
 -- | The helper's name is shown as given: the screen cleans it.
 connectionLines :: Bool -> Maybe HelperNow -> ChatNow -> [String]
-connectionLines offline helper chat = own offline helper ++ [""] ++ chatLines chat ++ [""] ++ sees
+connectionLines offline helper chat = own offline helper ++ [""] ++ chatLines chat ++ seen
+  where
+    seen = case chat of
+        ChatOne _ -> "" : sees
+        _ -> []
 
 own :: Bool -> Maybe HelperNow -> [String]
 own True _ = ["You are offline."]
@@ -59,7 +75,13 @@ own _ (Just h) =
 chatLines :: ChatNow -> [String]
 chatLines chat = case chat of
     NoChat -> []
-    ChatHelped -> ["This chat: connected through one helper."]
+    ChatTwo -> ["This chat: connected through two helpers.", "No one helper sees both your addresses."]
+    ChatOne OnlyHelper -> ["This chat: connected through one helper."]
+    ChatOne OtherDown -> ["This chat: connected through one helper: the other one is not answering."]
+    ChatOne NameBehindProxy ->
+        ["This chat: connected through one helper, by way of your proxy.", "The proxy hides your address from it."]
+    ChatAnswered ->
+        ["This chat: connected through a helper.", "The other side's app chose how many helpers are used."]
     ChatDirect -> ["This chat: direct. You see each other's internet address."]
     ChatDown -> ["This chat: not connected.", "Unless you ended it, UmbraVOX reconnects by itself."]
 

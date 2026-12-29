@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 package main
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/UmbraVoxResearch/UmbraVOX/tools/pkg/testnet"
+)
 
 func TestConnectedAndGone(t *testing.T) {
 	for name, c := range map[string]struct {
@@ -20,7 +24,17 @@ func TestConnectedAndGone(t *testing.T) {
 			t.Errorf("%s: connected %v, gone %v", name, tnConnected(c.screen), tnPeerGone(c.screen))
 		}
 	}
-	if !tnRelayed("── sunny [1 helper]┤") || tnRelayed("── sunny ┤") {
-		t.Error("the mark of a relayed chat is not read")
+	for _, mark := range []string{"[1 helper]", "[2 helpers]", "[helper]"} {
+		if !tnRelayed("── sunny " + mark + "┤") {
+			t.Errorf("the mark %s of a relayed chat is not read", mark)
+		}
+	}
+	if tnRelayed("── sunny ┤") {
+		t.Error("a chat without a mark is read as relayed")
+	}
+	r2 := tnClientAddr["r2"]
+	if _, err := testnet.CounterScript("uat-relayout", "r1", "ip daddr ne "+r2+" "+testnet.RuleSYN,
+		"ip daddr "+r2+" tcp dport ne 7855 "+testnet.RuleSYN); err != nil {
+		t.Error(err)
 	}
 }

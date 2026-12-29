@@ -32,16 +32,20 @@ import UmbraVox.App.HelperProcess
 import UmbraVox.App.OpenLink (openAddress)
 import UmbraVox.BuildProfile (mvpStrictProfile)
 import UmbraVox.Network.DHT.Transport (DHTNodeIdentity(..), genNodeIdentity)
+import UmbraVox.Network.LiveRelay.Client (openFresh)
 import UmbraVox.Network.LiveRelay.Protocol
-import UmbraVox.Network.LiveRelay.Server (RelayLimits(..), defaultRelayLimits, homeRelayLimits)
+import UmbraVox.Network.LiveRelay.Server
+    ( RelayLimits(..), defaultRelayLimits, homeRelayLimits, newRelayServer, setExtendRule, startRelayService
+    , stopRelayService )
 import UmbraVox.Network.TransportClass (anyClose)
+import UmbraVox.Runtime.HelperChild (childServer)
 import UmbraVox.Runtime.HelperFrames
 
 runTests :: IO Bool
 runTests = do
     putStrLn "[helper-child] the helper as a process of the app"
     and <$> sequence
-        [ testSettingsFrame, testChildFrames, testLoader, testChild, testInput, testFullOutput
+        [ testSettingsFrame, testOwnAddresses, testChildFrames, testLoader, testChild, testInput, testFullOutput
         , testAppKilled, testEnds, testStableRuns, testOtherVersion, testGarbageFromChild
         , testIgnoresEnd, testStoppedChild, testStopWhileEnding, testHalfList ]
 
@@ -50,7 +54,7 @@ runTests = do
 ------------------------------------------------------------------------
 
 settingsFor :: DHTNodeIdentity -> Int -> HelperSettings
-settingsFor ident port = HelperSettings (niSecret ident) (fromIntegral port) homeRelayLimits []
+settingsFor ident port = HelperSettings (niSecret ident) (fromIntegral port) homeRelayLimits [] []
 
 payload :: BS.ByteString -> BS.ByteString
 payload = BS.drop 2
@@ -60,7 +64,7 @@ testSettingsFrame = do
     ident <- genNodeIdentity
     let named = HelperEntry (BS.pack [8, 8, 8, 8]) 7855 (BS.replicate 32 3) Nothing
         s = (settingsFor ident 20000)
-            { hsLimits = homeRelayLimits { rlCircuitsTotal = 2 }, hsRelays = [named] }
+            { hsLimits = homeRelayLimits { rlCircuitsTotal = 2 }, hsRelays = [named], hsOwn = [BS.pack [8, 8, 4, 4]] }
         good = payload (encodeSettings s)
         bad = Left BadFrame
         flipped at = BS.take at good <> BS.map (`xor` 0x40) (BS.take 1 (BS.drop at good))
@@ -75,6 +79,36 @@ testSettingsFrame = do
     d <- assertEq "the key is not shown" False (hexEncode (niSecret ident) `isInfixOf` show s)
     pure (and [a, b, c, d])
 
+-- | The addresses in the settings reach the child's EXTEND rule.  The rule
+-- here lets a target through only when it is told the marker.
+testOwnAddresses :: IO Bool
+testOwnAddresses = do
+    first <- genNodeIdentity
+    second <- genNodeIdentity
+    let marker = BS.pack [8, 8, 4, 4]
+        target = ExtendTarget (BS.pack [127, 0, 0, 1]) 19796 (niPublic second)
+        limits = homeRelayLimits { rlExtendDeadlineUs = 1000000 }
+        ask own = do
+            rs <- childServer first (settingsFor first 19795) { hsLimits = limits, hsOwn = own }
+            setExtendRule rs (\told _ -> marker `elem` told)
+            startRelayService rs 19795 >>= \case
+                Left _ -> pure Nothing
+                Right svc -> extendVia (RelayEntry "127.0.0.1" 19795 (niPublic first)) target
+                    `finally` stopRelayService svc
+    far <- newRelayServer second defaultRelayLimits (pure [])
+    startRelayService far 19796 >>= \case
+        Left e -> assertEq "second relay" "" e
+        Right svc -> (`finally` stopRelayService svc) $ do
+            told <- ask [marker]
+            untold <- ask []
+            assertEq "extends only when the settings' address arrived"
+                (Just Extended, Just (Refused RefuseUnavailable)) (told, untold)
+
+extendVia :: RelayEntry -> ExtendTarget -> IO (Maybe RelayMsg)
+extendVia entry target = openFresh entry >>= \case
+    Left _ -> pure Nothing
+    Right ch -> (sendFirstMsg ch (Extend target) >> recvMsg ch) `finally` closeChannel ch
+
 testChildFrames :: IO Bool
 testChildFrames = do
     let good = [Ready, Helped 0, Helped helpedMax, Failed ChildPortTaken]
@@ -82,8 +116,8 @@ testChildFrames = do
         (map (decodeFromChild . payload . encodeFromChild) good)
     b <- assertEq "unknown code, long, short, too many, unknown reason, empty"
         (replicate 6 (Left BadFrame)) (map (decodeFromChild . BS.pack)
-            [ [1, 0x99], [1, 0x81, 0], [1, 0x82, 0, 0, 1], [1, 0x82, 0xff, 0xff, 0xff, 0xff]
-            , [1, 0x83, 9], [] ])
+            [ [2, 0x99], [2, 0x81, 0], [2, 0x82, 0, 0, 1], [2, 0x82, 0xff, 0xff, 0xff, 0xff]
+            , [2, 0x83, 9], [] ])
     pure (a && b)
 
 testLoader :: IO Bool
@@ -358,7 +392,7 @@ testStableRuns = do
 testOtherVersion :: IO Bool
 testOtherVersion = do
     s <- anySettings
-    scripted "printf '\\000\\002\\002\\201'; while read -r x; do :; done" (pure 0) $ \h _ starts -> do
+    scripted "printf '\\000\\002\\003\\201'; while read -r x; do :; done" (pure 0) $ \h _ starts -> do
         startHelper h s
         off <- waitState h (HelperOff ProgramChanged)
         n <- starts
@@ -371,7 +405,7 @@ testGarbageFromChild = do
             startHelper h s
             waitState h (HelperOff TooManyEnds)
     long <- ends "printf '\\377\\377'"
-    junk <- ends "printf '\\000\\003\\001\\231x'"
+    junk <- ends "printf '\\000\\003\\002\\231x'"
     assertEq "a long or unknown frame ends the child" (True, True) (long, junk)
 
 ------------------------------------------------------------------------
@@ -393,7 +427,7 @@ pidOf :: Helper -> IO String
 pidOf h = maybe "none" show <$> helperPid h
 
 saysReady :: String
-saysReady = "printf '\\000\\002\\001\\201'; "
+saysReady = "printf '\\000\\002\\002\\201'; "
 
 forEver :: String
 forEver = "while :; do sleep 1; done"

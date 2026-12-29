@@ -15,7 +15,7 @@ import qualified UmbraVox.Crypto.Generated.FFI.Ed25519Extended as Ed25519FFI
 import UmbraVox.Crypto.SecureBytes (toByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..), generateIdentityKey)
 import UmbraVox.Identity.Card
-import UmbraVox.Identity.CardAddress (HostClass(..), classifyHost, guardedCardHost, recordRelayRoutes)
+import UmbraVox.Identity.CardAddress (HostClass(..), classifyHost, guardedCardHost, privateTargets, recordRelayRoutes)
 import UmbraVox.Identity.Link (LinkError(..), LinkKind(..), decodeLinkAs, encodeLink, linkMaxPayload)
 import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..))
 import UmbraVox.Identity.Pin (InvEndpoint(..), identityFingerprint, toHex)
@@ -40,7 +40,7 @@ runTests = do
             , testHostile edSec card
             , testHosts
             , testGuardedLookup
-            , testRecordRelays
+            , testRecordRelays, testPrivateTargets
             , testRelays edSec ik token
             , testOldAndKind edSec card
             ]
@@ -199,6 +199,18 @@ testRecordRelays = do
     shut <- recordRelayRoutes (pure False) resolve [mine] record
     n <- readIORef looked
     b <- assertEq "guard closed: the user's own relay only, and no lookup" ([mine], 0) (shut, n)
+    pure (a && b)
+
+testPrivateTargets :: IO Bool
+testPrivateTargets = do
+    let at h n = RelayEntry h 7000 (BS.replicate 32 n)
+        own = at "198.51.100.1" 1
+        theirs = [ at "10.0.0.9" 1, at "198.51.100.7" 2, at "far.example" 3, at "127.0.0.1" 4
+                 , at "192.168.1.1" 5 ]
+    a <- assertEq "our entry for our key, a public number, no name, nothing local"
+        [own, at "198.51.100.7" 2] (privateTargets False [own] theirs)
+    b <- assertEq "a name stays behind a proxy"
+        [own, at "198.51.100.7" 2, at "far.example" 3] (privateTargets True [own] theirs)
     pure (a && b)
 
 relayAt :: String -> CardRelay

@@ -26,6 +26,9 @@ module UmbraVox.Network.LiveRelay.Client
     , relayAccept
     , relayJoin
     , RelayCircuit
+      -- * One handshake, for a second relay
+    , openFresh
+    , relaySecure
       -- * REACH
     , relayReach
     , relayProves
@@ -86,22 +89,25 @@ openRelay entry (sec, pub) = do
     r <- trySync (connectWithTimeoutUs relayResponseTimeoutUs (reHost entry) (rePort entry))
     case r of
         Left e -> pure (Left (RelayUnreachable (show e)))
-        Right tcp -> do
-            let t = AnyTransport tcp
-                trust k = pure (constantEq k (reKey entry))
-            hs <- timeout relayResponseTimeoutUs
-                (trySync (noiseHandshakeInitiatorWhyWith relayPrologue sec pub (reKey entry) trust t))
-                `onException` anyClose t
-            case hs of
-                Just (Right (Right ns)) -> Right <$> newChannel t ns
-                _ -> do
-                    noteHandshakeFailure $ case hs of
-                        Nothing -> "timeout"
-                        Just (Left e) ->
-                            "exception: " ++ takeWhile (/= '\n') (show e)
-                        Just (Right (Left why)) -> why
-                    _ <- try (anyClose t) :: IO (Either SomeException ())
-                    pure (Left RelayHandshakeFailed)
+        Right tcp -> relaySecure entry (sec, pub) (AnyTransport tcp)
+
+-- | Authenticate the relay of @entry@ on a transport that already reaches it.
+-- The transport is closed on every failure.
+relaySecure :: RelayEntry -> (ByteString, ByteString) -> AnyTransport -> IO (Either RelayError Channel)
+relaySecure entry (sec, pub) t = do
+    let trust k = pure (constantEq k (reKey entry))
+    hs <- timeout relayResponseTimeoutUs
+        (trySync (noiseHandshakeInitiatorWhyWith relayPrologue sec pub (reKey entry) trust t))
+        `onException` anyClose t
+    case hs of
+        Just (Right (Right ns)) -> Right <$> newChannel t ns
+        _ -> do
+            noteHandshakeFailure $ case hs of
+                Nothing -> "timeout"
+                Just (Left e) -> "exception: " ++ takeWhile (/= '\n') (show e)
+                Just (Right (Left why)) -> why
+            _ <- try (anyClose t) :: IO (Either SomeException ())
+            pure (Left RelayHandshakeFailed)
 
 openFresh :: RelayEntry -> IO (Either RelayError Channel)
 openFresh entry = do

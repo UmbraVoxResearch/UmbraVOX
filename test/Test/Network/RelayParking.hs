@@ -409,7 +409,7 @@ testOtherVersion = otherVersionRelay 19570 $ \entry -> do
         startAt bob entry
         said <- eventually ((== updateNeeded) <$> readIORef (asStatusMsg (pSt bob)))
         assertEq "another protocol version: the dial and the parking say that an update is needed"
-            (True, True) (either (updateNeeded `isInfixOf`) (const False) dialled, said)
+            (True, True) (either ("Update needed: contact's helper" `isInfixOf`) (const False) dialled, said)
 
 -- | The callbacks and helper threads are unmasked even when 'runPark' is
 -- called masked, so that timeouts work in them.

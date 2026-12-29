@@ -176,7 +176,7 @@ data World = World
 -- | A child that says it listens and waits for the end of its input.
 falseChild :: HelperEnv
 falseChild = defaultHelperEnv
-    { heCommand = pure ("/bin/sh", ["-c", "printf '\\000\\002\\001\\201'; while read -r x; do :; done"]) }
+    { heCommand = pure ("/bin/sh", ["-c", "printf '\\000\\002\\002\\201'; while read -r x; do :; done"]) }
 
 current :: RelayEntry
 current = RelayEntry "11.5.0.1" 7001 (b32 50)

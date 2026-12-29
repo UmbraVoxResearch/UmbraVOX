@@ -7,7 +7,7 @@ module Test.Network.ReachMode (runTests) where
 import UmbraVox.Network.DHT.Types (DHTNode(..), deriveNodeId)
 import UmbraVox.Network.DHT.Service (bootstrapNodeSpec)
 import Data.IORef (atomicModifyIORef', newIORef)
-import Control.Monad (forever)
+import Control.Monad (forever, replicateM, unless)
 import Control.Concurrent (forkIO, killThread, threadDelay)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (SomeException, catch, finally, try)
@@ -64,7 +64,8 @@ runTests = do
     b <- testPrivateNeedsRelay
     c <- testPrivateTurnsThingsOff
     d <- testDirectRefused
-    e <- testSwitchClosesDirect
+    -- Several times: the switch may meet the dial still sending its first frame.
+    e <- and <$> replicateM 5 testSwitchClosesDirect
     f <- testPrivateCard
     g <- testPrivateReachesByRelay
     h <- testRelayNoticeExchange
@@ -356,6 +357,10 @@ testSwitchClosesDirect = do
         b <- assertEq "turning relay-only on closes it" (True, [False], True)
             (isRight r, map (maybe False (const True) . siTransport) sessions,
              any ("Direct session closed: relay-only" `isInfixOf`) hist)
+        bobs <- Map.elems <$> readIORef (cfgSessions (asConfig bob))
+        bobSaw <- concat <$> mapM historyLines bobs
+        bobStatus <- readIORef (asStatusMsg bob)
+        unless b (putStrLn ("    history: " ++ show hist ++ "; the other side: " ++ show (bobSaw, bobStatus)))
         pure (a && b)) `finally` (stopListener bob >> closeAll bob >> closeAll alice)
   where
     waitFor ms cond = do

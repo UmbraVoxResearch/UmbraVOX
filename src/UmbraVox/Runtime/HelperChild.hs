@@ -8,6 +8,7 @@
 -- on it, ends the whole process at once.
 module UmbraVox.Runtime.HelperChild
     ( runHelperChild
+    , childServer
     ) where
 
 import Control.Concurrent (forkIO, threadDelay)
@@ -53,7 +54,7 @@ serve s = do
     mkNodeIdentity (hsKey s) >>= \case
         Nothing -> say (Failed ChildNotStarted)
         Just ident -> do
-            rs <- newRelayServer ident (hsLimits s) (pure [])
+            rs <- childServer ident s
             startRelayService rs (fromIntegral (hsPort s)) >>= \case
                 Left _ -> say (Failed ChildPortTaken)
                 Right _ -> do
@@ -62,6 +63,13 @@ serve s = do
                     _ <- forkIO (say Ready >> report rs 0)
                     _ <- forkIO (proveRelays (defaultProver rs) (niPublic ident) (hsRelays s))
                     awaitEnd
+
+-- | The child's relay, told the addresses it must not extend to.
+childServer :: DHTNodeIdentity -> HelperSettings -> IO RelayServer
+childServer ident s = do
+    rs <- newRelayServer ident (hsLimits s) (pure [])
+    setOwnAddresses rs (pure (hsOwn s))
+    pure rs
 
 -- | The count, whenever it changed; what could not be sent in time is dropped.
 report :: RelayServer -> Word32 -> IO ()

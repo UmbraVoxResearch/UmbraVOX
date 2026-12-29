@@ -292,8 +292,16 @@ the ordinary draw, for a later decision: ephemerals of the relay, Noise and stea
 the fast checks. Not run: the full `./uv test`, the strict profile, the lab. The trial `all-servers-gone` of 859159c3 was stopped
 on purpose after 49 passed steps; it runs again once step 4 is in.
 
-**Next:** step 4 (two relays in a row, [TWO-RELAYS.md](TWO-RELAYS.md)), step 6 small items, step 5 (dummy traffic); then
-`./uv vm testnet all-servers-gone`; Q5 to Q8 of PQ-RATCHET.md.
+**Step 4, two relays in a row ([TWO-RELAYS.md](TWO-RELAYS.md)), is built** (2026-12-29): 33 runs of affected suites and the fast checks
+passed. Relay protocol version 3: all lab nodes and testers need the same build. Fixed on the way: switching Relay-only on while a
+direct connection was still sending its first frame showed "[Peer disconnected]" instead of the reason (it failed in 1 of 5 to 20
+runs of `reach-mode` under load; 151 repeats passed after the fix). Not run on it: the lab scenarios `two-helpers`, `nat`,
+`uat-relay`, `all-servers-gone`; the full `./uv test`; the strict profile.
+
+**Go tests of the tools:** no `./uv` command runs them, and two had been failing unnoticed (a lab text, an option name). Run
+`go test ./...` in `tools/` before every commit that touches `tools/`, a text the lab waits for, or the user guide.
+
+**Next:** those lab scenarios; step 6 small items; step 5 (dummy traffic); Q5 to Q8 of PQ-RATCHET.md.
 
 Open of A1 to A3: no test times the 3 s bound on Lock and Quit; a relay names no helpers unless `relay_helpers` is set.
 

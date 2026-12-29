@@ -265,6 +265,15 @@ you quit, lock, go offline, turn on relay-only or turn Find Nearby off.
 A relay is a computer someone runs that passes your messages on when no
 direct connection works. It cannot read them.
 
+When you connect to a contact through relays, the app uses two in a row: one of
+yours, then your contact's. Neither alone sees both internet addresses. The line
+above the chat shows `[2 helpers]`. It shows `[1 helper]` when only one could be
+used, for example because you both use the same relay and no other is known; that
+one then sees both addresses. When your contact connected to you, it shows
+`[helper]`: their app chose. F4, Connection, explains it for the open chat. If a
+relay is why a contact cannot be reached, the status line says why. Two relays
+do not help if they work together, or against somebody who can watch both ends.
+
 Press F2, **Settings**, use the right arrow to the **Discovery** tab, press
 **7** and enter the relay entry (`host:port#key`, at most four, separated by
 commas). The list is kept in your store. A relay keeps you reachable behind a

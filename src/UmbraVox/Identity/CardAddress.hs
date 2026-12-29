@@ -12,10 +12,12 @@ module UmbraVox.Identity.CardAddress
     , publicDialHost
     , guardedCardHost
     , recordRelayRoutes
+    , privateTargets
     ) where
 
 import Control.Exception (IOException, try)
-import Data.Maybe (catMaybes, listToMaybe)
+import Data.List (find, nub)
+import Data.Maybe (catMaybes, listToMaybe, mapMaybe)
 import qualified Network.Socket as NS
 
 import UmbraVox.App.Options (Options(..), currentOptions)
@@ -102,3 +104,17 @@ recordRelayRoutes open resolve configured = fmap catMaybes . mapM route
             HostLocal -> pure Nothing
             HostName -> fmap (\n -> relay { reHost = n }) <$> resolve h
             _ -> pure (Just relay)
+
+-- | Relay-only: the helpers of @theirs@ that may stand at the far end of a
+-- join, given our own entries @mine@.  Ours replaces theirs for the same key,
+-- so a host somebody else gave for it is never dialled.  Nothing is looked up:
+-- a name stays only behind a proxy.
+privateTargets :: Bool -> [RelayEntry] -> [RelayEntry] -> [RelayEntry]
+privateTargets proxied mine = nub . mapMaybe target
+  where
+    target r = case find ((== reKey r) . reKey) mine of
+        Just own -> Just own
+        Nothing
+            | classifyHost (reHost r) == HostPublic -> Just r
+            | classifyHost (reHost r) == HostName && proxied -> Just r
+            | otherwise -> Nothing

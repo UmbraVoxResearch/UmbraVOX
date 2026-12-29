@@ -141,8 +141,11 @@ func (r *tnRun) dials(name string, s1, s3 bool) bool {
 }
 
 // dialCounts are the counters of the two dial rules.
-func (r *tnRun) dialCounts() ([]int, error) {
-	script, err := testnet.CountScript(dialChain)
+func (r *tnRun) dialCounts() ([]int, error) { return r.ruleCounts(dialChain) }
+
+// ruleCounts are the counters of a chain's rules, in their order.
+func (r *tnRun) ruleCounts(chain string) ([]int, error) {
+	script, err := testnet.CountScript(chain)
 	if err != nil {
 		return nil, err
 	}

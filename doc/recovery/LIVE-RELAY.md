@@ -64,8 +64,9 @@ and the relay's static key from the entry, with the prologue
 `UmbraVox_relay_v2` (DHT nodes keep theirs). The relay is therefore
 authenticated before anything is sent. Each message is one Noise frame,
 using the DHT transport's 4-byte length-prefixed framing. The client's first
-message is `version(1) = 2 || message`; another version is answered REFUSED
-version, and the app says "Update needed".
+message is `version(1) = 3 || message`; another version is answered REFUSED
+version, and the app says "Update needed". The prologue keeps its old name, so that
+a version 2 relay can still give that answer.
 
 | Message | Bytes | Meaning |
 |---|---|---|
@@ -84,6 +85,11 @@ version, and the app says "Update needed".
 | PUBLISHED | `0x84` | handed to a stem successor; arrival is not confirmed |
 | REACH | `0x04` flags(1: bit 0 = list me) port(2) | first message of its own connection: dial me back |
 | REACHED | `0x85` result(1) addrLen(1) address | result 1 and the 4 or 16 bytes dialled, else 0 and 0 |
+
+| EXTEND | `0x0A` address(16, IPv4 mapped) port(2) relayKey(32) | first message only: connect me to this relay |
+| EXTENDED | `0x8A` | the circuit to that relay is open; then DATA |
+| TRANSIT | `0x0B` | first message only, from a relay: I forward one client |
+| TRANSIT_OK | `0x8B` | accepted; then DATA holds the client's own Noise session, in which only CONNECT is taken |
 
 The type bytes `0x05` and `0x86` are kept free. HELPERS_ARE names up to 16 relays, mixed from three shares:
 those the relay's operator listed, those listed by REACH (at most 24) and those learnt from other relays (at
@@ -197,6 +203,10 @@ Every limit closes or refuses; none is advisory.
 | DATA per circuit, both ways | 64 MiB | `rlCircuitBytes` |
 | circuit lifetime | 24 h | `rlCircuitSeconds` |
 | circuit idle (no DATA) | 2 h | `rlIdleSeconds` |
+| EXTEND: circuits, all / per source / per source and target network | 256 / 24 / 8 (home 16 / 6 / 4) | `RelayLimits` |
+| EXTEND per source address per minute | 30 (home 10) | `RelayLimits` |
+| EXTEND, answer to every failure behind the relay | at 8 s | `RelayLimits` |
+| TRANSIT: circuits, all / per relay address | 256 / 64 (home 32 / 16) | `RelayLimits` |
 | records published per source address (IPv4; IPv6 /48) per 60 s | 64 | `rlPublishPerSource` |
 | records published for all clients per 60 s | 100 | `rlPublishTotal` |
 | REACH per source / in all | 1 at once, 3 an hour / 4 at once, 30 a minute | `rlReach` |
@@ -282,7 +292,11 @@ floods appear (T04 section 11). Neither is implemented.
 - **Publication:** a client that asks a relay to publish a record shows it its address together with the record
   and its key. Every configured relay that is asked may see the record next to the address, even when it
   refuses. The nodes that store the record do not see the client's address.
-- **The relay** sees both clients' addresses, the timing and size of their
+- **Two relays in a row** (the usual case, [TWO-RELAYS.md](TWO-RELAYS.md)): the joiner's relay sees the joiner's address,
+  the other relay, times and sizes, but no id. The parked client's relay sees that client's address, the id and the first
+  relay's address. Neither sees both clients' addresses. Two relays that work together do.
+- **One relay** (the contact's relay is also the only one of the joiner's own that answers, or a proxy forbids looking its
+  name up) sees both clients' addresses, the timing and size of their
   traffic, how many ids a client parks (in steps of 16), and which id a join reaches: who talks to whom, though
   not by identity. At the relay the parked client's key is fresh, so it
   is not linked to an identity. The joiner always uses a fresh key.

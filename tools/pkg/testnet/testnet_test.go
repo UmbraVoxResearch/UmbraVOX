@@ -645,7 +645,9 @@ func TestScreenTextsMatchSource(t *testing.T) {
 	checkInputTexts(t)
 	lacks(t, "src/UmbraVox/TUI/RuntimeNetwork.hs", `"Connected #" ++ show sid ++ " to "`,
 		`"Connected to " ++ shortFingerprint fp ++ " via "`)
-	lacks(t, "src/UmbraVox/App/Connection.hs", `helperMark = "[1 helper]"`)
+	lacks(t, "src/UmbraVox/App/Connection.hs", `routeMark (Just ViaTwoHelpers) = "[2 helpers]"`,
+		`routeMark (Just (ViaOneHelper _)) = "[1 helper]"`, `routeMark Nothing = "[helper]"`)
+	lacks(t, "src/UmbraVox/App/RelayRoute.hs", `yourSilent = "Your helper does not answer"`)
 	checkStartupTexts(t)
 	checkNetworkTexts(t)
 }

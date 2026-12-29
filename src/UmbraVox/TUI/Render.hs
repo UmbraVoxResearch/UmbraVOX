@@ -12,7 +12,7 @@ module UmbraVox.TUI.Render
     , paneNow
     ) where
 
-import UmbraVox.App.Connection (helperMark)
+import UmbraVox.App.Connection (routeMark)
 import UmbraVox.App.Proxy (proxyStateLine)
 import UmbraVox.TUI.HomeView (homeView)
 import UmbraVox.TUI.SafetyNotice (safetyNotice)
@@ -28,7 +28,7 @@ import UmbraVox.Identity.Pin (Fingerprint(..))
 import qualified UmbraVox.Identity.Pin as Pin
 import UmbraVox.Identity.Store (ContactState(..), StoredContact(..), identityStoreContacts)
 import UmbraVox.ReviewMark (reviewNoticeLines, reviewShortMark)
-import UmbraVox.Network.TransportClass (anyInfo)
+import UmbraVox.Network.TransportClass (anyHelperRoute, anyInfo)
 import qualified Data.Map.Strict as Map
 import UmbraVox.TUI.ChatWrap
 import UmbraVox.TUI.Composer
@@ -218,7 +218,7 @@ sessionPathLabel :: SessionInfo -> String
 sessionPathLabel si = case siTransport si of
     Nothing -> ""
     Just t
-        | "relay:" `isPrefixOf` anyInfo t -> helperMark
+        | "relay:" `isPrefixOf` anyInfo t -> routeMark (anyHelperRoute t)
         | "proxy:" `isPrefixOf` anyInfo t -> "[through your proxy]"
         | otherwise -> "[direct]"
 

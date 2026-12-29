@@ -42,7 +42,7 @@ import UmbraVox.Network.LiveRelay.Client
 import UmbraVox.Network.LiveRelay.Protocol
 import UmbraVox.Network.LiveRelay.Server
 import UmbraVox.Network.PresenceHint (PresenceHint(..))
-import UmbraVox.Network.TransportClass (anyClose)
+import UmbraVox.Network.TransportClass (HelperRoute(..), anyClose, anyHelperRoute)
 import UmbraVox.Protocol.Handshake (genIdentity)
 import UmbraVox.Runtime.RelayNode
 import UmbraVox.TUI.ContactCard (contactCardURIFor)
@@ -77,8 +77,51 @@ runTests = withLoopback $ do
     h <- testStaleRelayWork
     j <- testPersonalSlot
     k <- testUsedCardSlot
+    m <- testCardTwoRelays
     l <- Parking.runTests
-    pure (a && c && d && e && f && f2 && g && h && i && j && k && l)
+    pure (a && c && d && e && f && f2 && g && h && i && j && k && l && m)
+
+-- | A card request from a user with a helper of their own goes through that
+-- one and then the card's.
+testCardTwoRelays :: IO Bool
+testCardTwoRelays = do
+    bob <- genIdentity
+    carol <- genIdentity
+    mBob <- withStore "two-bob" bob
+    mCarol <- withStore "two-carol" carol
+    identOne <- genNodeIdentity
+    identTwo <- genNodeIdentity
+    one <- newRelayServer identOne defaultRelayLimits (pure [])
+    two <- newRelayServer identTwo defaultRelayLimits (pure [])
+    setExtendRule one (\_ _ -> True)
+    startedOne <- startRelayService one 18748
+    startedTwo <- startRelayService two 18749
+    case (mBob, mCarol, startedOne, startedTwo) of
+        (Just bobSt, Just carolSt, Right svcOne, Right svcTwo) -> do
+            let first = RelayEntry "127.0.0.1" 18748 (niPublic identOne)
+                second = RelayEntry "127.0.0.1" 18749 (niPublic identTwo)
+                bobCfg = asConfig bobSt
+                carolCfg = asConfig carolSt
+                stop = do
+                    mapM_ (stopRelayRuntime . asConfig) [bobSt, carolSt]
+                    mapM_ closeSessions [bobSt, carolSt]
+                    _ <- closeAllRequests bobCfg
+                    mapM_ stopRelayService [svcOne, svcTwo]
+                    threadDelay 100000
+            (`finally` stop) $ do
+                Just store <- readIORef (cfgIdentityStore bobCfg)
+                writeIORef (cfgRelayEntries bobCfg) [second]
+                writeIORef (cfgRequestPolicy bobCfg) RequestsCard
+                uri <- contactCardURIFor bobSt store False >>= either (ioError . userError) (pure . fst)
+                writeIORef (cfgRelayEntries carolCfg) [first]
+                ensureRelayRuntime bobSt bob
+                parked <- idsParked two 16
+                connectWithCard carolSt [] uri
+                arrived <- waitFor 20000 ((== 1) . Map.size <$> readIORef (cfgRequests bobCfg))
+                routes <- map (fmap anyHelperRoute . siTransport) . Map.elems <$> readIORef (cfgSessions carolCfg)
+                assertEq "a card request goes through two helpers"
+                    (True, True, [Just (Just ViaTwoHelpers)]) (parked, arrived, routes)
+        _ -> assertEq "setup (stores, relays on 18748 and 18749)" True False
 
 -- | A contact verified while the relay runtime runs is parked for at once,
 -- not at the loop's next 60 s round (the reconcile nudge).
@@ -464,7 +507,7 @@ testCardSlot = do
                         answer <- answerFirst 1 blockRequest bobCfg
                         writeIORef (asStatusMsg bobSt) ""
                         connectWithCard carolSt [] uri
-                        _ <- waitForStatus carolSt "No relay connected for a request to" 15000
+                        _ <- waitForStatus carolSt "No helper connected for a request to" 15000
                         stillOne <- Map.size <$> readIORef (cfgRequests bobCfg)
                         -- Accept Alice: her pending row becomes accepted through the circuit.
                         writeIORef (cfgRelayOnly bobCfg) False

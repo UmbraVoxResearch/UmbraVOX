@@ -1,7 +1,21 @@
 # Two relays in a row (plan part S5)
 
-**Status: design draft 2 of 2026-12-27. Three reviews are worked in as section 0, which wins over every later section. Nothing
-is built.** Plan: [SIMPLE-START.md](SIMPLE-START.md) section 3;
+**Status: built 2026-12-29** (`Network/LiveRelay/{Extend,TwoRelay}.hs`, `App/RelayRoute.hs`). Section 0 wins over every later
+section; the message table and limits as built are in [LIVE-RELAY.md](LIVE-RELAY.md).
+
+**As built, where it differs from or adds to the design**
+- Both sides share the same relays and one of them is down: another known relay stands first for this dial (proved, never
+  named by a contact, another network); only if there is none, the shared one is used alone and the chat says so.
+- A refusal by an own relay, other than "full" or no answer, never leads to one relay alone.
+- No own relay is known and the contact names two: refused, with the reason shown.
+- The contact's relay may be the second one also in relay-only mode.
+- Behind a proxy no name is looked up: a number known for the same key, or one relay, said on the Connection page.
+- The accepting side cannot know how many relays the other used; the page says that the other side chose.
+- When a relay is why a contact cannot be reached, the status line says which reason, always.
+- Not built: a target that failed three times refused for a time; PUBLISH through two relays.
+- Residual: our own first relay, or somebody who blocks the way to it, can bring about one relay alone when no third one is
+  known. Success of an EXTEND to a real relay is visible to the asker.
+ Plan: [SIMPLE-START.md](SIMPLE-START.md) section 3;
 present relay: [LIVE-RELAY.md](LIVE-RELAY.md).
 
 ## 0. Settled after the reviews

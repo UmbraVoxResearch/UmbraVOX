@@ -4,7 +4,7 @@
 -- length of at most 'frameMax', then version, code and body.  Both sides
 -- take the other's bytes as hostile.
 --
--- > to the child    0x01 key(32) port(2) limit(4) x 13 HELPERS_ARE
+-- > to the child    0x01 key(32) port(2) limit(4) x 13 n(1) (len(1) own-address) x n HELPERS_ARE
 -- > from the child  0x81 listening
 -- >                 0x82 chats helped today(4)
 -- >                 0x83 not started, reason(1)
@@ -42,12 +42,14 @@ data HelperSettings = HelperSettings
     , hsPort   :: !Word16
     , hsLimits :: !RelayLimits    -- ^ at most 'homeRelayLimits'
     , hsRelays :: ![HelperEntry]  -- ^ relays it may check, at most 'helpersMax'
+    , hsOwn    :: ![ByteString]   -- ^ this computer's public addresses, at most 'ownMax'
     } deriving stock Eq
 
 -- | Never the key.
 instance Show HelperSettings where
     showsPrec _ s = showString "HelperSettings port=" . shows (hsPort s)
         . showString " limits=" . shows (hsLimits s) . showString " relays=" . shows (hsRelays s)
+        . showString " own=" . shows (length (hsOwn s))
 
 data ChildFailure = ChildNotStarted | ChildPortTaken
     deriving stock (Eq, Show, Enum, Bounded)
@@ -60,7 +62,10 @@ data FrameError = BadFrame | OtherProgram
     deriving stock (Eq, Show)
 
 helperVersion :: Word8
-helperVersion = 1
+helperVersion = 2
+
+ownMax :: Int
+ownMax = 4
 
 frameMax :: Int
 frameMax = 4096
@@ -115,7 +120,23 @@ encodeSettings :: HelperSettings -> ByteString
 encodeSettings s = frame 0x01 (BS.concat
     [ hsKey s, be 2 (fromIntegral (hsPort s))
     , BS.concat (map (be 4 . min 0xffffffff) (limitWords (hsLimits s)))
+    , encodeOwn (take ownMax (hsOwn s))
     , encodeRelayMsg (HelpersAre (take helpersMax (hsRelays s))) ])
+
+encodeOwn :: [ByteString] -> ByteString
+encodeOwn own = BS.concat (be 1 (length own) : [ be 1 (BS.length a) <> a | a <- own ])
+
+-- | The addresses and what follows them.
+decodeOwn :: ByteString -> Maybe ([ByteString], ByteString)
+decodeOwn bs = BS.uncons bs >>= \(n, rest) ->
+    if fromIntegral n <= ownMax then addresses (fromIntegral n :: Int) rest else Nothing
+  where
+    addresses 0 rest = Just ([], rest)
+    addresses n rest = BS.uncons rest >>= \(len, more) ->
+        let (a, after) = BS.splitAt (fromIntegral len) more
+        in if len `elem` [4, 16] && BS.length a == fromIntegral len
+            then (\(as, end) -> (a : as, end)) <$> addresses (n - 1) after
+            else Nothing
 
 decodeSettings :: ByteString -> Either FrameError HelperSettings
 decodeSettings payload = open payload >>= \(code, body) ->
@@ -125,13 +146,14 @@ settings :: ByteString -> Maybe HelperSettings
 settings body = do
     let (key, afterKey) = BS.splitAt 32 body
         (port, afterPort) = BS.splitAt 2 afterKey
-        (limits, relays) = BS.splitAt 52 afterPort
+        (limits, afterLimits) = BS.splitAt 52 afterPort
         number = fromIntegral (unbe port)
     lowered <- loweredLimits [ unbe (BS.take 4 (BS.drop (4 * x) limits)) | x <- [0 .. 12] ]
+    (own, relays) <- decodeOwn afterLimits
     case decodeRelayMsg relays of
         Just (HelpersAre entries)
             | BS.length key == 32 && BS.length limits == 52 && userPortOk (fromIntegral number) ->
-                Just (HelperSettings key number lowered entries)
+                Just (HelperSettings key number lowered entries own)
         _ -> Nothing
 
 -- | The whole frame.

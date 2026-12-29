@@ -69,11 +69,12 @@ the usual kind; that matters only once such a computer exists.
 
 ## Who can see what
 
-- **UmbraVOX.** With a direct connection the other person sees your internet address. Through a relay they do not, but the
-  relay does, and it sees when you are connected. It cannot read messages. The [user guide](USER-GUIDE.md) shows each case.
+- **UmbraVOX.** With a direct connection the other person sees your internet address. Through relays they do not. The app
+  normally uses two in a row, yours and theirs: yours sees your address, theirs sees theirs, neither alone sees both. With
+  only one it sees both, and the chat says so. Relays see when you are connected. They cannot read messages. The [user guide](USER-GUIDE.md) shows each case.
 - **Briar** goes over Tor on the Internet, and **Session** sends through three nodes, so that no single machine sees both
   your address and whom you write to [13][11]. **SimpleX** forwards messages through a second relay for the same purpose
-  [18]. UmbraVOX has nothing like this built in.
+  [18]. UmbraVOX's two relays serve the same purpose, but there are few of them yet, and it does not route over Tor by itself.
 - **Programs with an operator's servers** can keep the content from the operator, but the operator can still see that you
   use the service, and depending on the program with whom.
 

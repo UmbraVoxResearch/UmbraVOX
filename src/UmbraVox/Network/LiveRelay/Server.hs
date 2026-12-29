@@ -3,8 +3,10 @@
 {-# LANGUAGE LambdaCase #-}
 -- | Live relay server (protocol 2).
 --
--- It never dials an address a client names; for REACH it dials the source
--- address of the asking connection ("UmbraVox.Network.LiveRelay.Reach").  It
+-- For REACH it dials the source address of the asking connection
+-- ("UmbraVox.Network.LiveRelay.Reach").  The one address a client may name is
+-- that of another relay (EXTEND, "UmbraVox.Network.LiveRelay.Extend"): public
+-- only, and it forwards there only after that relay proved the named key.  It
 -- stores no data of a client (PUBLISH: a record goes to the stem of the
 -- relay's own DHT node, D22-08) and logs no addresses.  A client parks one connection with a
 -- list of rendezvous ids (PARK).  Another joins one of them (CONNECT); the
@@ -34,6 +36,9 @@ module UmbraVox.Network.LiveRelay.Server
     , setRelayDHT
     , setRelayClock
     , setReachRule
+    , setExtendRule
+    , setOwnAddresses
+    , relayTransitCounts
     , listRelayHelper
     , unlistRelayHelper
     , relayServerKey
@@ -52,6 +57,7 @@ module UmbraVox.Network.LiveRelay.Server
     ) where
 
 import Control.Concurrent (ThreadId, forkIO, forkIOWithUnmask, killThread)
+import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Control.Concurrent.STM
 import Control.Exception (SomeException, finally, mask, mask_, try)
 import Control.Monad (unless, void, when)
@@ -77,7 +83,9 @@ import UmbraVox.Crypto.Random (randomBytes)
 import UmbraVox.Network.DHT (DHTState(..), clientRecord, publishForClient)
 import UmbraVox.Network.DHT.Stem (admitSource, stemNow)
 import UmbraVox.Network.DHT.Transport (DHTNodeIdentity(..))
-import UmbraVox.Network.DialBack (CheckBounds(..))
+import UmbraVox.Network.DialBack (CheckBounds(..), rawHost)
+import UmbraVox.Network.LiveRelay.Circuit (circuitOf)
+import UmbraVox.Network.LiveRelay.Extend
 import UmbraVox.Network.LiveRelay.Meeting
 import UmbraVox.Network.LiveRelay.Places
 import UmbraVox.Network.LiveRelay.Protocol
@@ -123,6 +131,13 @@ data RelayLimits = RelayLimits
       -- connections already parked
     , rlSpareDescriptors    :: !Int
       -- ^ open files left for the rest of the process
+    , rlExtendsTotal        :: !Int  -- ^ circuits to a second relay, being opened or open
+    , rlExtendsPerSource    :: !Int
+    , rlExtendsPerTarget    :: !Int  -- ^ of one source to one target network
+    , rlExtendPace          :: !Pace -- ^ EXTEND of one source ('messagesAMinute')
+    , rlExtendDeadlineUs    :: !Int  -- ^ every failure behind this relay is answered then
+    , rlTransitTotal        :: !Int  -- ^ TRANSIT circuits from other relays
+    , rlTransitPerRelay     :: !Int  -- ^ of one relay address (IPv4, IPv6 \/48)
     } deriving stock (Eq, Show)
 
 -- | Defaults for text chat (doc/recovery/LIVE-RELAY.md, "Limits").
@@ -157,6 +172,13 @@ defaultRelayLimits = RelayLimits
     , rlHandshakePace       = Nothing
     , rlHomeRules           = False
     , rlSpareDescriptors    = spareDescriptors
+    , rlExtendsTotal        = 256
+    , rlExtendsPerSource    = 24
+    , rlExtendsPerTarget    = 8
+    , rlExtendPace          = messagesAMinute 30 30
+    , rlExtendDeadlineUs    = 8 * 1000000
+    , rlTransitTotal        = 256
+    , rlTransitPerRelay     = 64
     }
 
 -- | What one message or connection costs in a pace of 'messagesAMinute'.
@@ -188,6 +210,12 @@ homeRelayLimits = defaultRelayLimits
     , rlHomeRules           = True
     -- The helper process has little else open; 256 is a common limit.
     , rlSpareDescriptors    = 64
+    , rlExtendsTotal        = 16
+    , rlExtendsPerSource    = 6
+    , rlExtendsPerTarget    = 4
+    , rlExtendPace          = messagesAMinute 10 10
+    , rlTransitTotal        = 32
+    , rlTransitPerRelay     = 16
     }
 
 -- | Bound on publishing one record: below the client's answer bound.
@@ -253,6 +281,11 @@ data RelayServer = RelayServer
     , rsShakes    :: !(IORef (Map.Map ByteString Bucket))  -- ^ handshake pace by source
     , rsParkedBy  :: !(TVar (Map.Map ByteString Int))  -- ^ parked connections by source
     , rsCircuitsBy :: !(TVar (Map.Map ByteString Int))  -- ^ open circuits by source
+    , rsExtends    :: !(TVar Slots)   -- ^ by source, and by source and target
+    , rsTransits   :: !(TVar Slots)   -- ^ by relay address
+    , rsExtendPace :: !(IORef (Map.Map ByteString Bucket))
+    , rsExtendRule :: !(IORef ExtendRule)
+    , rsOwn        :: !(IORef (IO [ByteString]))  -- ^ this computer's public addresses
     }
 
 -- | A relay.  @helpers@ lists the other relays HELPERS may name.
@@ -268,6 +301,8 @@ newRelayServer ident limits0 helpers = do
         <*> newTVarIO Map.empty <*> newIORef (pure Nothing) <*> randomBytes 32
         <*> newReach <*> newIORef getMonotonicTime <*> newIORef Nothing <*> newIORef noDayUse
         <*> newIORef (0, 0) <*> newIORef Map.empty <*> newTVarIO Map.empty <*> newTVarIO Map.empty
+        <*> newTVarIO noSlots <*> newTVarIO noSlots <*> newIORef Map.empty
+        <*> newIORef defaultExtendRule <*> newIORef (pure [])
 
 -- | Say where this relay's DHT node is, asked at each publication; without
 -- one (the default) every publication is refused.
@@ -281,6 +316,20 @@ setRelayClock rs = writeIORef (rsClock rs)
 -- | Replace which addresses REACH dials ('publicAddress'; tests only).
 setReachRule :: RelayServer -> (ByteString -> Bool) -> IO ()
 setReachRule = setAddressRule . rsReach
+
+-- | Replace which addresses EXTEND dials ('defaultExtendRule'; tests only).
+setExtendRule :: RelayServer -> ExtendRule -> IO ()
+setExtendRule rs = writeIORef (rsExtendRule rs)
+
+-- | Say which addresses are this computer's own, asked at each EXTEND; behind
+-- a router the connection itself does not show them.
+setOwnAddresses :: RelayServer -> IO [ByteString] -> IO ()
+setOwnAddresses rs = writeIORef (rsOwn rs)
+
+-- | (circuits to a second relay, circuits from other relays), for tests and status.
+relayTransitCounts :: RelayServer -> IO (Int, Int)
+relayTransitCounts rs = atomically
+    ((,) <$> (slotsTaken <$> readTVar (rsExtends rs)) <*> (slotsTaken <$> readTVar (rsTransits rs)))
 
 -- | List a helper learnt from another relay, or through REACH.
 listRelayHelper :: RelayServer -> Share -> HelperEntry -> IO ()
@@ -531,11 +580,12 @@ turnAway rs source = do
     now <- relayNow rs
     day <- dayState (openDay (rsLimits rs)) now source <$> readIORef (rsDay rs)
     if day == Stopped then pure (Just "day spent") else do
-        room <- maybe (pure True) (handshakeRoom rs now source) (rlHandshakePace (rsLimits rs))
+        room <- maybe (pure True) (paceRoom (rsShakes rs) now source) (rlHandshakePace (rsLimits rs))
         pure (if room then Nothing else Just "too many handshakes")
 
-handshakeRoom :: RelayServer -> Double -> ByteString -> Pace -> IO Bool
-handshakeRoom rs now source pace = atomicModifyIORef' (rsShakes rs) $ \held ->
+-- | One more event of @source@ in a pace of 'messagesAMinute'.
+paceRoom :: IORef (Map.Map ByteString Bucket) -> Double -> ByteString -> Pace -> IO Bool
+paceRoom table now source pace = atomicModifyIORef' table $ \held ->
     let (bucket, wait) = takeBytes pace now eventCost (Map.findWithDefault Nothing source held)
     in if wait > 0 then (held, False) else (Map.insert source bucket (forgetFull now held), True)
 
@@ -561,12 +611,18 @@ placed rs addr source t = do
                     (place, ps) <- identifyPlace lim addr <$> readTVar (rsPlaces rs)
                     writeTVar (rsPlaces rs) ps
                     writeTVar placeVar place
-            admittedConnection rs (metered rs source t) identified `finally` atomically (do
+            let serve = dispatch rs identified
+                from = sourceName (rsLimits rs) (anyInfo t)
+            admittedConnection rs (metered rs source t) from serve `finally` atomically (do
                 place <- readTVar placeVar
                 modifyTVar' (rsPlaces rs) (releasePlace addr place))
 
-admittedConnection :: RelayServer -> AnyTransport -> IO () -> IO ()
-admittedConnection rs t identified = mask $ \restore -> do
+-- | What a connection does with its first message.
+type Serve = Peer -> AnyTransport -> ByteString -> FirstMessage -> IO ()
+
+-- | @from@ is the source name its limits count under.
+admittedConnection :: RelayServer -> AnyTransport -> String -> Serve -> IO ()
+admittedConnection rs t from serve = mask $ \restore -> do
     entry <- register rs (anyShutdown t)
     case entry of
         Nothing -> anyRefuse t
@@ -575,39 +631,50 @@ admittedConnection rs t identified = mask $ \restore -> do
   where
     closeQuietly = void (try (anyClose t) :: IO (Either SomeException ()))
     guarded conn = do
-        r <- try (session rs conn t identified)
+        r <- try (session rs conn t from serve)
         case r of
             Left (e :: SomeException) ->
                 noteClose rs ("exception: " ++ takeWhile (/= '\n') (show e))
             Right () -> pure ()
 
 -- | Handshake and first message, then what it asks for.
-session :: RelayServer -> Conn -> AnyTransport -> IO () -> IO ()
-session rs conn t identified = do
+session :: RelayServer -> Conn -> AnyTransport -> String -> Serve -> IO ()
+session rs conn t from serve = do
     let ident = rsIdentity rs
     mHs <- noiseHandshakeResponderWith relayPrologue (niSecret ident) (niPublic ident) t
     case mHs of
         Nothing -> noteClose rs "handshake failed"
         Just (ns, key) -> do
             ch <- newChannel t ns
-            me <- Peer conn ch Nothing <$> sourceTag rs (sourceName (rsLimits rs) (anyInfo t))
+            me <- Peer conn ch Nothing <$> sourceTag rs from
             (recvFirstMsg ch >>= \case
                 Nothing -> noteClose rs "first message unreadable"
-                Just first -> dispatch rs me t key identified first)
+                Just first -> serve me t key first)
                 `finally` closeChannel ch
 
-dispatch :: RelayServer -> Peer -> AnyTransport -> ByteString -> IO () -> FirstMessage -> IO ()
-dispatch rs me t key identified first = case first of
-    FirstMessage (Connect ids) -> serveJoin rs me identified ids
-    FirstMessage (Park ids) -> serveParker rs me identified ids
-    FirstMessage (Accept token) -> serveAccept rs me identified token
-    FirstMessage (Publish value) -> do
-        setDeadline (prConn me) (2 * rlFirstMessageSeconds (rsLimits rs))
-        publish rs (prChannel me) (anyInfo t) value
-    FirstMessage (Reach listMe port) -> serveReach rs me t key listMe port
-    FirstMessage _ -> refuse me RefuseProtocol
+dispatch :: RelayServer -> IO () -> Serve
+dispatch rs identified me t key = \case
+    FirstMessage m -> firstRequest rs identified me t key m
     Unreadable -> refuse me RefuseProtocol
     OtherVersion -> refuse me RefuseVersion
+
+firstRequest :: RelayServer -> IO () -> Peer -> AnyTransport -> ByteString -> RelayMsg -> IO ()
+firstRequest rs identified me t key = \case
+    Connect ids -> serveJoin rs me identified ids
+    Park ids -> serveParker rs me identified ids
+    Accept token -> serveAccept rs me identified token
+    Extend target -> serveExtend rs me identified t target
+    Transit -> serveTransit rs me identified t
+    other -> askedRequest rs me t key other
+
+-- | The requests that end with one answer.
+askedRequest :: RelayServer -> Peer -> AnyTransport -> ByteString -> RelayMsg -> IO ()
+askedRequest rs me t key = \case
+    Publish value -> do
+        setDeadline (prConn me) (2 * rlFirstMessageSeconds (rsLimits rs))
+        publish rs (prChannel me) (anyInfo t) value
+    Reach listMe port -> serveReach rs me t key listMe port
+    _ -> refuse me RefuseProtocol
 
 refuse :: Peer -> RefuseReason -> IO ()
 refuse me why = void (sendMsg (prChannel me) (Refused why))
@@ -920,6 +987,139 @@ dayOf :: RelayServer -> ByteString -> IO DayState
 dayOf rs source = do
     now <- relayNow rs
     dayState (rlDayBytes (rsLimits rs)) now source <$> readIORef (rsDay rs)
+
+------------------------------------------------------------------------
+-- The first of two relays
+------------------------------------------------------------------------
+
+-- | EXTEND: check the limits (answered at once), then open the circuit to the
+-- second relay.  Everything behind the limits fails with one answer at one
+-- time, so that the client cannot probe addresses through this relay.
+serveExtend :: RelayServer -> Peer -> IO () -> AnyTransport -> ExtendTarget -> IO ()
+serveExtend rs me identified t target = do
+    let lim = rsLimits rs
+    targetTag <- sourceTag rs (targetName target)
+    now <- relayNow rs
+    day <- dayOf rs (prSource me)
+    paced_ <- paceRoom (rsExtendPace rs) now (prSource me) (rlExtendPace lim)
+    let keys = [ (prSource me, rlExtendsPerSource lim)
+               , (prSource me <> targetTag, rlExtendsPerTarget lim) ]
+    mask $ \restore -> do
+        held <- if day == Open && paced_
+            then atomically (takeIn (rsExtends rs) (rlExtendsTotal lim) keys)
+            else pure False
+        if not held then restore (refuse me RefuseQuota) else
+            restore (extend rs me identified t target)
+                `finally` atomically (modifyTVar' (rsExtends rs) (releaseSlots (map fst keys)))
+
+-- | What a target counts under: its network, as a second relay counts us.
+targetName :: ExtendTarget -> String
+targetName target = publishSource (rawHost (etAddress target) ++ ":0")
+
+takeIn :: TVar Slots -> Int -> [(ByteString, Int)] -> STM Bool
+takeIn var total keys = readTVar var >>= \slots -> case takeSlots total keys slots of
+    Nothing -> pure False
+    Just taken -> writeTVar var taken >> pure True
+
+extend :: RelayServer -> Peer -> IO () -> AnyTransport -> ExtendTarget -> IO ()
+extend rs me identified t target = do
+    let lim = rsLimits rs
+        us = rlExtendDeadlineUs lim
+    setDeadline (prConn me) (us `div` 1000000 + rlFirstMessageSeconds lim)
+    start <- getMonotonicTime
+    allowed <- allowedExtend rs t target
+    outTag <- sourceTag rs (sourceName lim (rawHost (etAddress target) ++ ":0"))
+    withUndo $ \undo -> do
+        opened <- if allowed
+            then timeout us (trySync (dialTransit (dialHooks rs outTag) undo target))
+            else pure Nothing
+        case opened of
+            Just (Right (Just (ch, conn))) -> extended rs me identified (Peer conn ch Nothing outTag)
+            _ -> do
+                end <- getMonotonicTime
+                pause rs (fromIntegral us / 1000000 - (end - start))
+                refuse me RefuseUnavailable
+
+allowedExtend :: RelayServer -> AnyTransport -> ExtendTarget -> IO Bool
+allowedExtend rs t target = do
+    rule <- readIORef (rsExtendRule rs)
+    told <- readIORef (rsOwn rs) >>= id
+    local <- anyLocalAddress t
+    pure (allowedTarget rule (relayServerKey rs) (maybe told (: told) local) target)
+
+-- | An outgoing connection is counted, limited and swept like an incoming one.
+dialHooks :: RelayServer -> ByteString -> DialHooks Conn
+dialHooks rs outTag = DialHooks
+    { dhPlace = \name -> do
+        let lim = rlPlaces (rsLimits rs)
+        atomically $ readTVar (rsPlaces rs) >>= \ps -> case takePlace lim name ps of
+            Nothing -> pure Nothing
+            Just taken -> do
+                let (place, ps') = identifyPlace lim name taken
+                writeTVar (rsPlaces rs) ps'
+                pure (Just (atomically (modifyTVar' (rsPlaces rs) (releasePlace name place))))
+    , dhMeter = metered rs outTag
+    , dhRegister = \shut -> fmap drop_ <$> register rs shut
+    }
+  where
+    drop_ (key, conn) = (conn, atomically (modifyTVar' (rsOpen rs) (Map.delete key)))
+
+-- | Tell the client, then forward both ways.  A second thread reads the
+-- second relay; it has ended before that channel is closed.
+extended :: RelayServer -> Peer -> IO () -> Peer -> IO ()
+extended rs me identified out = do
+    let lim = rsLimits rs
+    link <- Link <$> newIORef (rlCircuitBytes lim) <*> (getMonotonicTime >>= newIORef)
+        <*> newIORef Nothing
+    mapM_ (limitCircuit lim link . prConn) [me, out]
+    sent <- sendMsg (prChannel me) Extended
+    when sent $ do
+        identified
+        noteHelped rs
+        done <- newEmptyMVar
+        mask $ \restore -> do
+            void $ forkIOWithUnmask $ \unmask ->
+                unmask (forward rs link out me) `finally` putMVar done ()
+            restore (forward rs link me out) `finally` takeMVar done
+
+------------------------------------------------------------------------
+-- The second of two relays
+------------------------------------------------------------------------
+
+-- | TRANSIT: a pool of its own by relay address, since all clients of one
+-- relay come from that address.
+serveTransit :: RelayServer -> Peer -> IO () -> AnyTransport -> IO ()
+serveTransit rs me identified t = do
+    let lim = rsLimits rs
+    relay <- sourceTag rs (publishSource (anyInfo t))
+    day <- dayOf rs (prSource me)
+    mask $ \restore -> do
+        held <- if day == Open
+            then atomically (takeIn (rsTransits rs) (rlTransitTotal lim) [(relay, rlTransitPerRelay lim)])
+            else pure False
+        if not held then restore (refuse me RefuseQuota) else
+            restore (transit rs me identified)
+                `finally` atomically (modifyTVar' (rsTransits rs) (releaseSlots [relay]))
+
+-- | The client's own session runs inside DATA, with a first-message bound and
+-- an entry of its own in the table; only that entry limits the circuit.
+transit :: RelayServer -> Peer -> IO () -> IO ()
+transit rs me identified = do
+    identified
+    sent <- sendMsg (prChannel me) TransitOk
+    when sent $ do
+        writeIORef (cnDeadline (prConn me)) Nothing
+        inner <- circuitOf (prChannel me) "transit"
+        admittedConnection rs inner (transitSource me) (transitDispatch rs)
+  where
+    transitSource p = "transit " ++ C8.unpack (prSource p)
+
+-- | Only CONNECT: no third relay, and nothing that parks, dials or publishes.
+transitDispatch :: RelayServer -> Serve
+transitDispatch rs me _ _ = \case
+    FirstMessage (Connect ids) -> serveJoin rs me (pure ()) ids
+    OtherVersion -> refuse me RefuseVersion
+    _ -> refuse me RefuseProtocol
 
 ------------------------------------------------------------------------
 -- Listening service

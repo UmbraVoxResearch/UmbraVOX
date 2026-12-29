@@ -46,6 +46,7 @@ import qualified Data.ByteString.Char8 as C8
 import Data.Char (isSpace)
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.List (dropWhileEnd)
+import Data.Maybe (mapMaybe)
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word64)
 import System.Directory (doesFileExist)
@@ -75,6 +76,8 @@ import UmbraVox.Network.DHT.Transport
 import UmbraVox.Network.LiveRelay.HelperList (parseHelperList)
 import UmbraVox.Network.LiveRelay.Protocol (HelperEntry, RelayEntry(..), renderRelayEntry)
 import UmbraVox.Network.LiveRelay.Server
+import UmbraVox.Network.LiveRelay.TwoRelay (numericAddress)
+import UmbraVox.Network.BootstrapPeers (systemResolver)
 import UmbraVox.Protocol.Encoding (splitOn)
 
 data RelayNodeConfig = RelayNodeConfig
@@ -203,8 +206,18 @@ listenAs :: IO (Maybe DHTState) -> RelayNodeConfig -> [HelperEntry] -> DHTNodeId
 listenAs dht cfg helpers ident = do
     rs <- newRelayServer ident defaultRelayLimits (pure helpers)
     setRelayDHT rs dht
+    ownAddresses (rnHost cfg) >>= setOwnAddresses rs . pure
     r <- startRelayService rs (rnPort cfg)
     pure (fmap (\svc -> (svc, ident)) r)
+
+-- | The addresses of the name this relay is reached by, so that it never
+-- extends to its own network.  Empty without a usable name.
+ownAddresses :: String -> IO [BS.ByteString]
+ownAddresses "<host>" = pure []
+ownAddresses host = case numericAddress host of
+    Just a -> pure [a]
+    Nothing -> either (\(_ :: SomeException) -> []) (mapMaybe numericAddress)
+        <$> try (systemResolver host)
 
 -- | The entry a relay prints and announces.
 relayEntry :: RelayNodeConfig -> DHTNodeIdentity -> RelayEntry

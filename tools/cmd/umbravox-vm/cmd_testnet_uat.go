@@ -581,7 +581,12 @@ func (r *tnRun) uatRelayOn() bool {
 }
 
 func tnRelayed(screen string) bool {
-	return strings.Contains(screen, "via relay") || strings.Contains(screen, uiHelped)
+	for _, mark := range []string{"via relay", uiHelped, uiTwoHelpers, uiAnsweredHelped} {
+		if strings.Contains(screen, mark) {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *tnRun) uatViaRelay(fps map[string]string, mark string) bool {

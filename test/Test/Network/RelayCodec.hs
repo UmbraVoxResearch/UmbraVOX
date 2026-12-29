@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: Apache-2.0
--- | Relay protocol 2 codec: every message, exact lengths, the version byte of
+-- | Relay protocol 3 codec: every message, exact lengths, the version byte of
 -- the first message and the relay's Noise prologue.
 module Test.Network.RelayCodec (runTests) where
 
@@ -19,7 +19,8 @@ import UmbraVox.Network.TransportClass (AnyTransport(..), anyClose)
 runTests :: IO Bool
 runTests = do
     results <- sequence
-        [ testMessages, testConnect, testPark, testFixed, testHelpers, testReach, testFirst, testPrologue ]
+        [ testMessages, testConnect, testPark, testFixed, testHelpers, testReach, testExtend
+        , testFirst, testPrologue ]
     pure (and results)
 
 rid, token, key :: BS.ByteString
@@ -30,6 +31,10 @@ key = BS.replicate 32 0x51
 helper4, helper6 :: HelperEntry
 helper4 = HelperEntry (BS.pack [198, 51, 100, 4]) 7855 key (Just (BS.replicate 32 0x52))
 helper6 = HelperEntry (BS.replicate 16 0x20) 65535 key Nothing
+
+extend4, extend6 :: RelayMsg
+extend4 = Extend (ExtendTarget (BS.pack [198, 51, 100, 4]) 443 key)
+extend6 = Extend (ExtendTarget (BS.replicate 16 0x20) 65535 key)
 
 roundTrips :: RelayMsg -> Bool
 roundTrips m = decodeRelayMsg (encodeRelayMsg m) == Just m
@@ -43,8 +48,9 @@ testMessages = do
                , Park (replicate 16 rid), Park (replicate 240 rid), Parked, Connected
                , Incoming rid token, Accept token, Ping, Pong, Helpers, HelpersAre []
                , HelpersAre [helper4, helper6], HelpersAre (replicate 16 helper6)
+               , Extended, Transit, TransitOk, extend4, extend6
                , Refused RefuseVersion ]
-    a <- assertEq "every protocol 2 message round-trips" [] (filter (not . roundTrips) msgs)
+    a <- assertEq "every protocol 3 message round-trips" [] (filter (not . roundTrips) msgs)
     b <- assertEq "protocol 1 tags and empty INCOMING rejected" True
         (rejected [BS.cons 0x01 rid, BS.pack [0x81, 0, 0, 15, 60], BS.singleton 0x83])
     pure (a && b)
@@ -108,17 +114,30 @@ testReach = do
         , BS.pack [0x85, 1, 5, 1, 2, 3, 4, 5], BS.pack [0x85, 1, 4, 1, 2, 3, 4, 5] ])
     pure (a && b && c)
 
+-- | One size for both families; every cut and any trailing byte refused.
+testExtend :: IO Bool
+testExtend = do
+    let sizes = map (BS.length . encodeRelayMsg) [extend4, extend6]
+    a <- assertEq "EXTEND is 51 bytes for both families" [51, 51] sizes
+    let cuts m = [ BS.take n (encodeRelayMsg m) | n <- [1 .. BS.length (encodeRelayMsg m) - 1] ]
+        longer m = BS.snoc (encodeRelayMsg m) 0
+    b <- assertEq "every cut and a trailing byte refused" True
+        (rejected (concatMap cuts [extend4, extend6] ++ map longer [extend4, extend6, Extended, Transit, TransitOk]))
+    c <- assertEq "port 0 refused" True
+        (rejected [encodeRelayMsg (Extend (ExtendTarget (BS.replicate 16 0x20) 0 key))])
+    pure (a && b && c)
+
 testFirst :: IO Bool
 testFirst = do
     let msg = Connect [rid]
-    a <- assertEq "first message carries version 2" (BS.cons 2 (encodeRelayMsg msg))
+    a <- assertEq "first message carries version 3" (BS.cons 3 (encodeRelayMsg msg))
         (encodeFirstMessage msg)
     b <- assertEq "first message decodes" (FirstMessage msg)
         (decodeFirstMessage (encodeFirstMessage msg))
     c <- assertEq "another version is told apart" [OtherVersion, OtherVersion]
-        (map decodeFirstMessage [BS.cons 1 (encodeRelayMsg msg), BS.singleton 3])
+        (map decodeFirstMessage [BS.cons 2 (encodeRelayMsg msg), BS.singleton 4])
     d <- assertEq "empty or malformed" [Unreadable, Unreadable, Unreadable]
-        (map decodeFirstMessage [BS.empty, BS.singleton 2, BS.pack [2, 0x7F]])
+        (map decodeFirstMessage [BS.empty, BS.singleton 3, BS.pack [3, 0x7F]])
     pure (a && b && c && d)
 
 -- | The relay prologue on both sides completes; on one side only it fails.

@@ -265,7 +265,11 @@ func (r *tnRun) importStartsNothing(link string) bool {
 // relayDialsNobody (UAT-19): r1's connection attempts are counted from
 // before any client uses it. relayFailures reads the count.
 func (r *tnRun) relayDialsNobody() bool {
-	script, err := testnet.CounterScript("uat-relayout", "r1", testnet.RuleSYN)
+	// Connections to r2's relay port are the first of two helpers reaching
+	// the second; anything else is r1 dialling for a user.
+	r2 := tnClientAddr["r2"]
+	script, err := testnet.CounterScript("uat-relayout", "r1",
+		"ip daddr ne "+r2+" "+testnet.RuleSYN, "ip daddr "+r2+" tcp dport ne 7855 "+testnet.RuleSYN)
 	return r.step("the counter of r1's own connections", err) &&
 		r.expectCtl(r.net, "count the connections r1 opens", script, 0, 30*time.Second)
 }
@@ -281,8 +285,8 @@ func (r *tnRun) noSharedRelay(fps map[string]string) bool {
 	t := r.terms["b1"]
 	return r.restartApp("b1", "conf_set relays '"+other+"'") &&
 		r.step("b1 (no relay in common) opens its chat with c1", openChat(t, fps["c1"])) &&
-		r.step("b1 says c1 waits only at relays it has not configured",
-			t.WaitText("you have not configured", time.Minute))
+		r.step("b1 says its own helper does not answer",
+			t.WaitText("Your helper does not answer", time.Minute))
 }
 
 // otherRelayIdentity: r1 comes back with another key; b1 keeps the pinned
@@ -323,12 +327,12 @@ func tnExpectDiffers(got, old string) error {
 func (r *tnRun) noOpenProxy() bool {
 	ask := fmt.Sprintf("timeout 5 bash -c 'exec 3<>/dev/tcp/%s/7855; printf \"CONNECT %s:7853 HTTP/1.1\\r\\n\\r\\n\" >&3; "+
 		"sleep 3'; true", tnClientAddr["r1"], tnClientAddr["r2"])
-	own := fmt.Sprintf("timeout 3 bash -c 'exec 3<>/dev/tcp/%s/7855'; true", tnClientAddr["r2"])
+	own := fmt.Sprintf("timeout 3 bash -c 'exec 3<>/dev/tcp/%s/7855'; true", testnet.DNSAddr)
 	if !r.expectCtl(r.clients["b1"], "b1 asks r1 to connect to a third host", ask, 0, 30*time.Second) {
 		return false
 	}
 	time.Sleep(3 * time.Second)
-	return r.countStep("uat-relayout", "r1 opened no connection since it started serving", false) &&
+	return r.countStep("uat-relayout", "r1 opened no connection but to the second relay since it started serving", false) &&
 		r.expectCtl(r.clients["r1"], "r1's host opens one connection itself (control)", own, 0, 30*time.Second) &&
 		r.countStep("uat-relayout", "the counter sees r1's own connection (control)", true)
 }
@@ -339,6 +343,7 @@ func (r *tnRun) relayFailover(first, second string, fps map[string]string) bool 
 	return r.restartApp("b1", "conf_set relays '"+first+","+second+"'") &&
 		r.expectCtl(r.clients["r1"], "r1 stops", "app_stop", 0, time.Minute) &&
 		r.relayChat("b1", "c1", fps["c1"], "failover") &&
+		r.step("failover: the chat goes through one helper", r.terms["b1"].WaitText(uiHelped, time.Minute)) &&
 		r.expectCtlFails(r.clients["b1"], "r1's relay port is closed",
 			testnet.UATPortScript(tnClientAddr["r1"], 7855), testnet.UATPortRefused, 30*time.Second)
 }

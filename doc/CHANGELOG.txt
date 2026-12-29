@@ -1,4 +1,9 @@
 Interface round (2026-12-25; UNRELEASED)
+- A connection through helpers now goes through two in a row, yours and your
+  contact's, so that neither alone sees both internet addresses. The chat shows
+  [2 helpers], or [1 helper] when only one could be used. If a helper is why a
+  contact cannot be reached, the status line says why. Helpers and apps of
+  earlier builds need an update.
 - The secrets that renew a chat, and the one-time keys of a new connection, are
   drawn right after new randomness from the operating system. The check at the
   end of a handshake has a key of its own. Both sides need this version.

@@ -333,7 +333,7 @@ keepRunning h tag key = do
         noteHelperKey (nkSecret key)
         -- A changed list alone restarts nothing: it is taken at the next start.
         checks <- mmChecks <$> readIORef (hgMem h)
-        startHelper (hgHelper h) (HelperSettings (nkSecret key) (nkPort key) homeRelayLimits checks)
+        startHelper (hgHelper h) (HelperSettings (nkSecret key) (nkPort key) homeRelayLimits checks [nkAddress key])
         modifyMem h (\m -> m { mmRunning = Just wanted, mmByHand = False, mmBegun = True, mmListed = Nothing
                              , mmUnreachable = False })
         now <- enNow (hgEnv h)
@@ -422,7 +422,7 @@ probe h entry port = do
     keysOf secret >>= \case
         Nothing -> pure Nothing
         Just keys -> bracket (newHelper (enHelper (hgEnv h))) stopHelper $ \temporary -> do
-            startHelper temporary (HelperSettings secret port homeRelayLimits [])
+            startHelper temporary (HelperSettings secret port homeRelayLimits [] [])
             up <- listens temporary
             if not up then pure Nothing else
                 either (const Nothing) id <$> enReach (hgEnv h) entry keys False port

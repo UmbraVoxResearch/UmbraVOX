@@ -7,12 +7,26 @@
 module UmbraVox.Network.TransportClass
     ( TransportHandle(..)
     , AnyTransport(..)
+    , HelperRoute(..), OneWhy(..), anyHelperRoute
     , anySend, anyRecv, anyClose, anyShutdown, anyRefuse, anyInfo, anyPeerAddress, anyLocalAddress
     ) where
 
 import Control.Exception (SomeException, try)
 import Control.Monad (void)
 import Data.ByteString (ByteString)
+
+-- | How many helpers carry a connection that this side joined.
+data HelperRoute
+    = ViaTwoHelpers
+    | ViaOneHelper !OneWhy
+    deriving stock (Eq, Show)
+
+-- | Why one helper only.
+data OneWhy
+    = OnlyHelper       -- ^ no other helper is known
+    | NameBehindProxy  -- ^ the contact's helper is a name, which is not looked up behind a proxy
+    | OtherDown        -- ^ the other helpers did not answer
+    deriving stock (Eq, Show)
 
 -- | Abstract transport interface.
 class TransportHandle t where
@@ -44,6 +58,11 @@ class TransportHandle t where
     thLocalAddress :: t -> IO (Maybe ByteString)
     thLocalAddress _ = pure Nothing
 
+    -- | The helpers of a connection this side joined; 'Nothing' for any
+    -- other, an accepted circuit included.
+    thHelperRoute :: t -> Maybe HelperRoute
+    thHelperRoute _ = Nothing
+
 -- | Existential wrapper for polymorphic transport usage.
 data AnyTransport = forall t. TransportHandle t => AnyTransport t
 
@@ -73,6 +92,9 @@ anyPeerAddress (AnyTransport t) = thPeerAddress t
 
 anyLocalAddress :: AnyTransport -> IO (Maybe ByteString)
 anyLocalAddress (AnyTransport t) = thLocalAddress t
+
+anyHelperRoute :: AnyTransport -> Maybe HelperRoute
+anyHelperRoute (AnyTransport t) = thHelperRoute t
 
 anyInfo :: AnyTransport -> String
 anyInfo (AnyTransport t) = thInfo t

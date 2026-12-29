@@ -5,6 +5,7 @@ module UmbraVox.TUI.ConnectionScreen
     , clickMark
     ) where
 
+import Control.Monad (when)
 import Data.IORef (readIORef, writeIORef)
 
 import UmbraVox.App.Connection
@@ -16,7 +17,7 @@ import UmbraVox.TUI.HelpScreen (helpSection, openAdvanced)
 import UmbraVox.TUI.PasteInvite (takeCodeText)
 import UmbraVox.TUI.RuntimeRelay (applyRelaySetting)
 import UmbraVox.TUI.RuntimeNetwork (getOrCreateIdentity)
-import UmbraVox.Network.TransportClass (anyInfo)
+import UmbraVox.Network.TransportClass (anyHelperRoute, anyInfo)
 import UmbraVox.TUI.Types
 
 chatNow :: AppState -> IO ChatNow
@@ -26,7 +27,7 @@ chatNow st = syncComposer st >>= \case
         status <- readIORef (siStatus si)
         pure $ case (status, anyInfo <$> siTransport si) of
             (Online, Just info)
-                | take 6 info == "relay:" -> ChatHelped
+                | take 6 info == "relay:" -> relayedChat (siTransport si >>= anyHelperRoute)
                 | take 6 info == "proxy:" -> NoChat  -- the proxy line says it
                 | otherwise -> ChatDirect
             (Offline, _) -> ChatDown
@@ -57,6 +58,10 @@ nameOwn st = do
 -- | A click on the separator opens the page when the shown chat is carried
 -- by a helper.
 clickMark :: AppState -> IO ()
-clickMark st = chatNow st >>= \case
-    ChatHelped -> openConnection st
-    _ -> pure ()
+clickMark st = chatNow st >>= \now -> when (helped now) (openConnection st)
+  where
+    helped = \case
+        ChatTwo -> True
+        ChatOne _ -> True
+        ChatAnswered -> True
+        _ -> False

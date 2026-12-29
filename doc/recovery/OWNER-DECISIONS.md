@@ -132,6 +132,7 @@ experts); the owner can reverse any of them.
 | L22-36 | A helper is listed at its user's own pair of relays only while no other relay is known; otherwise a network that begins with one server would never list a helper. As soon as another one is known, only that is used. |
 | L22-37 | When the own relay has failed for 3 hours (counted from the first failure, also across restarts) and the standby serves, the standby takes its place and a new standby is chosen: at most once in 24 hours and twice in 30 days, so that one of the three changes is left for both being away. The first choice of a relay no longer counts toward these limits. |
 | L22-38 | Healing keys and handshake ephemerals are drawn after a fresh reseed from the operating system; the handshake's confirmation MAC has its own HKDF key; the bundle version is 6, so that an older build is refused plainly and not as a possible attack |
+| L22-39 | Two relays in a row: before one relay is used alone (D25-100) another known one stands first for this dial; no own relay and a contact who names two: refused; the contact's relay may be the second one in relay-only mode too; relay protocol version 3 with the old prologue |
 
 ## Owner answers after the owner's own test (2026-12-25)
 
@@ -236,6 +237,9 @@ The owner tried the app (an old build, 544894a6) and answered prompted questions
 | D25-95 | The question whether to help offers "Help everyone" (set) and "Off". Replaces the three choices of D25-70 and D25-81. Under Advanced: "Help only people I give a code", unlisted, with "Copy entry code" and what it shows to whom. Contacts are never told of the helper by the app. Reason: a helper cannot tell contacts from others. |
 | D25-96 | The message of D25-93 also says: "It does not show your name or your messages. You can change this in Settings. If you switch it off later, others may still remember the address." |
 | D25-97 | A new F* specification describes the continuous post-quantum renewal; `Spec.DoubleRatchet` and `Spec.SessionState` change only where they no longer match. An expert reviews at high effort before any commit or push of these files. |
+| D25-98 | The message box of an interrupted chat says "Reconnecting: you can send once it is back" while the app tries again, otherwise "Not connected: F4, Reconnect Contacts". |
+| D25-99 | When a helper is why a contact cannot be reached, the status line always says why. |
+| D25-100 | Both people use the same helpers and one is down: connect through the remaining one and say so in the chat. |
 
 ## Owner amendment — simplified production MVP and every-build distributables (APPROVED 2026-12-18)
 

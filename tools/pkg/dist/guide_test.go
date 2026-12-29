@@ -56,7 +56,7 @@ func TestUserGuideOptionNames(t *testing.T) {
 		}
 	}
 	known := map[string]bool{"key": true} // "key = value", the line format
-	for _, k := range captures(`(?:str|int|flag|oneOf)Key "([a-z_]+)"`, readRepo(t, "src/UmbraVox/App/Options.hs")) {
+	for _, k := range captures(`(?:(?:str|int|flag|oneOf)Key|OptionKey) "([a-z_]+)"`, readRepo(t, "src/UmbraVox/App/Options.hs")) {
 		known[k] = true
 	}
 	names := guideNames(readRepo(t, "doc/USER-GUIDE.md"))

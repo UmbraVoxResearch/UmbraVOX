@@ -500,7 +500,7 @@ testPathLabelChanges = do
     -- The next tick, not a fresh screen.
     after <- unwords . screenLines (24, 100) <$> reshot st (24, 100)
     assertEq "the separator follows the transport of the selected chat" (True, True)
-        ("[direct]" `isInfixOf` before, "[1 helper]" `isInfixOf` after)
+        ("[direct]" `isInfixOf` before, "[helper]" `isInfixOf` after)
 
 testSmallHelp :: IO Bool
 testSmallHelp = do
