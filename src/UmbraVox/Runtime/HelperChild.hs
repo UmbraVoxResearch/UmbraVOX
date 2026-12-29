@@ -23,9 +23,10 @@ import System.Posix.Process (exitImmediately)
 
 import UmbraVox.App.CoreDump (applyChildLimits)
 import UmbraVox.Crypto.Random (initCSPRNG)
-import UmbraVox.Network.DHT.Transport (mkNodeIdentity)
+import UmbraVox.Network.DHT.Transport (DHTNodeIdentity(..), mkNodeIdentity)
 import UmbraVox.Network.LiveRelay.Server
 import UmbraVox.Runtime.HelperFrames
+import UmbraVox.Runtime.HelperProve
 
 runHelperChild :: IO ()
 runHelperChild = do
@@ -59,6 +60,7 @@ serve s = do
                     -- A thread of its own: an app that does not read stops
                     -- the reports, never the relay.
                     _ <- forkIO (say Ready >> report rs 0)
+                    _ <- forkIO (proveRelays (defaultProver rs) (niPublic ident) (hsRelays s))
                     awaitEnd
 
 -- | The count, whenever it changed; what could not be sent in time is dropped.

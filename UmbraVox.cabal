@@ -424,6 +424,7 @@ library
       UmbraVox.Runtime.BootstrapSign
       UmbraVox.Runtime.HelperChild
       UmbraVox.Runtime.HelperFrames
+      UmbraVox.Runtime.HelperProve
       UmbraVox.Runtime.RelayNode
       UmbraVox.TUI.RuntimeLan
       UmbraVox.TUI.RuntimeSettings
@@ -768,6 +769,7 @@ test-suite umbravox-test
     Test.App.InstanceLock
     Test.App.HelperChild
     Test.App.Helping
+    Test.App.HelperProve
     Test.TUI.Cover
     Test.TUI.Erase
     Test.App.StartFlow

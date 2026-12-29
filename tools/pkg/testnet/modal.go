@@ -116,7 +116,7 @@ func (t *Term) ContactsMenu(label string) error {
 // contactsMenu is the Contacts menu's index of each item the harness opens
 // (Types.hs allMenuEntries MenuContacts; the same in every profile).
 var contactsMenu = map[string]int{
-	"Add Contact": 5, "Find Nearby": 6, "Contact Requests": 7, "Manage Contacts": 8,
+	"Invite Someone": 0, "Connection": 3, "Add Contact": 5, "Find Nearby": 6, "Contact Requests": 7, "Manage Contacts": 8,
 	"Remove Contact": 10, "Reconnect Contacts": 11,
 	"Blocked Contacts": 9,
 }

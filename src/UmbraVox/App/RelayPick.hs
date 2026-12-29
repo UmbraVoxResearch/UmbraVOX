@@ -10,7 +10,8 @@
 -- never answered soon gives way to the next one of an entry code.
 --
 -- Beside the drawn relay a standby from another network is kept, never one
--- that only a contact or a link named.  It serves while the drawn one fails.
+-- that only a contact or a link named.  It serves while the drawn one fails, and
+-- takes its place when that has lasted for hours.
 --
 -- Times are POSIX seconds.
 module UmbraVox.App.RelayPick
@@ -47,6 +48,7 @@ module UmbraVox.App.RelayPick
     , standbyAfter
     , returnAfter
     , bothAwayAfter
+    , takeoverAfter
     , preferredAge
     , relayStateValid
       -- * Changes
@@ -81,7 +83,7 @@ import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import Data.Char (toLower)
 import Data.List (find, maximumBy, nub, nubBy, sort, sortOn, (\\))
-import Data.Maybe (fromMaybe, isJust, listToMaybe)
+import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe)
 import Data.Ord (Down(..), comparing)
 import Data.Word (Word16, Word64)
 
@@ -204,10 +206,12 @@ maxRelayClaims = 3
 
 -- | The standby serves after this much failing; the drawn relay serves again
 -- after answering this long; both failing this long draws anew.
-standbyAfter, returnAfter, bothAwayAfter :: Word64
+standbyAfter, returnAfter, bothAwayAfter, takeoverAfter, takeoverSeen :: Word64
 standbyAfter = 180
 returnAfter = 600
 bothAwayAfter = 3600
+takeoverAfter = 3 * 3600
+takeoverSeen = 1800
 
 -- | The longest gap between two tries of one run; tries are at most 90 s and
 -- a connect apart.  A run's last try is written once a minute.
@@ -539,6 +543,7 @@ data DrawReason
     | ProvisionalGivesWay
     | NeverAnswered        -- ^ not once since it was drawn
     | BothAway             -- ^ it and the standby
+    | StandbyTakesOver     -- ^ it long, while the standby serves
     | LongAway
     | LifeOver
     | MoreSources
@@ -567,7 +572,11 @@ provisionalCandidates env st = onePerNetwork env [ k | k <- rsKnown st, usable e
 
 -- | At most one draw in 24 hours and three in 30 days.
 drawAllowed :: Word64 -> [Word64] -> Bool
-drawAllowed now draws = within day == 0 && within (30 * day) < 3
+drawAllowed = drawsBelow 3
+
+-- | None within 24 hours and fewer than @most@ within 30 days.
+drawsBelow :: Int -> Word64 -> [Word64] -> Bool
+drawsBelow most now draws = within day == 0 && within (30 * day) < most
   where
     within span' = length (filter (\t -> now < t + span') draws)
 
@@ -599,7 +608,7 @@ pairUp env dice before d = d { dcState = fresh { rsStandby = standby, rsWatch = 
   where
     fresh = dcState d
     own = drawnOf fresh
-    avoid = if dcDrew d == Just BothAway then pairKeys before else []
+    avoid = if dcDrew d `elem` [Just BothAway, Just StandbyTakesOver] then pairKeys before else []
     standby = own >>= \(_, k) -> standbyFor env dice avoid fresh k
     watch
         | fmap (drKey . fst) own /= fmap drKey (rsDrawn before) = noWatch
@@ -652,9 +661,10 @@ reasonToDraw env st d k = listToMaybe
         , (ProvisionalGivesWay, provisional k && not (null (candidates env st)))
         , (NeverAnswered, neverAnswered env st d k)
         , (BothAway, bothAway (envNow env) (rsWatch st))
+        , (StandbyTakesOver, takeoverDue env st d k)
         , (LongAway, maybe False (away (envNow env)) (drFailing d))
         , (LifeOver, envNow env >= drUntil d)
-        , (MoreSources, furtherSources env st k)
+        , (MoreSources, envNow env >= drDrawn d + day && furtherSources env st k)
         ]
     ]
 
@@ -685,9 +695,31 @@ nextEntry env st k = listToMaybe (after ++ before)
     (before, after) = span ((< krKey k) . krKey) (sortOn krKey (otherEntries env st k))
 
 bothAway :: Word64 -> Watch -> Bool
-bothAway now w = waAway w && maybe False long (waOwn w) && maybe False long (waSpare w)
+bothAway now w = waAway w && long (waOwn w) && long (waSpare w)
   where
-    long r = now >= rnSince r + bothAwayAfter && now <= rnLast r + runGap + runGrain
+    long = lasted now bothAwayAfter
+
+-- | Whether a run is this long and still going on.
+lasted :: Word64 -> Word64 -> Maybe Run -> Bool
+lasted now span' = maybe False (\r -> now >= rnSince r + span' && now <= rnLast r + runGap + runGrain)
+
+-- | The standby is to become the own relay: nothing new is drawn, so nothing
+-- further learns of this computer.  One of the three draws of 30 days is left
+-- for 'BothAway'.  The hours count from the stored first failure, so closing
+-- the app does not start them again; now it must have failed for a while too.
+takeoverDue :: Env -> RelayState -> DrawnRelay -> KnownRelay -> Bool
+takeoverDue env st d k = not (provisional k) && waAway w && isNothing (waSpare w)
+    && maybe False long (drFailing d) && lasted (envNow env) takeoverSeen (waOwn w)
+    && isJust (standbyKnown env st)
+    && drawsBelow 2 (envNow env) (rsDraws st)
+  where
+    w = rsWatch st
+    long f = envNow env >= flSince f + takeoverAfter
+
+standbyKnown :: Env -> RelayState -> Maybe KnownRelay
+standbyKnown env st = find fits (rsKnown st)
+  where
+    fits k = rsStandby st == Just (krKey k) && usable env st k
 
 away :: Word64 -> Failing -> Bool
 away now f = now >= flSince f + relayAwayLimit && flDays f >= relayAwayDays
@@ -718,6 +750,7 @@ draw env dice why current st = case picked of
   where
     picked
         | why == NeverAnswered = current >>= nextEntry env st
+        | why == StandbyTakesOver = standbyKnown env st
         | otherwise = pick (dicePick dice) (preferred env (filter other pool))
     pool = case candidates env st of
         [] -> provisionalCandidates env st
@@ -735,14 +768,14 @@ pick :: Word64 -> [a] -> Maybe a
 pick _ [] = Nothing
 pick r xs = listToMaybe (drop (fromIntegral (r `mod` fromIntegral (length xs))) xs)
 
--- | Neither a provisional draw nor one for a relay that never answered is
--- counted.
+-- | The limits are about replacing one that failed: neither the first draw, a provisional one
+-- nor one for a relay that never answered is counted.
 drawnState :: Env -> Dice -> DrawReason -> KnownRelay -> RelayState -> RelayState
 drawnState env dice why k st
     | provisional k || why == NeverAnswered = st { rsDrawn = Just new }
     | otherwise = st
         { rsDrawn = Just new
-        , rsDraws = take maxPastDraws (envNow env : rsDraws st)
+        , rsDraws = if why == FirstDraw then rsDraws st else take maxPastDraws (envNow env : rsDraws st)
         , rsFirstSources = if null (rsFirstSources st) then sourcesKnown env st else rsFirstSources st
         , rsFirstSigners =
             if null (rsFirstSources st) then map hcSigner (rsCodes st) else rsFirstSigners st

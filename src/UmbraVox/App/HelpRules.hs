@@ -28,6 +28,8 @@ module UmbraVox.App.HelpRules
     , decide
     , listingRelays
     , maxListingRelays
+    , checkingRelays
+    , checkEntry
     , Progress(..)
     , helpLine
     , questionLines
@@ -36,10 +38,14 @@ module UmbraVox.App.HelpRules
 
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
+import Data.Bits (shiftR)
 import Data.List (find, nub, sortOn)
 import Data.Word (Word16, Word64, Word8)
 
 import UmbraVox.App.RelayPick (KnownRelay(..), RelaySource(..), RelayState(..), pairKeys)
+import UmbraVox.Identity.HostClass (parseIPv4, parseIPv6)
+import UmbraVox.Network.LiveRelay.Protocol (HelperEntry(..), helpersMax)
+import UmbraVox.Network.LiveRelay.Reach (publicAddress)
 
 data HelpAnswer = Unanswered | HelpEveryone | HelpCode | HelpOff
     deriving stock (Eq, Show, Enum, Bounded)
@@ -209,13 +215,45 @@ maxListingRelays :: Int
 maxListingRelays = 3
 
 -- | Where the helper may ask to be listed: relays not only named by a
--- contact or a link, and none of @excluded@ or of the own pair, since
--- friends could match the address and the person.
-listingRelays :: [ByteString] -> RelayState -> [KnownRelay]
-listingRelays excluded st = take maxListingRelays (sortOn krFirst (filter fits (rsKnown st)))
+-- contact or a link.  @never@: the app's own keys and the relays of the
+-- settings.  @avoid@: contacts' relays.  These and the own pair are left
+-- out, since friends could match the address and the person.  When nothing
+-- else fits, the own pair is used: otherwise a network that begins with one
+-- server never lists a helper.
+listingRelays :: [ByteString] -> [ByteString] -> RelayState -> [KnownRelay]
+listingRelays never avoid st = take maxListingRelays (sortOn krFirst (if null outside then own else outside))
   where
-    barred = excluded ++ pairKeys st ++ rsForbidden st
-    fits k = krKey k `notElem` barred && any (`notElem` [FromContact, FromUser]) (krSources k)
+    fit = [ k | k <- rsKnown st, krKey k `notElem` (never ++ rsForbidden st)
+              , any (`notElem` [FromContact, FromUser]) (krSources k) ]
+    outside = filter (\k -> krKey k `notElem` (avoid ++ pairKeys st)) fit
+    own = filter ((`elem` pairKeys st) . krKey) fit
+
+-- | Neither excluded, forbidden nor one of the own pair.
+unbarred :: [ByteString] -> RelayState -> KnownRelay -> Bool
+unbarred excluded st k = krKey k `notElem` (excluded ++ pairKeys st ++ rsForbidden st)
+
+-- | The relays the helper may check and then name (part E): heard of from
+-- another relay, never named by a contact, a link or the user, and with a
+-- public numeric address.  A name is not looked up.
+checkingRelays :: [ByteString] -> RelayState -> [HelperEntry]
+checkingRelays excluded st =
+    take helpersMax [ e | k <- sortOn krFirst (rsKnown st), fits k, Just e <- [checkEntry k] ]
+  where
+    fits k = unbarred excluded st k && FromRelay `elem` krSources k
+        && all (`notElem` [FromContact, FromUser]) (krSources k)
+
+checkEntry :: KnownRelay -> Maybe HelperEntry
+checkEntry k = do
+    raw <- addressBytes (krHost k)
+    if publicAddress raw then Just (HelperEntry raw (krPort k) (krKey k) Nothing) else Nothing
+
+addressBytes :: String -> Maybe ByteString
+addressBytes host = case (parseIPv4 host, parseIPv6 host) of
+    (Just octets, _) -> Just (BS.pack (map fromIntegral octets))
+    (_, Just groups) -> Just (BS.pack (concatMap pair groups))
+    _ -> Nothing
+  where
+    pair g = [fromIntegral (g `shiftR` 8), fromIntegral g]
 
 data Progress
     = ProgressOff

@@ -31,6 +31,7 @@ module UmbraVox.Network.LiveRelay.Server
     , setRelayClock
     , setReachRule
     , listRelayHelper
+    , unlistRelayHelper
     , relayServerKey
     , serveRelayConnection
     , relayCounts
@@ -254,6 +255,10 @@ listRelayHelper rs share entry = do
     now <- relayNow rs
     let ends = now + fromIntegral (rlHelperEntrySeconds (rsLimits rs))
     listHelper (rsReach rs) share now ends entry
+
+-- | End an entry of 'listRelayHelper' now.
+unlistRelayHelper :: RelayServer -> Share -> ByteString -> IO ()
+unlistRelayHelper rs = unlistHelper (rsReach rs)
 
 relayNow :: RelayServer -> IO Double
 relayNow rs = readIORef (rsClock rs) >>= id

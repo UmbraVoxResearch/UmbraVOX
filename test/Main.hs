@@ -35,6 +35,7 @@ import qualified Test.App.ChangePassphrase as AppChangePassphrase
 import qualified Test.App.InstanceLock as AppInstanceLock
 import qualified Test.App.HelperChild as AppHelperChild
 import qualified Test.App.Helping as AppHelping
+import qualified Test.App.HelperProve as AppHelperProve
 import UmbraVox.Runtime.HelperChild (runHelperChild)
 import qualified Test.App.StartFlow as AppStartFlow
 import qualified Test.Chat.API as ChatAPI
@@ -650,6 +651,7 @@ coreSuites =
     , Suite "live-relay" LiveRelay.runTests
     , Suite "helper-child" AppHelperChild.runTests
     , Suite "helping" AppHelping.runTests
+    , Suite "helper-prove" AppHelperProve.runTests
     , Suite "relay-runtime" RelayRuntime.runTests
     , Suite "relay-announce" RelayAnnounce.runTests
     , Suite "reach-mode" ReachMode.runTests
@@ -850,6 +852,7 @@ coreNetworkSuites =
     , Suite "live-relay" LiveRelay.runTests
     , Suite "helper-child" AppHelperChild.runTests
     , Suite "helping" AppHelping.runTests
+    , Suite "helper-prove" AppHelperProve.runTests
     , Suite "relay-runtime" RelayRuntime.runTests
     , Suite "relay-announce" RelayAnnounce.runTests
     , Suite "reach-mode" ReachMode.runTests

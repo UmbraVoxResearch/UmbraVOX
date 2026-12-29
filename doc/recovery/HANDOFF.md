@@ -261,8 +261,11 @@ child under the package's own loader (`selfCommand`), which part F shows. Limits
 not help; no proxy setting yet (`enProxy`, step 3). The question says "in Settings" but the switch is on F4, Connection: add an entry
 in Settings that opens it (step 6). Several restarts within an hour can use up the 3 reach checks an hour, and the page then says
 "cannot be reached" for a while.
-Next: E (helpers know helpers) with L22-36 and L22-37, then F (`all-servers-gone`, one server), both drafted, not compiled, local:
-`build/test-tmp/step2/{e,f}/` with `notes.md`; then G (router opening).
+Part E (helpers know helpers: `Runtime/HelperProve.hs`; L22-36, L22-37 in `App/{HelpRules,RelayPick}.hs`) is **on `main`**: build
+without warnings, 8 affected suites, the six fast checks and the Go tests passed. A helper learns of new relays to name only at its
+next start. Part F: `./uv vm testnet all-servers-gone` (one server; 8 to 9 hours) is written and has **not been run yet**; it is
+the next lab job. Then G (router opening). Step 3: the proxy is drafted and reviewed, not compiled, local:
+`build/test-tmp/step3/proxy/` with `notes.md`.
 
 Open of A1 to A3: no test times the 3 s bound on Lock and Quit; a relay names no helpers unless `relay_helpers` is set.
 

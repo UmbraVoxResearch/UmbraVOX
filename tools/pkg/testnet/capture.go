@@ -29,7 +29,7 @@ type Packet struct {
 	Src, Dst         string
 	SrcPort, DstPort int
 	Seq              uint32
-	Syn              bool
+	Syn, Ack         bool
 	Payload          []byte
 }
 
@@ -94,7 +94,7 @@ func parseFrame(f []byte) Packet {
 	p.Src, p.Dst = ipText(ip[12:16]), ipText(ip[16:20])
 	p.SrcPort, p.DstPort = int(binary.BigEndian.Uint16(tcp)), int(binary.BigEndian.Uint16(tcp[2:]))
 	p.Seq, p.Payload = binary.BigEndian.Uint32(tcp[4:]), tcp[off:]
-	p.Syn = tcp[13]&0x02 != 0
+	p.Syn, p.Ack = tcp[13]&0x02 != 0, tcp[13]&0x10 != 0
 	return p
 }
 
@@ -119,6 +119,18 @@ func PayloadBytes(packets []Packet, src, dst string, port int) int {
 		}
 	}
 	return n
+}
+
+// Openings counts, per "address:port", the TCP connections src tried to
+// open: its SYN packets without ACK.
+func Openings(packets []Packet, src string) map[string]int {
+	out := map[string]int{}
+	for _, p := range packets {
+		if p.Src == src && p.Syn && !p.Ack {
+			out[fmt.Sprintf("%s:%d", p.Dst, p.DstPort)]++
+		}
+	}
+	return out
 }
 
 // Streams puts the payload of each TCP direction together in sequence

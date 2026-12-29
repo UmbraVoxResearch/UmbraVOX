@@ -118,6 +118,7 @@ lookup-newest
 live-relay
 helper-child
 helping
+helper-prove
 relay-runtime
 own-relay
 relay-announce

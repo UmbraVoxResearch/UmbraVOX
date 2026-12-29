@@ -3,6 +3,9 @@ Interface round (2026-12-25; UNRELEASED)
   after some days of use and only where other computers can reach yours; F4,
   Connection turns it on or off. Under Advanced: only for people you give a
   code. Helping runs as a process of its own, with fixed limits.
+- Helpers tell each other about helpers, after checking that each is what it
+  says. When your helper has failed for 3 hours, the second one takes its
+  place and a new second one is chosen.
 - A helper's entry code can be printed while the helper runs.
 - The app keeps a second helper from another network and changes over when the
   first has not answered for about 3 minutes. Cards name both.

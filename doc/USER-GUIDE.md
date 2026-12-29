@@ -273,8 +273,9 @@ home router.
 can announce a relay.
 
 **Your own relay.** If you set no relay, the app picks one from those it knows
-and keeps it, usually for two to four months, or until it has been unreachable
-for a week. It knows relays from an entry code, from other relays, from the
+and keeps it, usually for two to four months. It keeps a second one from
+another network, which takes over while the first does not answer, and replaces
+it after 3 hours. It knows relays from an entry code, from other relays, from the
 list in 6 and from the cards and contacts you have. A relay named only by a
 card or a contact is used until another one is known. Relays that such a relay
 tells the app about count no more than it does. So **adding a card that

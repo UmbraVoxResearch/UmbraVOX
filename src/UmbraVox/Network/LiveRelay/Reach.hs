@@ -14,6 +14,7 @@ module UmbraVox.Network.LiveRelay.Reach
     , Share(..)
     , shareMax
     , listHelper
+    , unlistHelper
     , helpersNow
     , mixShares
     ) where
@@ -124,6 +125,10 @@ listHelper reach share now until_ entry = modifyMVar_ (rcListed reach) $ \table 
         others = [ k | k <- Map.keys live, fst k == share, k /= name ]
     gone <- if length others >= shareMax then randomSample 1 others else pure []
     pure (Map.insert name (until_, entry) (foldr Map.delete live gone))
+
+-- | Take a helper off the list before its end.
+unlistHelper :: Reach -> Share -> ByteString -> IO ()
+unlistHelper reach share key = modifyMVar_ (rcListed reach) (pure . Map.delete (share, key))
 
 -- | At most 'helpersMax' entries, mixed from the operator's list and the two
 -- shares.

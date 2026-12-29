@@ -552,7 +552,8 @@ func TestMenuItemsMatchSource(t *testing.T) {
 // checkContactsMenu compares the harness's indices with the source's items.
 func checkContactsMenu(t *testing.T, items [][]string, pos map[string]int) {
 	t.Helper()
-	commands := map[string]string{"Add Contact": "CmdAddContact", "Find Nearby": "CmdFindNearby",
+	commands := map[string]string{"Invite Someone": "CmdInvite", "Connection": "CmdConnection",
+		"Add Contact": "CmdAddContact", "Find Nearby": "CmdFindNearby",
 		"Contact Requests": "CmdOpenRequests",
 		"Manage Contacts":  "CmdManageContacts", "Blocked Contacts": "CmdBlockedContacts",
 		"Remove Contact": "CmdRemoveContact", "Reconnect Contacts": "CmdReconnect"}

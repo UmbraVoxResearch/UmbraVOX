@@ -81,3 +81,17 @@ func TestCaptureArgsAndPaste(t *testing.T) {
 		t.Error("a probe that is no plain word was scripted")
 	}
 }
+
+func TestOpenings(t *testing.T) {
+	packets := []Packet{
+		{Src: "a", Dst: "b", DstPort: 7, Syn: true},
+		{Src: "a", Dst: "b", DstPort: 7, Syn: true},
+		{Src: "a", Dst: "c", DstPort: 8, Syn: true, Ack: true},
+		{Src: "a", Dst: "c", DstPort: 8, Ack: true},
+		{Src: "b", Dst: "a", DstPort: 9, Syn: true},
+	}
+	got := Openings(packets, "a")
+	if len(got) != 1 || got["b:7"] != 2 {
+		t.Fatalf("openings %v", got)
+	}
+}

@@ -184,8 +184,8 @@ testDrawnKept = withClient "kept" $ \st -> do
     mapM_ (const (refreshOwnRelayWith (probe True [] asked) cfg)) [1 .. 5 :: Int]
     after <- stateOf st
     used <- map reKey <$> usableRelaysWith (const (pure [])) cfg
-    assertEq "one relay is drawn, kept, counted once and used"
-        (True, first, 1, maybe [] pure first)
+    assertEq "one relay is drawn, kept, not counted and used"
+        (True, first, 0, maybe [] pure first)
         (first /= Nothing, fmap drKey (rsDrawn after), length (rsDraws after), used)
 
 testFailureNeedsNetwork :: IO Bool

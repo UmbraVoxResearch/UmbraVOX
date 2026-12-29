@@ -4,6 +4,7 @@ package testnet
 
 import (
 	"fmt"
+	"net"
 	"slices"
 	"sort"
 	"strings"
@@ -41,10 +42,18 @@ type LAN struct {
 	Name  string // one lower-case letter or short word: "a", "b"
 	Index int    // 1..99: the LAN is 10.77.<Index>.0/24
 	NAT   bool
+	// Prefix replaces 10.77.<Index> on a routed LAN, for a scenario whose
+	// hosts must have addresses that count as public. Nothing leaves the run.
+	Prefix string
 }
 
 // Subnet returns the first three octets of the LAN.
-func (l LAN) Subnet() string { return fmt.Sprintf("10.77.%d", l.Index) }
+func (l LAN) Subnet() string {
+	if l.Prefix != "" {
+		return l.Prefix
+	}
+	return fmt.Sprintf("10.77.%d", l.Index)
+}
 
 // Gateway is the network VM's (or the NAT router's) address on the LAN.
 func (l LAN) Gateway() string { return l.Subnet() + ".1" }
@@ -129,9 +138,22 @@ func (t Topology) validateLANs(seen map[string]bool) error {
 		if l.Index < 1 || l.Index > 99 || idx[l.Index] {
 			return fmt.Errorf("bad or duplicate LAN index %d", l.Index)
 		}
+		if !publicPrefix(l) {
+			return fmt.Errorf("LAN %s: bad prefix %q", l.Name, l.Prefix)
+		}
 		seen["lan:"+l.Name], idx[l.Index] = true, true
 	}
 	return nil
+}
+
+// publicPrefix: none, or three octets outside the lab's own ranges on a
+// routed LAN.
+func publicPrefix(l LAN) bool {
+	if l.Prefix == "" {
+		return true
+	}
+	ip := net.ParseIP(l.Prefix + ".1").To4()
+	return !l.NAT && ip != nil && !ip.IsPrivate() && ip.IsGlobalUnicast() && l.Prefix != WANPrefix
 }
 
 func (t Topology) validateClients(seen map[string]bool) error {

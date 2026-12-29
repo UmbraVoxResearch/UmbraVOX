@@ -19,7 +19,8 @@ runTests = do
         , testAway, testAwayDays, testDrawnAddress, testFurtherCodes, testLife, testKnockedOver
         , testLimitTable, testNeverAnswered, testAnsweredStays, testUnansweredElsewhere, testUnansweredBound
         , testUnansweredOthers, testPairNetworks, testStandbyNotContact, testStandbyServes, testBothAway
-        , testNinthHelper, testTellerBound, testUnnamedGoes, testOlderPreferred, testClaim
+        , testTakeover, testTakeoverLimits
+        , testTakeoverOfTwo, testNinthHelper, testTellerBound, testUnnamedGoes, testOlderPreferred, testClaim
         ]
     let passed = length (filter id results)
     putStrLn $ "[RelayPick] " ++ show passed ++ "/" ++ show (length results) ++ " passed."
@@ -136,7 +137,7 @@ testFirstDraw = do
     let st = hear FromEntryCode [1, 2, 3] emptyRelayState
         d = decide (env t0) (Dice 4 (60 * day)) st
     a <- assertEq "drawn by the dice" (Just (key 2), Just FirstDraw) (drawnKey (dcState d), dcDrew d)
-    b <- assertEq "life of 60 to 120 days, counted" (Just (t0 + 120 * day), [t0])
+    b <- assertEq "life of 60 to 120 days, not counted" (Just (t0 + 120 * day), [])
             (drUntil <$> rsDrawn (dcState d), rsDraws (dcState d))
     let again = at (t0 + day) (dcState d)
     c <- assertEq "and kept" (Just (key 2), Nothing) (drawnKey (dcState again), dcDrew again)
@@ -282,7 +283,7 @@ testKnockedOver = do
                 failed = maybe st (\k -> relayFailed now k st) (drawnKey st)
                 d = at now failed
             in (dcState d, maybe days (const (days ++ [n])) (dcDrew d))
-    assertEq "one in 24 hours, three in 30 days" [0, 8, 16, 30, 38, 46]
+    assertEq "one in 24 hours, three in 30 days" [0, 8, 16, 24, 38, 46, 54]
         (snd (List.foldl' step (start, []) [0 .. 59]))
 
 testLimitTable :: IO Bool
@@ -308,7 +309,7 @@ testNeverAnswered = do
     a <- assertEq "kept until it has failed for 5 minutes" (Just (key 1), Nothing, False)
             (drawnKey (dcState (at (due - 1) st)), dcDrew (at (due - 1) st), unansweredDue (env (due - 1)) st)
     b <- assertEq "then the other one of the code, although drawn within 24 hours, and not counted"
-            (Just (key 2), Just NeverAnswered, [t0], True)
+            (Just (key 2), Just NeverAnswered, [], True)
             (drawnKey (dcState d), dcDrew d, rsDraws (dcState d), unansweredDue (env due) st)
     c <- assertEq "it is storable" True (relayStateValid (dcState d))
     pure (and [a, b, c])
@@ -364,7 +365,7 @@ testUnansweredBound = do
             [Just FirstDraw, Just NeverAnswered, Just NeverAnswered, Just NeverAnswered, Nothing, Nothing]
             (map fst hours)
     b <- assertEq "all four of the code are tried" 4 (length (List.nub (map drawnKey (take 4 states))))
-    c <- assertEq "none of them counted" [t0] (rsDraws lastSt)
+    c <- assertEq "none of them counted" [] (rsDraws lastSt)
     e <- assertEq "after that the 7 days hold" (Just LongAway) (dcDrew week)
     f <- assertEq "and every state is storable" True (all relayStateValid states)
     pure (and [a, b, c, e, f])
@@ -431,13 +432,61 @@ testBothAway = do
         d = at (start + 3600) down
         full = down { rsDraws = [t0 - 2 * day, t0 - 3 * day, t0 - 4 * day] }
     a <- assertEq "not before an hour" Nothing (dcDrew (at (start + 3599) down))
-    b <- assertEq "then one new draw, counted" (Just (key 3), Just BothAway, [start + 3600, t0])
+    b <- assertEq "then one new draw, counted" (Just (key 3), Just BothAway, [start + 3600])
             (drawnKey (dcState d), dcDrew d, rsDraws (dcState d))
     c <- assertEq "and no second one" Nothing (dcDrew (at (start + 3601) (dcState d)))
     e <- assertEq "three in 30 days hold" Nothing (dcDrew (at (start + 3600) full))
     f <- assertEq "one in 24 hours holds" Nothing
             (dcDrew (at (start + 3600) down { rsDraws = [start] }))
     pure (and [a, b, c, e, f])
+
+-- | The own relay failing for 3 hours from @start@, the standby serving.
+ownDown :: Word64 -> [Int] -> RelayState -> RelayState
+ownDown start ns = failingAt start ns [0, 90 .. 10800]
+
+testTakeover :: IO Bool
+testTakeover = do
+    let start = t0 + day
+        down = ownDown start [1] paired
+        d = at (start + 10800) down
+        new = dcState d
+        back = relayReached (start + 9000) (key 1) down
+    a <- assertEq "not at 2 h 59" Nothing (dcDrew (at (start + 10799) down))
+    b <- assertEq "at 3 h the standby is the own relay, and another one the standby"
+            (Just StandbyTakesOver, [key 2, key 3], [start + 10800], noWatch)
+            (dcDrew d, pairKeys new, rsDraws new, rsWatch new)
+    c <- assertEq "it is storable" True (relayStateValid new)
+    -- Closed after ten minutes and started again two hours later.
+    let again = failingAt (start + 7200) [1] [0, 90 .. 3600]
+            ((failingAt start [1] [0, 90 .. 540] paired) { rsWatch = noWatch })
+        soon = failingAt (start + 10800) [1] [0, 90 .. 1710]
+            ((failingAt start [1] [0, 90 .. 540] paired) { rsWatch = noWatch })
+    f <- assertEq "a restart does not start the hours again" (Just StandbyTakesOver)
+            (dcDrew (at (start + 10800) again))
+    g <- assertEq "but half an hour of failing now is needed" Nothing (dcDrew (at (start + 12510) soon))
+    e <- assertEq "drawn back before 3 hours: no change" (Nothing, [key 1, key 2])
+            (dcDrew (at (start + 10800) back), pairKeys (dcState (at (start + 10800) back)))
+    pure (and [a, b, c, e, f, g])
+
+testTakeoverLimits :: IO Bool
+testTakeoverLimits = do
+    let start = t0 + day
+        now = start + 10800
+        down = ownDown start [1] paired
+        both = ownDown start [1, 2] paired
+        twice = [start - 2 * day, start - 3 * day]
+    a <- assertEq "the standby failing too: not this rule" (Just BothAway) (dcDrew (at now both))
+    b <- assertEq "none within 24 hours" Nothing (dcDrew (at now down { rsDraws = [start] }))
+    c <- assertEq "not as the third in 30 days, which is left for both away" (Nothing, Just BothAway)
+            (dcDrew (at now down { rsDraws = twice }), dcDrew (at now both { rsDraws = twice }))
+    pure (and [a, b, c])
+
+testTakeoverOfTwo :: IO Bool
+testTakeoverOfTwo = do
+    let start = t0 + day
+        two = dcState (at t0 (hear FromEntryCode [1, 2] emptyRelayState))
+    assertEq "no other relay: the old one is the standby" [key 2, key 1]
+        (pairKeys (dcState (at (start + 10800) (ownDown start [1] two))))
 
 answer :: Word64 -> Int -> [Int] -> RelayState -> RelayState
 answer now teller ns = hearAnswer now (key teller) [ (FromRelay, relay n) | n <- ns ]

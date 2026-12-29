@@ -34,9 +34,9 @@ import System.Timeout (timeout)
 import UmbraVox.App.Config (AppConfig(..))
 import UmbraVox.App.HelpControl (HelpControl(..))
 import UmbraVox.App.HelpRules
-    ( Action(..), Facts(..), HelpAnswer(..), HelpNet(..), HelpState(..), NetKey(..), Progress(..), dayOf, decide
-    , emptyHelpState, helpingWanted, listingRelays, netOf, noteAddress, noteAsked, noteTried, noteUse, noteWorks
-    , portFor )
+    ( Action(..), Facts(..), HelpAnswer(..), HelpNet(..), HelpState(..), NetKey(..), Progress(..), checkingRelays
+    , dayOf, decide, emptyHelpState, helpingWanted, listingRelays, netOf, noteAddress, noteAsked, noteTried
+    , noteUse, noteWorks, portFor )
 import UmbraVox.App.HelperProcess
     ( Helper, HelperEnv, HelperState(..), defaultHelperEnv, helperState, newHelper, noteHelperKey, startHelper
     , stopHelper )
@@ -58,7 +58,7 @@ import UmbraVox.Identity.Store
 import UmbraVox.Network.BootstrapPeers (systemResolver)
 import UmbraVox.Network.DHT.Transport (DHTNodeIdentity(..), mkNodeIdentity)
 import UmbraVox.Network.LiveRelay.Client (RelayError, relayReach)
-import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..))
+import UmbraVox.Network.LiveRelay.Protocol (HelperEntry, RelayEntry(..))
 import UmbraVox.Network.LiveRelay.Server (homeRelayLimits)
 import UmbraVox.Runtime.HelperFrames (HelperSettings(..))
 
@@ -87,6 +87,7 @@ data Running = Running !ByteString !Word16 deriving stock Eq
 data Mem = Mem
     { mmState       :: !HelpState  -- ^ as last read, for while locked
     , mmRelays      :: ![KnownRelay]  -- ^ where to be listed, likewise
+    , mmChecks      :: ![HelperEntry]  -- ^ given to the child at its next start
     , mmRunning     :: !(Maybe Running)
     , mmByHand      :: !Bool
     , mmActivity    :: !(Int, Double)  -- ^ the last value and when it changed
@@ -120,7 +121,7 @@ newHelping env hooks cfg = do
     born <- enClock env
     r <- enRandom env
     helper <- newHelper (enHelper env)
-    mem <- newIORef (Mem emptyHelpState [] Nothing False (-1, born) Nothing False Nothing False)
+    mem <- newIORef (Mem emptyHelpState [] [] Nothing False (-1, born) Nothing False Nothing False)
     h <- Helping cfg env hooks helper mem <$> newMVar () <*> newIORef Nothing
         <*> pure born <*> pure (600 + r * 3000)  -- 10 to 60 minutes
     writeIORef (cfgHelp cfg) (Just (helpingControl h))
@@ -181,9 +182,9 @@ refresh h = do
             salt <- randomBytes 32
             _ <- change h (salted salt . noteUse now chatted)
             state <- identityStoreHelp store
-            relays <- listingAt (hgConfig h) store
             mapM_ noteHelperKey [ nkSecret k | Just k <- map hnWorks (hpNets state) ]
-            modifyMem h (\m -> m { mmState = state, mmRelays = relays })
+            (relays, checks) <- relaysFor (hgConfig h) store
+            modifyMem h (\m -> m { mmState = state, mmRelays = relays, mmChecks = checks })
             pure state
   where
     salted salt s = if BS.null (hpSalt s) then s { hpSalt = salt } else s
@@ -195,16 +196,17 @@ chatConnected cfg = readIORef (cfgSessions cfg) >>= fmap or . mapM online . Map.
         Nothing -> pure False
         Just _ -> (== Online) <$> readIORef (siStatus si)
 
--- | The relays to be listed at.
-listingAt :: AppConfig -> IdentityStore -> IO [KnownRelay]
-listingAt cfg store = do
+-- | The relays to be listed at, and those the helper may check.
+relaysFor :: AppConfig -> IdentityStore -> IO ([KnownRelay], [HelperEntry])
+relaysFor cfg store = do
     relays <- identityStoreRelays store
     contacts <- identityStoreContacts store
     present <- concat . Map.elems <$> readIORef (cfgContactRelays cfg)
     chosen <- settingsRelayKeys cfg
     own <- ownRelayKeys
-    let excluded = own ++ chosen ++ map irKey (concatMap scRelays contacts) ++ map reKey present
-    pure (listingRelays excluded relays)
+    let never = own ++ chosen
+        avoid = map irKey (concatMap scRelays contacts) ++ map reKey present
+    pure (listingRelays never avoid relays, checkingRelays (never ++ avoid) relays)
 
 -- | Ready to dial; a name is looked up only now.
 dialable :: AppConfig -> KnownRelay -> IO [RelayEntry]
@@ -272,7 +274,9 @@ keepRunning h tag key = do
     running <- mmRunning <$> readIORef (hgMem h)
     if running == Just wanted then maybeList h tag key else do
         noteHelperKey (nkSecret key)
-        startHelper (hgHelper h) (HelperSettings (nkSecret key) (nkPort key) homeRelayLimits [])
+        -- A changed list alone restarts nothing: it is taken at the next start.
+        checks <- mmChecks <$> readIORef (hgMem h)
+        startHelper (hgHelper h) (HelperSettings (nkSecret key) (nkPort key) homeRelayLimits checks)
         modifyMem h (\m -> m { mmRunning = Just wanted, mmByHand = False, mmBegun = True, mmListed = Nothing
                              , mmUnreachable = False })
         now <- enNow (hgEnv h)
@@ -377,7 +381,7 @@ endNow :: Helping -> IO ()
 endNow h = withMVar (hgLock h) $ \_ -> do
     killJob h
     stopHelper (hgHelper h)
-    modifyMem h (\m -> m { mmState = emptyHelpState, mmRelays = [], mmRunning = Nothing, mmByHand = False
+    modifyMem h (\m -> m { mmState = emptyHelpState, mmRelays = [], mmChecks = [], mmRunning = Nothing, mmByHand = False
                          , mmListed = Nothing, mmUnreachable = False })
 
 answer :: Helping -> HelpAnswer -> IO Bool

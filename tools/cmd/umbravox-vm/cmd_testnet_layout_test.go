@@ -45,11 +45,13 @@ func dhtNetworks(sc tnScenario, own string) map[string]bool {
 	return lans
 }
 
-// UAT-18 reads the publisher's and the starting node's links and the study
-// keeps the participant's; no other scenario captures links.
+// UAT-18 reads the publisher's and the starting node's links, the study keeps
+// the participant's and all-servers-gone reads who was dialled; no other
+// scenario captures links.
 func TestOnlyDHTHasLinkCaptures(t *testing.T) {
 	for n, sc := range tnScenarios {
-		want := map[string]string{"dht": "u1,s1", "study": "p1"}[n]
+		want := map[string]string{"dht": "u1,s1", "study": "p1",
+			"all-servers-gone": "r1,r2,b1,c1,d1"}[n]
 		if got := strings.Join(sc.links, ","); got != want {
 			t.Errorf("%s captures %q, expected %q", n, got, want)
 		}
