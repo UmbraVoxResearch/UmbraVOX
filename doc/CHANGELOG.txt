@@ -1,4 +1,8 @@
 Interface round (2026-12-25; UNRELEASED)
+- A new message shows as * in the title of the terminal window (Settings, t, turns
+  that off) and in the row of its chat in the list. No name, text or number.
+- The message box of an interrupted chat says whether the app is reconnecting or
+  what you can do. Settings opens the Connection page with n.
 - A connection through helpers now goes through two in a row, yours and your
   contact's, so that neither alone sees both internet addresses. The chat shows
   [2 helpers], or [1 helper] when only one could be used. If a helper is why a

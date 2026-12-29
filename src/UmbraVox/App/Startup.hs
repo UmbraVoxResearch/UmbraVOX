@@ -44,6 +44,7 @@ module UmbraVox.App.Startup
     , expandHome
     ) where
 
+import UmbraVox.App.TitleSign (initialTitle)
 import UmbraVox.App.KeepTable (emptyKeepTable)
 import UmbraVox.App.Backoff (noMisses)
 import Control.Exception (SomeException, catch)
@@ -277,6 +278,7 @@ newDefaultAppConfig = do
         <*> newIORef False               -- cfgArrived
         <*> newIORef emptyKeepTable      -- cfgKeep: nothing to keep yet
         <*> newIORef Nothing             -- cfgHelp: no helper runner yet
+        <*> newIORef initialTitle        -- cfgTitle: on, nothing unread
 
 initializeLocalIdentity :: AppConfig -> IO IdentityKey
 initializeLocalIdentity cfg = do

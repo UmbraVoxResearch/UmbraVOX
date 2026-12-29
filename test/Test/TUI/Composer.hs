@@ -19,6 +19,7 @@ import qualified Data.Map.Strict as Map
 
 import Test.TUI.Sim.Util (addTestContact, addTestContactAt, addTestSession, mkTestState, coverTyped)
 import Test.Util (assertEq)
+import UmbraVox.App.KeepTable (KeepTable(..), Plan(..))
 import UmbraVox.App.Options (Options(..), currentOptions, setOptions)
 import UmbraVox.App.Startup (addPendingContact, removePersistentContact)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
@@ -84,7 +85,12 @@ testOffline = do
     st <- mkTestState
     sid <- addTestSession (asConfig st) "gone"
     withSession st sid (\si -> writeIORef (siStatus si) Offline)
-    blocked "offline session" "offline" st
+    a <- blocked "offline session, no new dial" "not connected: f4" st
+    let plan = Plan sid 0 maxBound 0 False ""
+    atomicModifyIORef' (cfgKeep (asConfig st))
+        (\t -> (t { kbPlans = Map.singleton (BS.pack [1]) plan }, ()))
+    b <- blocked "offline session, being redialled" "reconnecting: you can send" st
+    pure (a && b)
 
 withSession :: AppState -> SessionId -> (SessionInfo -> IO ()) -> IO ()
 withSession st sid act = readIORef (cfgSessions (asConfig st)) >>= mapM_ act . Map.lookup sid

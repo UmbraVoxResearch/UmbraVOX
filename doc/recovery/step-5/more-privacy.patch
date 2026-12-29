@@ -1,0 +1,2909 @@
+--- a/doc/USER-GUIDE.md
++++ b/doc/USER-GUIDE.md
+@@ -865,6 +865,7 @@
+ | "Reconnecting: you can send once it is back" | The app is dialling again by itself. Wait; your text stays in the box. |
+ | "Not connected: F4, Reconnect Contacts" | The app is not dialling this chat. Open it again (F4, Reconnect Contacts). |
+ | "Request pending: not accepted yet" | They have not accepted you. Wait or send again. |
++| "Too many messages waiting. Try again in a moment." | Your text is still in the box. Send it a little later. |
+ | "Not confirmed yet by their app. They may be offline." and a half dot | Nothing came back for 30 seconds after your message. Wait, or ask them another way. You can keep writing. |
+ | "... cannot be reached" (in the empty chat pane, or as a box with **Try again**) | Try again when they are online. Their app may be closed or fully locked, or their address or identity changed. A new card from the same identity offers **Update addresses**; if it does not, check with them by voice or in person. |
+ | "Refused a connection: no chat (blocked or not allowed)." | Somebody you blocked, or whom your request setting does not allow, tried to connect. There is nothing to do. |
+--- a/src/UmbraVox/App/Config.hs
++++ b/src/UmbraVox/App/Config.hs
+@@ -17,6 +17,9 @@
+ import UmbraVox.App.RelayHealth (HealthMap)
+ import UmbraVox.App.Backoff (Misses)
+ import UmbraVox.App.KeepTable (KeepTable)
++import UmbraVox.App.NoticeGate (Gates)
++import UmbraVox.App.Outbox (PaceEnv)
++import UmbraVox.App.PaceJoin (Join)
+ import UmbraVox.App.TitleSign (TitleState)
+ import Control.Concurrent (ThreadId)
+ import Control.Concurrent.MVar (MVar)
+@@ -321,4 +324,15 @@
+       -- ^ The helper runner of this app, if it runs one ('UmbraVox.App.Helping').
+     , cfgTitle               :: IORef TitleState
+       -- ^ The sign of a new message in the window title.
++    , cfgMorePrivacy         :: IORef Bool
++      -- ^ The switch "More privacy" (kept in the identity store; off by
++      -- default; "UmbraVox.App.MorePrivacy").
++    , cfgPacing              :: IORef PaceEnv
++      -- ^ Clock and chance of the chat writers.
++    , cfgPaceNever           :: IORef Bool
++      -- ^ The setting "never join" a pace a contact asks for.
++    , cfgPaceJoins           :: IORef (Map (Either SessionId ByteString) Join)
++      -- ^ The pace last joined with each contact, this run.
++    , cfgNoticeGates         :: IORef Gates
++      -- ^ What limits the writes a contact's notices cause.
+     }
+--- a/src/UmbraVox/App/Delivery.hs
++++ b/src/UmbraVox/App/Delivery.hs
+@@ -15,23 +15,29 @@
+     , takeBatch
+     , ackable
+     , endDelivery
++    , closeOutbox
+     , unconfirmed
+     , sessionEndNote
+     , noteSent
+     , heard
++    , heardFrame
++    , maxPendingAcks
+     , unheard
+     , unheardAfterNs
+     ) where
+ 
+-import Control.Monad (when)
++import Control.Concurrent.MVar (putMVar, tryPutMVar)
++import Control.Monad (unless, void, when)
+ import qualified Data.ByteString as BS
+ import Data.Char (isSpace)
+ import Data.IORef (IORef, atomicModifyIORef', readIORef)
+ import qualified Data.Map.Strict as Map
+ import Data.Word (Word64)
++import UmbraVox.App.Outbox (Outbox(..))
++import UmbraVox.App.Pace (emptySched)
+ import UmbraVox.App.Types
+ import qualified UmbraVox.Crypto.Generated.FFI.SHA256 as SHA256FFI
+-import UmbraVox.Protocol.ControlPayload (deliveryIdSize, maxAckIds)
++import UmbraVox.Protocol.ControlPayload (deliveryIdSize, fillerPayload, maxAckIds)
+ import UmbraVox.TUI.Text (displayWidth)
+ 
+ -- | Both sides compute it from the ratchet frame as sent and received.
+@@ -88,13 +94,20 @@
+ noteReceived :: Tracker -> BS.ByteString -> IO Bool
+ noteReceived tr mid = atomicModifyIORef' (trState tr) $ \d ->
+     if dvHolding d
+-        then (d { dvHeld = dvHeld d ++ [mid] }, False)
+-        else start d { dvAcks = dvAcks d ++ [mid] }
++        then (d { dvHeld = newest (dvHeld d ++ [mid]) }, False)
++        else start d { dvAcks = newest (dvAcks d ++ [mid]) }
+ 
+ -- | Accept: what was held is acknowledged now.
+ release :: Tracker -> IO Bool
+ release tr = atomicModifyIORef' (trState tr) $ \d ->
+-    start d { dvHolding = False, dvHeld = [], dvAcks = dvAcks d ++ dvHeld d }
++    start d { dvHolding = False, dvHeld = [], dvAcks = newest (dvAcks d ++ dvHeld d) }
++
++-- | The most ids that wait to be acknowledged; the oldest go unacknowledged.
++maxPendingAcks :: Int
++maxPendingAcks = 4096
++
++newest :: [a] -> [a]
++newest xs = drop (length xs - maxPendingAcks) xs
+ 
+ start :: Delivery -> (Delivery, Bool)
+ start d
+@@ -116,6 +129,7 @@
+ endDelivery :: SessionInfo -> IO ()
+ endDelivery si = do
+     let tr = siDelivery si
++    closeOutbox tr
+     written <- atomicModifyIORef' (trState tr) $ \d ->
+         ( d { dvWaiting = [], dvAcks = [], dvHeld = [], dvEnded = True }
+         , Map.fromList [ (n, ()) | (_, n) <- dvWaiting d ] )
+@@ -131,6 +145,16 @@
+             | otherwise -> e { heState = Just NotSent }
+         _ -> e
+ 
++-- | Drop what waits to be written and let the writer end.  A message still
++-- in the queue was never registered, so it ends as @not sent@.
++closeOutbox :: Tracker -> IO ()
++closeOutbox tr = do
++    waiting <- atomicModifyIORef' (trOut tr) $ \ob ->
++        let shut = ob { obSched = emptySched, obEnded = True }
++        in if obBusy ob then (shut, []) else (shut { obWaiters = [] }, obWaiters ob)
++    mapM_ (`putMVar` ()) waiting
++    void (tryPutMVar (trWake tr) ())
++
+ sessionEndNote :: String
+ sessionEndNote = "[Some messages may not have arrived. UmbraVOX will not send them again.]"
+ 
+@@ -140,6 +164,11 @@
+ noteSent tr now = atomicModifyIORef' (trState tr) $ \d ->
+     (d { dvUnheard = maybe (Just now) Just (dvUnheard d) }, ())
+ 
++-- | A frame of theirs: a filler keeps the connection alive but says nothing
++-- of their app having answered.
++heardFrame :: Tracker -> BS.ByteString -> IO ()
++heardFrame tr payload = unless (payload == fillerPayload) (heard tr)
++
+ -- | An authenticated frame of theirs arrived.
+ heard :: Tracker -> IO ()
+ heard tr = atomicModifyIORef' (trState tr) $ \d -> (d { dvUnheard = Nothing }, ())
+--- a/src/UmbraVox/App/Helping.hs
++++ b/src/UmbraVox/App/Helping.hs
+@@ -46,7 +46,8 @@
+ import UmbraVox.App.RelayPick (KnownRelay(..))
+ import UmbraVox.App.Relays (publicAddressOf, settingsRelayKeys, usableRelays)
+ import UmbraVox.App.RuntimeLog (logEvent)
+-import UmbraVox.App.Switches (relayOnlyKey, settingText)
++import UmbraVox.App.MorePrivacy (keptPrivate)
++import UmbraVox.App.Switches (morePrivacyKey, relayOnlyKey, settingText)
+ import UmbraVox.App.Types (ContactStatus(..), SessionInfo(..))
+ import UmbraVox.Crypto.Random (randomBytes)
+ import qualified UmbraVox.Crypto.Generated.FFI.HKDF as HKDFFFI
+@@ -282,7 +283,7 @@
+     Facts now (clock - hgBorn h) (clock - snd (mmActivity mem))
+         (if mmBegun mem then 0 else hgStartAfter h) (mmByHand mem)
+         <$> readIORef (cfgLocked cfg) <*> readIORef (cfgOffline cfg) <*> enProxy env
+-        <*> readIORef (cfgRelayOnly cfg) <*> pure tag
++        <*> keptPrivate cfg <*> pure tag
+ 
+ helpingTick :: Helping -> IO ()
+ helpingTick h = withMVar (hgLock h) $ \_ -> do
+@@ -307,12 +308,13 @@
+ -- | More privacy is on.  The answer is written only when that setting is a
+ -- stored one; given for one run, it only stops the helper.
+ switchOff :: Helping -> IO ()
+-switchOff h = storedRelayOnly h >>= \stored ->
++switchOff h = storedPrivate h >>= \stored ->
+     if stored then void (setTo h HelpOff) else halt h
+ 
+-storedRelayOnly :: Helping -> IO Bool
+-storedRelayOnly h = openStore h >>= maybe (pure False) (\store ->
+-    (== Just "on") . fmap (settingText relayOnlyKey) <$> identityStoreSetting store relayOnlyKey)
++storedPrivate :: Helping -> IO Bool
++storedPrivate h = openStore h >>= maybe (pure False) (\store ->
++    let on k = (== Just "on") . fmap (settingText k) <$> identityStoreSetting store k
++    in (||) <$> on relayOnlyKey <*> on morePrivacyKey)
+ 
+ -- | End any job and the child.
+ halt :: Helping -> IO ()
+@@ -482,7 +484,7 @@
+     stored <- stateNow h
+     child <- helperState (hgHelper h)
+     mem <- readIORef (hgMem h)
+-    private <- readIORef (cfgRelayOnly (hgConfig h))
++    private <- keptPrivate (hgConfig h)
+     let state = offFor mem stored
+     offline <- readIORef (cfgOffline (hgConfig h))
+     proxied <- enProxy (hgEnv h)
+diff --git a/src/UmbraVox/App/HistoryLimit.hs b/src/UmbraVox/App/HistoryLimit.hs
+new file mode 100644
+--- /dev/null
++++ b/src/UmbraVox/App/HistoryLimit.hs
+@@ -0,0 +1,60 @@
++-- SPDX-License-Identifier: Apache-2.0
++-- | How much of one chat is held in memory, whatever the contact sends.
++module UmbraVox.App.HistoryLimit
++    ( maxLines
++    , maxBytes
++    , removedNote
++    , limitHistory
++    , addBounded
++    ) where
++
++import Data.Char (ord)
++import Data.List (foldl')
++import Data.IORef (IORef, atomicModifyIORef')
++
++import UmbraVox.App.Types (DeliveryState(..), HistoryEntry(..), noteEntry)
++
++maxLines, maxBytes :: Int
++maxLines = 2000
++maxBytes = 1024 * 1024
++
++removedNote :: String
++removedNote = "[Older lines were removed from this screen to save memory]"
++
++utf8Bytes :: String -> Int
++utf8Bytes = foldl' (\n c -> n + width (ord c)) 0
++  where
++    width c
++        | c < 0x80 = 1
++        | c < 0x800 = 2
++        | c < 0x10000 = 3
++        | otherwise = 4
++
++-- | Newest first.  Unchanged while within both bounds.
++limitHistory :: [HistoryEntry] -> [HistoryEntry]
++limitHistory entries
++    | within maxLines maxBytes entries = entries
++    | otherwise = dropOldest entries
++
++within :: Int -> Int -> [HistoryEntry] -> Bool
++within count size es = null (drop count es) && sum (map (utf8Bytes . heText) es) <= size
++
++-- | The reaction to a full chat: keep the newest, down to three quarters so
++-- it is not done for every line, and say so.  A message still on its way
++-- stays.
++dropOldest :: [HistoryEntry] -> [HistoryEntry]
++dropOldest entries = keep 0 0 real ++ [noteEntry removedNote]
++  where
++    real = filter ((/= removedNote) . heText) entries
++    keep :: Int -> Int -> [HistoryEntry] -> [HistoryEntry]
++    keep _ _ [] = []
++    keep n size (e : es)
++        | n == 0 || (n < 3 * maxLines `div` 4 && total <= 3 * maxBytes `div` 4) =
++            e : keep (n + 1) total es
++        | otherwise = filter onWay (e : es)
++      where
++        total = size + utf8Bytes (heText e)
++    onWay e = heState e `elem` [Just Waiting, Just Sent]
++
++addBounded :: IORef [HistoryEntry] -> HistoryEntry -> IO ()
++addBounded ref e = atomicModifyIORef' ref (\es -> (limitHistory (e : es), ()))
+--- a/src/UmbraVox/App/KeepSession.hs
++++ b/src/UmbraVox/App/KeepSession.hs
+@@ -16,6 +16,7 @@
+     , keepStep
+     , staying
+     , waitingLine
++    , unknownWaitingLine
+     , reconnectingLine
+       -- * Told by the session code
+     , noteSession
+@@ -46,6 +47,8 @@
+ import UmbraVox.App.Config (AppConfig(..), IdentityWarning(..), SessionId)
+ import UmbraVox.App.KeepTable
+ import UmbraVox.App.KnockKeys (isBlockedFingerprint)
++import UmbraVox.App.HistoryLimit (limitHistory)
++import UmbraVox.App.Presence (presenceUnknown)
+ import UmbraVox.App.RuntimeLog (logEvent)
+ import UmbraVox.App.SessionTrust (contactShownName)
+ import UmbraVox.App.Shutdown (wipeSession)
+@@ -141,6 +144,11 @@
+ waitingLine :: String -> String
+ waitingLine name = "[Waiting for " ++ name ++ " to be online]"
+ 
++-- | The same when whether they are online is not said.  It starts as
++-- 'waitingLine' does, so it is replaced and removed like it.
++unknownWaitingLine :: String -> String
++unknownWaitingLine name = "[Waiting for " ++ name ++ "; whether they are online is unknown]"
++
+ pausedLine :: String
+ pausedLine = "[Peer disconnected]"
+ 
+@@ -401,7 +409,7 @@
+ isNote line e = heAuthor e == ByNote && heText e == line
+ 
+ addOlder :: IORef [HistoryEntry] -> [HistoryEntry] -> IO ()
+-addOlder ref older = atomicModifyIORef' ref (\es -> (es ++ older, ()))
++addOlder ref older = atomicModifyIORef' ref (\es -> (limitHistory (es ++ older), ()))
+ 
+ without :: String -> [HistoryEntry] -> [HistoryEntry]
+ without line es = case break (isNote line) es of
+@@ -427,8 +435,11 @@
+ lineNow k fp plan = do
+     now <- nowUs
+     contacts <- readIORef (cfgContacts (kpConfig k))
++    sessions <- readIORef (cfgSessions (kpConfig k))
++    hidden <- maybe (pure False) presenceUnknown (Map.lookup (plRow plan) sessions)
++    let waiting = if hidden then unknownWaitingLine else waitingLine
+     pure $ if now < plSince plan + ktWaiting (kpTimes k) then reconnectingLine
+-        else waitingLine (contactShownName contacts (Fingerprint fp))
++        else waiting (contactShownName contacts (Fingerprint fp))
+ 
+ setLine :: AppConfig -> ByteString -> Plan -> String -> IO ()
+ setLine cfg fp plan line = when (line /= plLine plan) $ do
+diff --git a/src/UmbraVox/App/Meter.hs b/src/UmbraVox/App/Meter.hs
+new file mode 100644
+--- /dev/null
++++ b/src/UmbraVox/App/Meter.hs
+@@ -0,0 +1,48 @@
++-- SPDX-License-Identifier: Apache-2.0
++-- | Whether one direction of a chat was measured steady.  Pure: the caller
++-- gives the times, in microseconds.
++module UmbraVox.App.Meter
++    ( Trace
++    , emptyTrace
++    , note
++    , steadyAt
++    ) where
++
++import Data.Word (Word64)
++
++-- | Newest first: when a frame passed, and whether it was of the paced size
++-- and, for our own, written within one tick.
++newtype Trace = Trace [(Word64, Bool)]
++
++emptyTrace :: Trace
++emptyTrace = Trace []
++
++windowTicks :: Word64
++windowTicks = 12
++
++-- | Keeps the window and one frame before it.
++note :: Word64 -> Word64 -> Bool -> Trace -> Trace
++note tick now ok (Trace frames) = Trace (cut ((now, ok) : frames))
++  where
++    cut = through (\(at, _) -> at + windowTicks * tick <= now)
++
++-- | The list up to and with the first element that holds.
++through :: (a -> Bool) -> [a] -> [a]
++through p xs = case break p xs of
++    (before, first : _) -> before ++ [first]
++    (before, []) -> before
++
++-- | Steady: watched for the whole window, every frame good, and each gap,
++-- the one still open included, between half and one and a half ticks.
++steadyAt :: Word64 -> Word64 -> Trace -> Bool
++steadyAt tick now (Trace frames) = case seen of
++    [] -> False
++    (newest, _) : _ -> and
++        [ covered, all snd seen, now <= newest + longest, all fits (zip seen (drop 1 seen)) ]
++  where
++    old (at, _) = at + windowTicks * tick <= now
++    seen = through old frames
++    covered = any old seen
++    longest = tick + tick `div` 2
++    fits ((later, _), (earlier, _)) =
++        let gap = later - min later earlier in gap >= tick `div` 2 && gap <= longest
+diff --git a/src/UmbraVox/App/MorePrivacy.hs b/src/UmbraVox/App/MorePrivacy.hs
+new file mode 100644
+--- /dev/null
++++ b/src/UmbraVox/App/MorePrivacy.hs
+@@ -0,0 +1,162 @@
++-- SPDX-License-Identifier: Apache-2.0
++-- | The switch "More privacy": a steady pace in every chat, the request to
++-- the contact's app to keep it too, and what was measured of it.
++module UmbraVox.App.MorePrivacy
++    ( preparePacing
++    , startPacing
++    , setMorePrivacy
++    , receivePace
++    , PaceState(..)
++    , paceState
++    , paceWords
++    , joinedLine
++    , keptPrivate
++    ) where
++
++import Control.Concurrent (forkIO)
++import Control.Monad (forM_, unless, void, when)
++import qualified Data.ByteString as BS
++import Data.IORef (atomicModifyIORef', readIORef, writeIORef)
++import qualified Data.Map.Strict as Map
++import Data.Word (Word64)
++
++import UmbraVox.App.Config (AppConfig(..), SessionId)
++import UmbraVox.App.Meter (steadyAt)
++import UmbraVox.App.Outbound (changePacing, sendAnswer)
++import UmbraVox.App.Outbox (Answer(..), Outbox(..), PaceEnv(..))
++import UmbraVox.App.PaceJoin (Join(..), JoinAsk(..))
++import UmbraVox.App.RuntimeLog (logEvent)
++import UmbraVox.App.Switches (SaveProblem, morePrivacyKey, storeSwitch)
++import UmbraVox.App.Types (SessionInfo(..), Tracker(..), addHistory, noteEntry)
++import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
++import qualified UmbraVox.Crypto.Generated.FFI.SHA256 as SHA256FFI
++import UmbraVox.Protocol.ControlPayload (PaceMessage(..), decodePace, encodePace)
++
++-- | Give a new session the app's clock and chance.
++preparePacing :: AppConfig -> SessionInfo -> IO ()
++preparePacing cfg si = readIORef (cfgPacing cfg) >>= writeIORef (trEnv (siDelivery si))
++
++-- | A chat that may send: keep the pace when the switch is on.
++startPacing :: AppConfig -> SessionId -> IO ()
++startPacing cfg sid = do
++    on <- readIORef (cfgMorePrivacy cfg)
++    sessions <- readIORef (cfgSessions cfg)
++    when on $ forM_ (Map.lookup sid sessions) (own cfg True)
++
++-- | Keep and apply the switch.  The caller also turns helping off.
++setMorePrivacy :: AppConfig -> Bool -> IO (Either SaveProblem ())
++setMorePrivacy cfg on = do
++    writeIORef (cfgMorePrivacy cfg) on
++    saved <- storeSwitch cfg morePrivacyKey on
++    readIORef (cfgSessions cfg) >>= mapM_ (own cfg on) . Map.elems
++    logEvent cfg "privacy.more" [("on", show on)]
++    pure saved
++
++own :: AppConfig -> Bool -> SessionInfo -> IO ()
++own cfg on si = do
++    sId <- senderId cfg
++    changePacing si (\ob -> ob { obOwn = on, obSender = sId })
++    sendAnswer PaceSwitch sId si (encodePace (if on then PaceAsk else PaceEnd))
++
++senderId :: AppConfig -> IO BS.ByteString
++senderId cfg = readIORef (cfgIdentity cfg)
++    >>= maybe (pure (BS.replicate 32 0)) (SHA256FFI.sha256 . ikEd25519Public)
++
++-- | Their request or its end; in a session of the list only (a waiting
++-- request makes us send nothing).  Their answer to ours changes nothing:
++-- what they send is measured.
++receivePace :: AppConfig -> SessionId -> BS.ByteString -> IO ()
++receivePace cfg sid payload = do
++    sessions <- readIORef (cfgSessions cfg)
++    forM_ ((,) <$> decodePace payload <*> Map.lookup sid sessions) (uncurry (heed cfg sid))
++
++heed :: AppConfig -> SessionId -> PaceMessage -> SessionInfo -> IO ()
++heed cfg sid message si = case message of
++    PaceAsk -> asked cfg sid si
++    PaceEnd -> ended cfg sid si
++    PaceYes -> pure ()
++    PaceNo -> pure ()
++
++-- | Holds belong to the contact, so a new connection does not reset them.
++contactKey :: AppConfig -> SessionId -> IO (Either SessionId BS.ByteString)
++contactKey cfg sid = maybe (Left sid) Right . Map.lookup sid <$> readIORef (cfgSessionPeers cfg)
++
++asked :: AppConfig -> SessionId -> SessionInfo -> IO ()
++asked cfg sid si = do
++    env <- readIORef (trEnv (siDelivery si))
++    join <- decide cfg env sid si
++    sId <- senderId cfg
++    let yes = join /= Nothing
++    changePacing si (\ob -> ob { obAsked = yes, obEnding = False, obHidden = True, obSender = sId })
++    sendAnswer PaceAnswer sId si (encodePace (if yes then PaceYes else PaceNo))
++
++-- | Ask the rule, and keep what it grants for this contact.
++decide :: AppConfig -> PaceEnv -> SessionId -> SessionInfo -> IO (Maybe Join)
++decide cfg env sid si = do
++    now <- peClock env
++    extra <- peExtra env
++    never <- readIORef (cfgPaceNever cfg)
++    ownOn <- readIORef (cfgMorePrivacy cfg)
++    others <- joinedOthers cfg sid
++    key <- contactKey cfg sid
++    earlier <- Map.lookup key <$> readIORef (cfgPaceJoins cfg)
++    let grant = pePermit env (JoinAsk never ownOn now extra earlier others)
++    forM_ grant $ \j -> do
++        atomicModifyIORef' (cfgPaceJoins cfg) (\m -> (Map.insert key j m, ()))
++        when (not ownOn && fmap joStarted earlier /= Just (joStarted j)) $
++            addHistory (siHistory si) [noteEntry (joinedLine (siPeerName si))]
++    pure grant
++
++joinedOthers :: AppConfig -> SessionId -> IO Int
++joinedOthers cfg sid = do
++    others <- Map.elems . Map.delete sid <$> readIORef (cfgSessions cfg)
++    outboxes <- mapM (readIORef . trOut . siDelivery) others
++    pure (length [ () | ob <- outboxes, obAsked ob, not (obOwn ob), not (obEnded ob) ])
++
++joinedLine :: String -> String
++joinedLine name =
++    "[" ++ name ++ " asked for a steady pace. Your app keeps it in this chat (about 9 MB a day).]"
++
++-- | They ended theirs: ours goes on until the hold is over.
++ended :: AppConfig -> SessionId -> SessionInfo -> IO ()
++ended cfg sid si = do
++    env <- readIORef (trEnv (siDelivery si))
++    now <- peClock env
++    key <- contactKey cfg sid
++    until' <- maybe now joUntil . Map.lookup key <$> readIORef (cfgPaceJoins cfg)
++    changePacing si (\ob -> ob { obEnding = True, obHidden = False })
++    let stop = changePacing si (\ob -> ob { obAsked = obAsked ob && not (obEnding ob) })
++    if until' <= now then stop else void (forkIO (sleepUntil env until' >> stop))
++
++sleepUntil :: PaceEnv -> Word64 -> IO ()
++sleepUntil env at = do
++    now <- peClock env
++    unless (now >= at) (peSleep env (at - now) >> sleepUntil env at)
++
++-- | What was measured, each direction on its own.
++data PaceState = PaceState
++    { psYou  :: !Bool  -- ^ our frames left steadily
++    , psThem :: !Bool  -- ^ theirs arrived steadily
++    } deriving stock (Eq, Show)
++
++-- | 'Nothing' when neither side wants a steady pace here.
++paceState :: Tracker -> IO (Maybe PaceState)
++paceState tr = do
++    env <- readIORef (trEnv tr)
++    now <- peClock env
++    ob <- readIORef (trOut tr)
++    let steady = steadyAt (peTick env) now
++    pure $ if obOwn ob || obAsked ob then Just (PaceState (steady (obOut ob)) (steady (obIn ob)))
++           else Nothing
++
++paceWords :: String -> PaceState -> [String]
++paceWords name s =
++    [ if psYou s then "From you: steady"
++      else "From you: not steady. Somebody watching the network can see when you write."
++    , if psThem s then "From " ++ name ++ ": steady"
++      else "From " ++ name ++ ": not steady. Somebody watching the network can see when " ++ name ++ " writes."
++    ]
++
++-- | Relay-only or "More privacy": this computer helps nobody.
++keptPrivate :: AppConfig -> IO Bool
++keptPrivate cfg = (||) <$> readIORef (cfgRelayOnly cfg) <*> readIORef (cfgMorePrivacy cfg)
+diff --git a/src/UmbraVox/App/NoticeGate.hs b/src/UmbraVox/App/NoticeGate.hs
+new file mode 100644
+--- /dev/null
++++ b/src/UmbraVox/App/NoticeGate.hs
+@@ -0,0 +1,76 @@
++-- SPDX-License-Identifier: Apache-2.0
++-- | A limit on what a contact's notices make us write: the first is applied
++-- at once, later ones inside the window are held and only the last applied
++-- when it ends.
++module UmbraVox.App.NoticeGate
++    ( NoticeKind(..)
++    , Gate(..)
++    , Turn(..)
++    , Gates
++    , offerGate
++    , takeGate
++    , gated
++    , holding
++    , noticeWindowUs
++    ) where
++
++import Control.Concurrent (forkIO)
++import Control.Exception (SomeException, catch)
++import Control.Monad (void)
++import Data.ByteString (ByteString)
++import Data.IORef (IORef, atomicModifyIORef', readIORef)
++import qualified Data.Map.Strict as Map
++import Data.Maybe (isJust)
++import Data.Word (Word64)
++
++import UmbraVox.App.Outbox (PaceEnv(..))
++
++data NoticeKind = RelayKind | CapabilityKind
++    deriving stock (Eq, Ord, Show)
++
++data Gate a = Gate
++    { gaOpen :: !Word64    -- ^ when the next may be applied at once
++    , gaHeld :: !(Maybe a) -- ^ waiting; a timer runs
++    }
++
++-- | Apply now, start a timer of this long, or leave it to the running one.
++data Turn = RunNow | Wait !Word64 | Held
++    deriving stock (Eq, Show)
++
++type Gates = Map.Map (ByteString, NoticeKind) (Gate (IO ()))
++
++noticeWindowUs :: Word64
++noticeWindowUs = 600 * 1000000
++
++offerGate :: Word64 -> a -> Maybe (Gate a) -> (Gate a, Turn)
++offerGate now x = offer . maybe (Gate 0 Nothing) id
++  where
++    offer g
++        | isJust (gaHeld g) = (g { gaHeld = Just x }, Held)
++        | now >= gaOpen g = (Gate (now + noticeWindowUs) Nothing, RunNow)
++        | otherwise = (g { gaHeld = Just x }, Wait (gaOpen g - now))
++
++takeGate :: Word64 -> Gate a -> (Gate a, Maybe a)
++takeGate now g = (Gate (now + noticeWindowUs) Nothing, gaHeld g)
++
++-- | Whether something is held for this key: it must then be replaced.
++holding :: IORef Gates -> (ByteString, NoticeKind) -> IO Bool
++holding ref key = maybe False (isJust . gaHeld) . Map.lookup key <$> readIORef ref
++
++-- | Run @act@ now or, for the last one held, when the window ends.
++gated :: IORef Gates -> PaceEnv -> (ByteString, NoticeKind) -> IO () -> IO ()
++gated ref env key act = do
++    now <- peClock env
++    turn <- atomicModifyIORef' ref $ \m ->
++        let (g, t) = offerGate now act (Map.lookup key m) in (Map.insert key g m, t)
++    case turn of
++        RunNow -> act
++        Held -> pure ()
++        Wait us -> void (forkIO (peSleep env us >> later))
++  where
++    later = do
++        now <- peClock env
++        held <- atomicModifyIORef' ref $ \m -> case Map.lookup key m of
++            Nothing -> (m, Nothing)
++            Just g -> let (g', a) = takeGate now g in (Map.insert key g' m, a)
++        maybe (pure ()) (`catch` \(_ :: SomeException) -> pure ()) held
+diff --git a/src/UmbraVox/App/NoticeRelays.hs b/src/UmbraVox/App/NoticeRelays.hs
+new file mode 100644
+--- /dev/null
++++ b/src/UmbraVox/App/NoticeRelays.hs
+@@ -0,0 +1,31 @@
++-- SPDX-License-Identifier: Apache-2.0
++-- | Which relay hosts of a contact's notice are kept.  A contact must not
++-- make us connect to our own computer or local network.
++module UmbraVox.App.NoticeRelays
++    ( keptRelays
++    , relayHostAllowed
++    ) where
++
++import UmbraVox.Identity.HostClass (RawClass(..), classifyRaw)
++import UmbraVox.Identity.Pin (InvRelay(..))
++
++-- | @peer@ is the address of the direct connection the notice came over,
++-- 'Nothing' for one through a relay or a proxy.  A local address is kept
++-- only when that connection is local and both are in one /24 (IPv4) or the
++-- same address (IPv6).
++relayHostAllowed :: Maybe String -> String -> Bool
++relayHostAllowed peer host = case classifyRaw host of
++    RawPublic -> True
++    RawName -> True
++    RawRefused -> False
++    local -> maybe False (nearPeer local) peer
++  where
++    nearPeer kind p = classifyRaw p == kind && sameNet p host
++
++sameNet :: String -> String -> Bool
++sameNet a b = a == b || (':' `notElem` (a ++ b) && net a == net b && not (null (net a)))
++  where
++    net = reverse . dropWhile (/= '.') . reverse
++
++keptRelays :: Maybe String -> [InvRelay] -> [InvRelay]
++keptRelays peer = filter (relayHostAllowed peer . irHost)
+diff --git a/src/UmbraVox/App/Outbound.hs b/src/UmbraVox/App/Outbound.hs
+new file mode 100644
+--- /dev/null
++++ b/src/UmbraVox/App/Outbound.hs
+@@ -0,0 +1,286 @@
++-- SPDX-License-Identifier: Apache-2.0
++-- | The one writer of a chat.  It owns the queue of outgoing payloads and
++-- encrypts each one only when it writes it: the other side counts the
++-- frames, so a frame that is encrypted and not written ends the session.
++module UmbraVox.App.Outbound
++    ( SendResult(..)
++    , sendToSession
++    , queueFrame
++    , sendAnswer
++    , answerWaiting
++    , noteIncoming
++    , hasSendChain
++    , changePacing
++    , awaitIdle
++    ) where
++
++import Control.Concurrent (forkIO)
++import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar, tryPutMVar, withMVar)
++import Control.Exception (IOException, SomeException, catch, try)
++import Control.Monad (unless, void, when)
++import qualified Data.ByteString as BS
++import Data.IORef (IORef, atomicModifyIORef', readIORef, writeIORef)
++import Data.Maybe (isJust)
++import Data.Time.Clock.POSIX (getPOSIXTime)
++import Data.Word (Word16, Word64)
++import GHC.Clock (getMonotonicTimeNSec)
++import System.Timeout (timeout)
++
++import UmbraVox.App.Delivery
++import qualified UmbraVox.App.Meter as Meter
++import UmbraVox.App.Outbox
++import qualified UmbraVox.App.Pace as Pace
++import UmbraVox.App.Parts (splitPayload)
++import UmbraVox.App.Types
++import UmbraVox.Chat.Session (ChatSession(..), sendChatMessage, wipeChatSession)
++import UmbraVox.Chat.Wire (headerSize, innerSize, tagSize)
++import UmbraVox.Crypto.Signal.DoubleRatchet (RatchetError(..), RatchetState(..))
++import UmbraVox.Network.TransportClass (AnyTransport, anySend, anyShutdown)
++import UmbraVox.Protocol.CBOR (encodeMessage)
++import UmbraVox.Protocol.ControlPayload (fillerPayload, isSessionStart)
++
++data SendResult = SendDelivered | SendStoredLocal | SendQueued | SendUnavailable | SendFull
++    deriving stock (Eq, Show)
++    -- ^ 'SendDelivered': the writer has it.  'SendQueued': the responder
++    -- before the initiator's first message.  'SendFull': too much waits.
++
++-- | The session's chat and the connection it goes out on.
++data Line = Line !SessionInfo !(IORef ChatSession) !AnyTransport
++
++-- | Send to a session (remote or local).  The 32-byte sender identity goes
++-- inside the encrypted payload.
++sendToSession :: BS.ByteString -> SessionInfo -> BS.ByteString -> IO SendResult
++sendToSession = queueFrame Nothing False
++
++-- | 'sendToSession' for a message tracked under a number; the flag says
++-- their app should acknowledge it.
++queueFrame :: Maybe Int -> Bool -> BS.ByteString -> SessionInfo -> BS.ByteString -> IO SendResult
++queueFrame number confirm sId si msg = case (siCrypto si, siTransport si) of
++    (BridgeCrypto _, _) -> pure SendUnavailable
++    (RatchetCrypto ref, Nothing) -> sendLocal ref number sId si msg
++    (RatchetCrypto ref, Just t) -> do
++        dead <- readIORef . csEnded =<< readIORef ref
++        over <- ended (siDelivery si)
++        if dead || over then notSent si number else do
++            taken <- enqueue (Line si ref t) (Item sId msg number confirm)
++            -- Refused while still running: the queue is full.
++            stopped <- obEnded <$> readIORef (trOut (siDelivery si))
++            if taken then pure SendDelivered
++            else if stopped then notSent si number
++            else SendFull <$ notSent si number
++
++-- | Queue an answer to the contact in place of one of its kind that still
++-- waits.  Never refused for a full queue, and never waits.
++sendAnswer :: Answer -> BS.ByteString -> SessionInfo -> BS.ByteString -> IO ()
++sendAnswer kind sId si msg = case (siCrypto si, siTransport si) of
++    (RatchetCrypto ref, Just t) -> do
++        env <- readIORef (trEnv (siDelivery si))
++        now <- peClock env
++        delay <- peDelay env
++        let item = Item sId msg Nothing False
++        fresh <- atomicModifyIORef' (trOut (siDelivery si)) $ \ob ->
++            if obEnded ob then (ob, False)
++            else ( ob { obSched = Pace.offer (fromEnum kind) now delay item (obSched ob), obRunning = True }
++                 , not (obRunning ob) )
++        rouse (Line si ref t) fresh
++    _ -> pure ()
++
++answerWaiting :: Answer -> Tracker -> IO Bool
++answerWaiting kind tr = waits <$> readIORef (trOut tr)
++  where
++    waits ob = not (obEnded ob) && Pace.offered (fromEnum kind) (obSched ob)
++
++-- | The size of a frame of the smallest class, the only one a steady pace has.
++pacedSize :: Int
++pacedSize = headerSize + innerSize 0 + tagSize
++
++-- | Measure a frame of theirs, of this many bytes, that has arrived.
++noteIncoming :: Tracker -> Int -> IO ()
++noteIncoming tr size = do
++    env <- readIORef (trEnv tr)
++    now <- peClock env
++    atomicModifyIORef' (trOut tr) $ \ob ->
++        (ob { obIn = Meter.note (peTick env) now (size == pacedSize) (obIn ob) }, ())
++
++-- | Write one frame and measure it.
++writeWire :: Line -> BS.ByteString -> IO ()
++writeWire (Line si _ t) wire = do
++    env <- readIORef (trEnv (siDelivery si))
++    start <- peClock env
++    anySend t (encodeMessage wire)
++    done <- peClock env
++    let ok = BS.length wire == pacedSize && done <= start + peTick env
++    atomicModifyIORef' (trOut (siDelivery si)) $ \ob ->
++        (ob { obOut = Meter.note (peTick env) done ok (obOut ob) }, ())
++
++notSent :: SessionInfo -> Maybe Int -> IO SendResult
++notSent si number = setState (siHistory si) (maybe [] pure number) NotSent >> pure SendUnavailable
++
++-- | A local row: nothing reads the frame.
++sendLocal :: IORef ChatSession -> Maybe Int -> BS.ByteString -> SessionInfo -> BS.ByteString -> IO SendResult
++sendLocal ref number sId si msg = encryptForSend ref sId si msg >>= \case
++    Nothing -> notSent si number
++    Just (Left _) -> pure SendUnavailable
++    Just (Right _) -> withMVar (siSessionLock si) $ \_ -> do
++        status <- readIORef (siStatus si)
++        over <- ended (siDelivery si)
++        pure (if status == Local && not over then SendStoredLocal else SendUnavailable)
++
++enqueue :: Line -> Item -> IO Bool
++enqueue line@(Line si _ _) item = do
++    env <- readIORef (trEnv (siDelivery si))
++    now <- peClock env
++    delay <- peDelay env
++    let add s
++            | isSessionStart (itBytes item) = Pace.pushUrgent item s
++            | otherwise = Pace.push now delay item s
++    (taken, fresh) <- atomicModifyIORef' (trOut (siDelivery si)) $ \ob ->
++        if obEnded ob || Pace.queued (obSched ob) >= maxQueued then (ob, (False, False))
++        else (ob { obSched = add (obSched ob), obRunning = True }, (True, not (obRunning ob)))
++    when taken (rouse line fresh)
++    pure taken
++
++rouse :: Line -> Bool -> IO ()
++rouse line@(Line si _ _) fresh = do
++    when fresh $ void (forkIO (writer line))
++    void (tryPutMVar (trWake (siDelivery si)) ())
++
++-- | Change who wants the steady pace; the schedule follows, and a steady
++-- chat gets a writer even with nothing to say.
++changePacing :: SessionInfo -> (Outbox -> Outbox) -> IO ()
++changePacing si change = case (siCrypto si, siTransport si) of
++    (RatchetCrypto ref, Just t) -> do
++        env <- readIORef (trEnv (siDelivery si))
++        now <- peClock env
++        fresh <- atomicModifyIORef' (trOut (siDelivery si)) (follow now (peTick env) . change)
++        rouse (Line si ref t) fresh
++    _ -> pure ()
++
++follow :: Word64 -> Word64 -> Outbox -> (Outbox, Bool)
++follow now period ob
++    | obEnded ob || not (obOwn ob || obAsked ob) = (ob { obSched = Pace.unsteady (obSched ob) }, False)
++    | otherwise = (ob { obSched = Pace.steady now period (obSched ob), obRunning = True }, not (obRunning ob))
++
++-- | Wait until nothing is queued and nothing is being written.
++awaitIdle :: Tracker -> IO ()
++awaitIdle tr = do
++    done <- newEmptyMVar
++    idle <- atomicModifyIORef' (trOut tr) $ \ob ->
++        if quiet ob then (ob, True) else (ob { obWaiters = done : obWaiters ob }, False)
++    unless idle (takeMVar done)
++
++quiet :: Outbox -> Bool
++quiet ob = not (obBusy ob) && (obEnded ob || Pace.pending (obSched ob) == 0)
++
++data Todo = Leave | Write !Item | Sleep !(Maybe Word64)
++
++plan :: Word64 -> Outbox -> (Outbox, Todo)
++plan now ob
++    | obEnded ob = (ob { obRunning = False }, Leave)
++    | otherwise = case Pace.step now (cut (obNumber ob)) (obSched ob) of
++        (Pace.Emit item, s) -> (busy s, Write item)
++        (Pace.Fill, s) -> (busy s, Write (Item (obSender ob) fillerPayload Nothing False))
++        (Pace.SleepUntil at, s) -> (ob { obSched = s }, Sleep (Just (at - min at now)))
++        (Pace.Idle, s) -> (ob { obSched = s, obRunning = False }, Leave)
++  where
++    busy s = ob { obSched = s, obBusy = True, obNumber = obNumber ob + 1 }
++
++-- | One frame per tick; the message is tracked by its last part.
++cut :: Word16 -> Item -> [Item]
++cut number item = case splitPayload number (itBytes item) of
++    Nothing -> [item]
++    Just parts ->
++        [ item { itBytes = p, itNumber = Nothing, itConfirm = False } | p <- init parts ]
++            ++ [ item { itBytes = last parts } ]
++
++writer :: Line -> IO ()
++writer line@(Line si _ _) = do
++    let tr = siDelivery si
++    env <- readIORef (trEnv tr)
++    now <- peClock env
++    atomicModifyIORef' (trOut tr) (plan now) >>= \case
++        Leave -> release tr
++        Write item -> writeItem line item >> finished tr >> writer line
++        Sleep limit -> peWait env limit (trWake tr) >> writer line
++
++finished :: Tracker -> IO ()
++finished tr = atomicModifyIORef' (trOut tr) (\ob -> (ob { obBusy = False }, ())) >> release tr
++
++release :: Tracker -> IO ()
++release tr = do
++    waiting <- atomicModifyIORef' (trOut tr) $ \ob ->
++        if quiet ob then (ob { obWaiters = [] }, obWaiters ob) else (ob, [])
++    mapM_ (`putMVar` ()) waiting
++
++-- | Encrypting and writing are one step under the write lock; the session
++-- lock, which the receiver also takes, is not held while the socket blocks.
++-- A write over its time limit ends the connection, which is then dialled
++-- again like any other that broke.
++writeItem :: Line -> Item -> IO ()
++writeItem line@(Line si _ _) item = do
++    limit <- peWriteLimit <$> readIORef (trEnv (siDelivery si))
++    let one = withMVar (trWrite (siDelivery si)) (\_ -> sendFrame line item)
++    done <- try (timeout (fromIntegral limit) one)
++    case done of
++        Right (Just ()) -> pure ()
++        Right Nothing -> abandon line
++        Left (_ :: SomeException) -> abandon line
++
++sendFrame :: Line -> Item -> IO ()
++sendFrame line@(Line si ref _) item =
++    encryptForSend ref (itSender item) si (itBytes item) >>= \case
++        Nothing -> void (notSent si (itNumber item))
++        Just (Left err) -> do
++            when (exchangeEnded err) $ abandon line
++            void (notSent si (itNumber item))
++        Just (Right wire) -> case itNumber item of
++            Nothing -> writeWire line wire
++            Just n -> writeNumbered line item n wire
++  where
++    exchangeEnded err = case err of
++        ExchangeRefused _ -> True
++        _ -> False
++
++-- | Registered as waiting before the frame is written.  A failed write
++-- cannot tell what left: delivery unknown.
++writeNumbered :: Line -> Item -> Int -> BS.ByteString -> IO ()
++writeNumbered line@(Line si _ _) item n wire = do
++    mid <- messageId wire
++    when (itConfirm item) (getMonotonicTimeNSec >>= noteSent (siDelivery si))
++    register (siDelivery si) mid n >>= \case
++        Nothing -> void (notSent si (Just n))
++        Just old -> do
++            setState (siHistory si) old DeliveryUnknown
++            try (writeWire line wire) >>= \case
++                Right () -> markSent (siDelivery si) (siHistory si) n
++                Left (_ :: IOException) -> do
++                    setState (siHistory si) [n] DeliveryUnknown
++                    abandon line
++
++-- | Wipe, drop what waits, then wake the receive loop, which takes the
++-- session down and dials again.
++abandon :: Line -> IO ()
++abandon (Line si ref t) = do
++    withMVar (siSessionLock si) $ \_ -> wipeChatSession =<< readIORef ref
++    closeOutbox (siDelivery si)
++    anyShutdown t `catch` \(_ :: SomeException) -> pure ()
++
++-- | The next frame of this session, under its lock.  'Nothing' when the
++-- session is over: it uses no key, its ratchet may be zeroed.
++encryptForSend :: IORef ChatSession -> BS.ByteString -> SessionInfo -> BS.ByteString
++               -> IO (Maybe (Either RatchetError BS.ByteString))
++encryptForSend ref sId si msg = withMVar (siSessionLock si) $ \_ -> do
++    over <- ended (siDelivery si)
++    if over then pure Nothing else do
++        session <- readIORef ref
++        wallNow <- floor <$> getPOSIXTime :: IO Word64
++        r <- sendChatMessage session sId msg wallNow
++        mapM_ (writeIORef ref . fst) r
++        pure (Just (snd <$> r))
++
++-- | Whether this side can encrypt yet: the responder cannot before the
++-- initiator's first message.
++hasSendChain :: SessionInfo -> IO Bool
++hasSendChain si = case siCrypto si of
++    RatchetCrypto ref -> isJust . rsDHRecv . csRatchet <$> readIORef ref
++    BridgeCrypto _ -> pure True
+diff --git a/src/UmbraVox/App/Outbox.hs b/src/UmbraVox/App/Outbox.hs
+new file mode 100644
+--- /dev/null
++++ b/src/UmbraVox/App/Outbox.hs
+@@ -0,0 +1,90 @@
++-- SPDX-License-Identifier: Apache-2.0
++-- | What one chat has waiting to be written, and the clock and chance its
++-- writer uses.  Operations: "UmbraVox.App.Outbound".
++module UmbraVox.App.Outbox
++    ( Item(..)
++    , Outbox(..)
++    , emptyOutbox
++    , PaceEnv(..)
++    , defaultPaceEnv
++    , maxQueued
++    , Answer(..)
++    ) where
++
++import Control.Concurrent (threadDelay)
++import Control.Concurrent.MVar (MVar, takeMVar)
++import Control.Monad (void)
++import Data.Bits (shiftL, (.|.))
++import Data.ByteString (ByteString)
++import qualified Data.ByteString as BS
++import Data.Word (Word16, Word64)
++import GHC.Clock (getMonotonicTimeNSec)
++import System.Timeout (timeout)
++
++import UmbraVox.App.Meter (Trace, emptyTrace)
++import UmbraVox.App.Pace (Sched, emptySched)
++import UmbraVox.App.PaceJoin (Join, JoinAsk, joinPermit)
++import UmbraVox.Crypto.Random (randomBytes)
++
++-- | What the contact's frames make us send; one of each waits at most.
++data Answer = PongAnswer | PaceAnswer | PaceSwitch | AckAnswer
++    deriving stock (Eq, Show, Enum)
++
++-- | One payload, encrypted only when it is written.
++data Item = Item
++    { itSender  :: !ByteString
++    , itBytes   :: !ByteString
++    , itNumber  :: !(Maybe Int)  -- ^ the own message this frame completes
++    , itConfirm :: !Bool         -- ^ their app should acknowledge it
++    }
++
++data Outbox = Outbox
++    { obSched   :: !(Sched Item)
++    , obRunning :: !Bool         -- ^ a writer thread runs
++    , obBusy    :: !Bool         -- ^ it is writing
++    , obEnded   :: !Bool         -- ^ nothing more is written
++    , obWaiters :: [MVar ()]     -- ^ told when nothing waits
++    , obOwn     :: !Bool         -- ^ our switch is on
++    , obAsked   :: !Bool         -- ^ they asked for the steady pace
++    , obEnding  :: !Bool         -- ^ they ended theirs; we stop when the hold is over
++    , obHidden  :: !Bool         -- ^ their app asked ours not to show whether they are online
++    , obIn      :: !Trace        -- ^ their frames as they arrived
++    , obOut     :: !Trace        -- ^ ours as they were written
++    , obSender  :: !ByteString   -- ^ for fillers
++    , obNumber  :: !Word16       -- ^ of the next payload cut into parts
++    }
++
++emptyOutbox :: Outbox
++emptyOutbox =
++    Outbox emptySched False False False [] False False False False emptyTrace emptyTrace BS.empty 0
++
++data PaceEnv = PaceEnv
++    { peClock  :: IO Word64    -- ^ monotonic microseconds
++    , peDelay  :: IO Word64    -- ^ the wait of one frame, microseconds
++    , peTick   :: !Word64      -- ^ the steady period, microseconds
++    , peWait   :: Maybe Word64 -> MVar () -> IO ()  -- ^ at most this long, or until woken
++    , pePermit :: JoinAsk -> Maybe Join  -- ^ whether we keep the pace a contact asks for
++    , peExtra  :: IO Word64    -- ^ a random addition to a hold
++    , peSleep  :: Word64 -> IO ()
++    , peWriteLimit :: !Word64  -- ^ one frame not written in this time ends the connection
++    }
++
++-- | A wait of 0 to 2 s; a tick every 5 s; 30 s for one write.
++defaultPaceEnv :: PaceEnv
++defaultPaceEnv = PaceEnv
++    { peClock = (`div` 1000) <$> getMonotonicTimeNSec
++    , peDelay = (`mod` 2000001) <$> randomWord
++    , peTick = 5000000
++    , peWait = \limit wake -> maybe (takeMVar wake) (\us -> void (timeout (fromIntegral us) (takeMVar wake))) limit
++    , pePermit = joinPermit
++    , peExtra = (`mod` 300000001) <$> randomWord
++    , peSleep = threadDelay . fromIntegral
++    , peWriteLimit = 30000000
++    }
++
++randomWord :: IO Word64
++randomWord = BS.foldl' (\a b -> shiftL a 8 .|. fromIntegral b) 0 <$> randomBytes 8
++
++-- | Most frames that wait in one chat; further ones are refused.
++maxQueued :: Int
++maxQueued = 256
+diff --git a/src/UmbraVox/App/Pace.hs b/src/UmbraVox/App/Pace.hs
+new file mode 100644
+--- /dev/null
++++ b/src/UmbraVox/App/Pace.hs
+@@ -0,0 +1,123 @@
++-- SPDX-License-Identifier: Apache-2.0
++-- | When the next frame of a chat leaves.  Pure: the caller gives the time
++-- and the random delays, all in microseconds.
++--
++-- Normal: each frame waits its own delay; the order stays.  Steady: one
++-- frame at each tick of a fixed grid, the head of the queue or a filler.
++-- Ticks that were missed are not made up for.
++module UmbraVox.App.Pace
++    ( Sched
++    , Next(..)
++    , emptySched
++    , push
++    , pushUrgent
++    , offer
++    , offered
++    , pending
++    , steady
++    , unsteady
++    , isSteady
++    , step
++    , queued
++    ) where
++
++import Data.Sequence (Seq, ViewL(..), (|>))
++import qualified Data.Sequence as Seq
++import Data.Word (Word64)
++
++data Slot a = Slot
++    { slDue    :: !Word64
++    , slUrgent :: !Bool
++    , slItem   :: a
++    }
++
++data Sched a = Sched
++    { scQueue :: !(Seq (Slot a))
++    , scLow   :: ![(Int, Slot a)]            -- ^ answers, at most one of a kind
++    , scLast  :: !Word64                     -- ^ the latest due time given out
++    , scTick  :: !(Maybe (Word64, Word64))   -- ^ steady: next tick and period
++    }
++
++data Next a = Emit a | Fill | SleepUntil !Word64 | Idle
++    deriving stock (Eq, Show)
++
++emptySched :: Sched a
++emptySched = Sched Seq.empty [] 0 Nothing
++
++-- | Queue a frame that may leave @delay@ from @now@, never before one
++-- queued earlier.
++push :: Word64 -> Word64 -> a -> Sched a -> Sched a
++push now delay item s = s { scQueue = scQueue s |> Slot due False item, scLast = due }
++  where
++    due = max (scLast s) (now + delay)
++
++-- | A frame that leaves at once, in either mode (the session start).
++pushUrgent :: a -> Sched a -> Sched a
++pushUrgent item s = s { scQueue = scQueue s |> Slot (scLast s) True item }
++
++-- | An answer to the contact, of a kind of which one waits: a repeat takes
++-- its place.  It leaves only while nothing else waits.
++offer :: Int -> Word64 -> Word64 -> a -> Sched a -> Sched a
++offer kind now delay item s = case break ((== kind) . fst) (scLow s) of
++    (before, (_, slot) : after) -> s { scLow = before ++ (kind, slot { slItem = item }) : after }
++    (before, []) -> s { scLow = before ++ [(kind, Slot (now + delay) False item)] }
++
++offered :: Int -> Sched a -> Bool
++offered kind = any ((== kind) . fst) . scLow
++
++steady :: Word64 -> Word64 -> Sched a -> Sched a
++steady now period s = case scTick s of
++    Just _ -> s
++    Nothing -> s { scTick = Just (now + max 1 period, max 1 period) }
++
++unsteady :: Sched a -> Sched a
++unsteady s = s { scTick = Nothing }
++
++isSteady :: Sched a -> Bool
++isSteady s = scTick s /= Nothing
++
++-- | The frames that wait, answers not counted.
++queued :: Sched a -> Int
++queued = Seq.length . scQueue
++
++-- | Everything that waits.
++pending :: Sched a -> Int
++pending s = queued s + length (scLow s)
++
++-- | What to do at time @now@.  In steady mode @cut@ divides the head into
++-- frames of one tick each.
++step :: Word64 -> (a -> [a]) -> Sched a -> (Next a, Sched a)
++step now cut s = case (Seq.viewl (scQueue s), scTick s) of
++    (slot :< rest, _) | slUrgent slot -> (Emit (slItem slot), s { scQueue = rest })
++    (_, Just tick) -> onTick now cut tick s
++    (slot :< rest, Nothing)
++        | slDue slot <= now -> (Emit (slItem slot), s { scQueue = rest })
++        | otherwise -> (SleepUntil (slDue slot), s)
++    (EmptyL, Nothing) -> answer now s
++
++answer :: Word64 -> Sched a -> (Next a, Sched a)
++answer now s = case scLow s of
++    [] -> (Idle, s)
++    (_, slot) : rest
++        | slDue slot <= now -> (Emit (slItem slot), s { scLow = rest })
++        | otherwise -> (SleepUntil (slDue slot), s)
++
++onTick :: Word64 -> (a -> [a]) -> (Word64, Word64) -> Sched a -> (Next a, Sched a)
++onTick now cut (at, period) s
++    | now < at = (SleepUntil at, s)
++    | otherwise = takeHead cut (promote s { scTick = Just (at + period * ((now - at) `div` period + 1), period) })
++
++-- | With nothing else waiting the first answer takes the head.
++promote :: Sched a -> Sched a
++promote s = case scLow s of
++    (_, slot) : rest | Seq.null (scQueue s) -> s { scQueue = Seq.singleton slot, scLow = rest }
++    _ -> s
++
++takeHead :: (a -> [a]) -> Sched a -> (Next a, Sched a)
++takeHead cut s = case Seq.viewl (scQueue s) of
++    EmptyL -> (Fill, s)
++    slot :< rest -> case cut (slItem slot) of
++        [] -> (Fill, s { scQueue = rest })
++        first : others ->
++            let kept = Seq.fromList [ slot { slItem = o } | o <- others ]
++            in (Emit first, s { scQueue = kept <> rest })
+diff --git a/src/UmbraVox/App/PaceJoin.hs b/src/UmbraVox/App/PaceJoin.hs
+new file mode 100644
+--- /dev/null
++++ b/src/UmbraVox/App/PaceJoin.hs
+@@ -0,0 +1,47 @@
++-- SPDX-License-Identifier: Apache-2.0
++-- | What our app does when a contact asks it to keep a steady pace.  Pure.
++module UmbraVox.App.PaceJoin
++    ( JoinAsk(..)
++    , Join(..)
++    , joinPermit
++    , holdUs
++    , maxJoined
++    ) where
++
++import Data.Word (Word64)
++
++-- | A joined pace with one contact, times in microseconds.
++data Join = Join
++    { joStarted :: !Word64
++    , joUntil   :: !Word64  -- ^ kept at least until then
++    } deriving stock (Eq, Show)
++
++data JoinAsk = JoinAsk
++    { jaNever  :: !Bool          -- ^ the setting "never join"
++    , jaOwnOn  :: !Bool          -- ^ our own switch is on
++    , jaNow    :: !Word64
++    , jaExtra  :: !Word64        -- ^ a random addition to the hold
++    , jaEarlier :: !(Maybe Join) -- ^ the last one with this contact
++    , jaOthers :: !Int           -- ^ other chats paced because they asked
++    }
++
++holdUs, hourUs :: Word64
++holdUs = 15 * 60 * 1000000
++hourUs = 60 * 60 * 1000000
++
++maxJoined :: Int
++maxJoined = 2
++
++-- | 'Nothing' refuses.  A repeated request inside a hold continues it; a
++-- contact starts one at most once an hour; two chats at a time.
++joinPermit :: JoinAsk -> Maybe Join
++joinPermit ask
++    | jaNever ask = Nothing
++    | jaOwnOn ask = Just (Join now now)
++    | Just j <- jaEarlier ask, now < joUntil j = Just j
++    | maybe False recent (jaEarlier ask) = Nothing
++    | jaOthers ask >= maxJoined = Nothing
++    | otherwise = Just (Join now (now + holdUs + jaExtra ask))
++  where
++    now = jaNow ask
++    recent j = joUntil j > joStarted j && now < joStarted j + hourUs
+diff --git a/src/UmbraVox/App/Parts.hs b/src/UmbraVox/App/Parts.hs
+new file mode 100644
+--- /dev/null
++++ b/src/UmbraVox/App/Parts.hs
+@@ -0,0 +1,81 @@
++-- SPDX-License-Identifier: Apache-2.0
++-- | A payload longer than one frame of the smallest size class, cut into
++-- parts and joined again.  Parts come one after the other; anything else in
++-- between, a gap or a repeat drops what was gathered.
++module UmbraVox.App.Parts
++    ( onePart
++    , partData
++    , maxParts
++    , splitPayload
++    , Assembly
++    , noAssembly
++    , gathered
++    , takeFrame
++    ) where
++
++import Data.ByteString (ByteString)
++import qualified Data.ByteString as BS
++import Data.Word (Word16)
++
++import UmbraVox.Protocol.ControlPayload (Part(..), decodePart, encodePart, isFiller, isPart)
++
++-- | The longest payload of a 256 byte frame; the data of one part; the most
++-- parts of one payload.
++onePart, partData, maxParts :: Int
++onePart = 220
++partData = 210
++maxParts = 96
++
++-- | 'Nothing' when the payload needs no parts, or more than allowed.
++splitPayload :: Word16 -> ByteString -> Maybe [ByteString]
++splitPayload number payload
++    | BS.length payload <= onePart || isPart payload || count > maxParts = Nothing
++    | otherwise = Just [ part i | i <- [0 .. count - 1] ]
++  where
++    count = (BS.length payload + partData - 1) `div` partData
++    part i = encodePart (Part number i count (BS.take partData (BS.drop (i * partData) payload)))
++
++data Partial = Partial
++    { paNumber :: !Word16
++    , paCount  :: !Int
++    , paNext   :: !Int
++    , paChunks :: [ByteString]  -- ^ newest first
++    }
++
++newtype Assembly = Assembly (Maybe Partial)
++
++noAssembly :: Assembly
++noAssembly = Assembly Nothing
++
++-- | The bytes held.
++gathered :: Assembly -> Int
++gathered (Assembly p) = maybe 0 (sum . map BS.length . paChunks) p
++
++-- | What a received payload gives: itself, the joined whole of its last
++-- part, or nothing.  A filler changes nothing.
++takeFrame :: ByteString -> Assembly -> (Assembly, Maybe ByteString)
++takeFrame payload held
++    | isFiller payload = (held, Nothing)
++    | not (isPart payload) = (noAssembly, Just payload)
++    | otherwise = maybe (noAssembly, Nothing) (add held) (decodePart payload)
++
++add :: Assembly -> Part -> (Assembly, Maybe ByteString)
++add (Assembly held) p
++    | not (valid p) = (noAssembly, Nothing)
++    | ptIndex p == 0 = grow (Partial (ptNumber p) (ptCount p) 0 [])
++    | Just a <- held, follows a = grow a
++    | otherwise = (noAssembly, Nothing)
++  where
++    follows a = paNumber a == ptNumber p && paCount a == ptCount p && paNext a == ptIndex p
++    grow a
++        | ptIndex p + 1 == ptCount p = (noAssembly, whole (BS.concat (reverse (ptData p : paChunks a))))
++        | otherwise =
++            (Assembly (Just a { paNext = ptIndex p + 1, paChunks = BS.copy (ptData p) : paChunks a }), Nothing)
++    -- Parts never carry parts or fillers.
++    whole bytes
++        | isPart bytes || isFiller bytes = Nothing
++        | otherwise = Just bytes
++
++valid :: Part -> Bool
++valid p = ptCount p >= 2 && ptCount p <= maxParts && ptIndex p < ptCount p
++    && not (BS.null (ptData p)) && BS.length (ptData p) <= partData
+diff --git a/src/UmbraVox/App/Presence.hs b/src/UmbraVox/App/Presence.hs
+new file mode 100644
+--- /dev/null
++++ b/src/UmbraVox/App/Presence.hs
+@@ -0,0 +1,28 @@
++-- SPDX-License-Identifier: Apache-2.0
++-- | What the screen says of whether a contact is online.  While their app
++-- asks ours not to show it, we do not.  Nothing enforces this on either side,
++-- and the chat connects and reconnects as before.
++module UmbraVox.App.Presence
++    ( presenceUnknown
++    , shownTag
++    , unknownTag
++    ) where
++
++import Data.IORef (readIORef)
++
++import UmbraVox.App.Outbox (Outbox(..))
++import UmbraVox.App.Types (ContactStatus(..), SessionInfo(..), Tracker(..), statusTag)
++
++-- | Known from their pace request, and kept by the row after its session ends.
++presenceUnknown :: SessionInfo -> IO Bool
++presenceUnknown si = obHidden <$> readIORef (trOut (siDelivery si))
++
++unknownTag :: String
++unknownTag = " ?"
++
++-- | The mark of a row: online and offline become unknown.
++shownTag :: SessionInfo -> IO String
++shownTag si = do
++    status <- readIORef (siStatus si)
++    hidden <- presenceUnknown si
++    pure (if hidden && status `elem` [Online, Offline] then unknownTag else statusTag status)
+--- a/src/UmbraVox/App/Startup.hs
++++ b/src/UmbraVox/App/Startup.hs
+@@ -44,6 +44,7 @@
+     , expandHome
+     ) where
+ 
++import UmbraVox.App.Outbox (defaultPaceEnv)
+ import UmbraVox.App.TitleSign (initialTitle)
+ import UmbraVox.App.KeepTable (emptyKeepTable)
+ import UmbraVox.App.Backoff (noMisses)
+@@ -279,6 +280,11 @@
+         <*> newIORef emptyKeepTable      -- cfgKeep: nothing to keep yet
+         <*> newIORef Nothing             -- cfgHelp: no helper runner yet
+         <*> newIORef initialTitle        -- cfgTitle: on, nothing unread
++        <*> newIORef False               -- cfgMorePrivacy: off
++        <*> newIORef defaultPaceEnv      -- cfgPacing: the real clock and chance
++        <*> newIORef False               -- cfgPaceNever: join when asked
++        <*> newIORef Map.empty           -- cfgPaceJoins
++        <*> newIORef Map.empty           -- cfgNoticeGates
+ 
+ initializeLocalIdentity :: AppConfig -> IO IdentityKey
+ initializeLocalIdentity cfg = do
+--- a/src/UmbraVox/App/Switches.hs
++++ b/src/UmbraVox/App/Switches.hs
+@@ -40,6 +40,8 @@
+     , pathKey
+     , socksProxyKey
+     , titleSignKey
++    , morePrivacyKey
++    , paceNeverKey
+     , pathModeName
+     , parsePathModeName
+     , storePathMode
+@@ -98,6 +100,14 @@
+ titleSignKey :: String
+ titleSignKey = "title_sign"
+ 
++-- | "More privacy": a steady pace; off unless stored on.
++morePrivacyKey :: String
++morePrivacyKey = "more_privacy"
++
++-- | "Never join": keep no steady pace because a contact asks.
++paceNeverKey :: String
++paceNeverKey = "pace_never_join"
++
+ -- | The stored name of the request policy.
+ requestPolicyName :: RequestPolicy -> String
+ requestPolicyName RequestsNone = "none"
+@@ -145,6 +155,8 @@
+     -- The path setting; a value this version cannot read keeps the
+     -- default (direct first: relays only as backup).
+     path <- setting pathKey
++    mp <- setting morePrivacyKey >>= \v -> onOffSetting v (writeIORef (cfgMorePrivacy cfg)) morePrivacyKey
++    nj <- setting paceNeverKey >>= \v -> onOffSetting v (writeIORef (cfgPaceNever cfg)) paceNeverKey
+     pl <- case path >>= parsePathModeName of
+         Just m -> writeIORef (cfgPathMode cfg) m >> pure [(pathKey, pathModeName m)]
+         Nothing -> pure []
+@@ -159,7 +171,7 @@
+                 "Relay-only without a relay: nothing connects until you add one (Settings > Discovery > 7)"
+             | otherwise = Nothing
+         notices = [ n | Just n <- [nP, relayNotice, relayOnlyNotice, proxyNotice] ]
+-    pure ( p ++ d ++ l ++ f ++ ts ++ pl ++ rl ++ xl
++    pure ( p ++ d ++ l ++ f ++ ts ++ mp ++ nj ++ pl ++ rl ++ xl
+          , if null notices then Nothing else Just (intercalate "; " notices) )
+ 
+ -- | The socks_proxy option, when set, is for this run (applied at start);
+@@ -358,7 +370,7 @@
+     | k == relayOnlyKey = onOffCodes
+     | k == legacyReachKey =
+         [ ("penumbra", 1), ("dusk", 2), ("twilight", 3), ("daylight", 4), ("glare", 5) ]
+-    | k `elem` [dhtKey, lanKey, findableKey, titleSignKey] = onOffCodes
++    | k `elem` [dhtKey, lanKey, findableKey, titleSignKey, morePrivacyKey, paceNeverKey] = onOffCodes
+     | k == pathKey = [(pathModeName DirectFirst, 0), (pathModeName DirectOnly, 1)]
+     | otherwise = []
+   where
+--- a/src/UmbraVox/App/Types.hs
++++ b/src/UmbraVox/App/Types.hs
+@@ -28,10 +28,11 @@
+     ) where
+ 
+ import Control.Concurrent (ThreadId)
+-import Control.Concurrent.MVar (MVar, newMVar)
++import Control.Concurrent.MVar (MVar, newEmptyMVar, newMVar)
+ import Data.ByteString (ByteString)
+ import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
+ import Data.Word (Word64)
++import UmbraVox.App.Outbox (Outbox, PaceEnv, defaultPaceEnv, emptyOutbox)
+ import UmbraVox.Chat.OutboundQueue (OutboundQueue)
+ import UmbraVox.Chat.Session (ChatSession)
+ import UmbraVox.Network.ProviderCatalog (TransportProviderId)
+@@ -161,11 +162,16 @@
+ data Tracker = Tracker
+     { trState :: IORef Delivery
+     , trWrite :: MVar ()  -- ^ held while a frame is encrypted and written
++    , trOut   :: IORef Outbox  -- ^ what waits to be written
++    , trWake  :: MVar ()       -- ^ wakes the writer
++    , trEnv   :: IORef PaceEnv
+     }
+ 
+ -- | @True@ for a request: nothing is acknowledged before Accept.
+ newTracker :: Bool -> IO Tracker
+-newTracker holding = Tracker <$> newIORef (Delivery 0 [] holding [] [] False False Nothing) <*> newMVar ()
++newTracker holding = Tracker
++    <$> newIORef (Delivery 0 [] holding [] [] False False Nothing) <*> newMVar ()
++    <*> newIORef emptyOutbox <*> newEmptyMVar <*> newIORef defaultPaceEnv
+ 
+ -- | The entry as it is written to an export file, without the delivery
+ -- state: further lines of a text are indented and other control characters
+--- a/src/UmbraVox/Identity/Store.hs
++++ b/src/UmbraVox/Identity/Store.hs
+@@ -1826,6 +1826,7 @@
+     contacts0 <- readIORef (isContacts store)
+     case lookupContact fp contacts0 of
+         Nothing -> pure (Left (StoreInvalidContact "contact not found"))
++        Just c | scRelays c == relays -> pure (Right ())  -- nothing to write
+         Just c -> do
+             v <- validateContact c { scRelays = relays }
+             case v of
+@@ -1853,7 +1854,12 @@
+ identityStoreSetContactCapability :: IdentityStore -> Fingerprint -> ByteString -> IO (Either StoreError ())
+ identityStoreSetContactCapability store fp cap
+     | BS.length cap /= capabilityLen = pure (Left (StoreInvalidContact "capability must be 32 bytes"))
+-    | otherwise = changeAndWrite store (isContacts store) $ \contacts ->
++    | otherwise = do
++        held <- lookupContact fp <$> readIORef (isContacts store)
++        if maybe False unchanged held then pure (Right ()) else replace
++  where
++    unchanged c = storedAccepted c && scCapability c == cap
++    replace = changeAndWrite store (isContacts store) $ \contacts ->
+         case lookupContact fp contacts of
+             Nothing -> Left (StoreInvalidContact "contact not found")
+             Just c | not (storedAccepted c) -> Left StoreNotAccepted
+--- a/src/UmbraVox/Protocol/ControlPayload.hs
++++ b/src/UmbraVox/Protocol/ControlPayload.hs
+@@ -45,6 +45,14 @@
+ -- * Keepalive, @0xFF "UVKA" 0x01@ (are you there) and @0x02@ (yes), nothing
+ --   after: sent in quiet sessions and answered by the peer
+ --   ("UmbraVox.App.KeepSession").
++-- * Filler, @0xFF "UVFL" 0x01@, nothing after: fills an empty tick of the
++--   steady pace; dropped after decryption.
++-- * Part, @0xFF "UVPT" 0x01 message(2) index(1) count(1) bytes@: a piece of
++--   a payload too long for one frame ("UmbraVox.App.Parts").
++-- * Pace, @0xFF "UVPR" 0x01 what(1)@: 0 the request ends, 1 please keep the
++--   pace, 2 I do, 3 I do not.
++--   The last three are new wire values: T01/T03 review before the wire is
++--   frozen.
+ module UmbraVox.Protocol.ControlPayload
+     ( isControlPayload
+     , sessionStartPayload
+@@ -67,11 +75,22 @@
+     , isNameNotice
+     , encodeNameNotice
+     , decodeNameNotice
++    , fillerPayload
++    , isFiller
++    , Part(..)
++    , isPart
++    , encodePart
++    , decodePart
++    , PaceMessage(..)
++    , isPace
++    , encodePace
++    , decodePace
+     ) where
+ 
+ import Data.ByteString (ByteString)
+ import qualified Data.ByteString as BS
+ import qualified Data.ByteString.Char8 as C8
++import Data.Word (Word16)
+ 
+ import UmbraVox.Identity.Pin
+     (InvRelay, encodeInvRelays, invitationMaxNameLength, parseInvRelays, sanitizeDisplayName)
+@@ -174,3 +193,53 @@
+     n = fromIntegral (BS.index bs 6) :: Int
+     body = BS.drop 7 bs
+     name = C8.unpack body
++
++fillerPayload :: ByteString
++fillerPayload = BS.pack [0xFF, 0x55, 0x56, 0x46, 0x4C, 0x01]
++
++isFiller :: ByteString -> Bool
++isFiller = (== fillerPayload)
++
++partTag :: ByteString
++partTag = BS.pack [0xFF, 0x55, 0x56, 0x50, 0x54, 0x01]
++
++data Part = Part
++    { ptNumber :: !Word16
++    , ptIndex  :: !Int
++    , ptCount  :: !Int
++    , ptData   :: !ByteString
++    }
++
++isPart :: ByteString -> Bool
++isPart = BS.isPrefixOf partTag
++
++-- | Index and count are one byte each.
++encodePart :: Part -> ByteString
++encodePart p = partTag <> BS.pack [hi, lo, byte (ptIndex p), byte (ptCount p)] <> ptData p
++  where
++    hi = fromIntegral (ptNumber p `div` 256)
++    lo = fromIntegral (ptNumber p)
++    byte = fromIntegral
++
++decodePart :: ByteString -> Maybe Part
++decodePart bs
++    | not (isPart bs) || BS.length bs < 10 = Nothing
++    | otherwise = Just (Part (at 6 * 256 + at 7) (at 8) (at 9) (BS.drop 10 bs))
++  where
++    at :: Num a => Int -> a
++    at = fromIntegral . BS.index bs
++
++paceTag :: ByteString
++paceTag = BS.pack [0xFF, 0x55, 0x56, 0x50, 0x52, 0x01]
++
++data PaceMessage = PaceEnd | PaceAsk | PaceYes | PaceNo
++    deriving stock (Eq, Show, Enum, Bounded)
++
++isPace :: ByteString -> Bool
++isPace = BS.isPrefixOf paceTag
++
++encodePace :: PaceMessage -> ByteString
++encodePace m = paceTag <> BS.singleton (fromIntegral (fromEnum m))
++
++decodePace :: ByteString -> Maybe PaceMessage
++decodePace bs = lookup bs [ (encodePace m, m) | m <- [minBound .. maxBound] ]
+--- a/src/UmbraVox/TUI/Actions/Session.hs
++++ b/src/UmbraVox/TUI/Actions/Session.hs
+@@ -16,13 +16,12 @@
+ import UmbraVox.App.SessionTrust (quotedName, sessionShownName)
+ import Control.Concurrent (forkIO, killThread, myThreadId, threadDelay)
+ import Control.Concurrent.MVar (MVar, modifyMVar, newMVar, withMVar)
+-import Control.Exception (IOException, bracket_, catch, onException, SomeException, throwIO, try)
++import Control.Exception (bracket_, catch, onException, SomeException, throwIO, try)
+ import Control.Monad (forM_, void, when, unless)
+ import qualified Data.ByteString as BS
+ import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
+ import qualified Data.Map.Strict as Map
+ import Data.Time.Clock.POSIX (getPOSIXTime)
+-import Data.Word (Word64)
+ import Data.List (isPrefixOf)
+ import Data.Maybe (fromMaybe, isJust, isNothing)
+ import UmbraVox.App.Defaults (maxFrameSize, maxHeldPerRequest, maxPendingRequests)
+@@ -40,26 +39,34 @@
+ import UmbraVox.TUI.Types
+ import UmbraVox.TUI.Render (isPfx)
+ import UmbraVox.Chat.Session
+-    (ChatSession(..), initChatSession, sendChatMessage, recvChatMessage, wipeChatSession)
++    (ChatSession(..), initChatSession, recvChatMessage, wipeChatSession)
+ import UmbraVox.Crypto.Random (randomBytes)
+ import qualified UmbraVox.Crypto.Generated.FFI.SHA256 as SHA256FFI
+ import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
+ import UmbraVox.Network.TransportClass
+-    (AnyTransport, anyClose, anyInfo, anySend, anyRecv, anyShutdown)
+-import UmbraVox.Protocol.CBOR (encodeMessage)
++    (AnyTransport, anyClose, anyInfo, anyPeerAddress, anyRecv)
++import UmbraVox.Network.DialBack (rawHost)
++import UmbraVox.Network.ProxyState (proxyInUse)
+ import UmbraVox.Protocol.ControlPayload
+     ( decodeAcceptNotice, decodeRelayNotice, encodeAcceptNotice, encodeRelayNotice, isAcceptNotice
+     , isControlPayload, isRelayNotice, isSessionStart, sessionStartPayload
+     , decodeDeliveryAck, encodeDeliveryAck, isDeliveryAck, decodeNameNotice, encodeNameNotice, isNameNotice
+-    , isKeepAlivePing, isKeepAlivePong, keepAlivePongPayload )
+-import GHC.Clock (getMonotonicTimeNSec)
++    , isKeepAlivePing, isKeepAlivePong, keepAlivePongPayload, isPace )
+ import UmbraVox.App.Delivery
++import UmbraVox.App.HistoryLimit (addBounded)
++import UmbraVox.App.NoticeGate (NoticeKind(..), gated, holding)
++import UmbraVox.App.NoticeRelays (keptRelays)
++import UmbraVox.App.MorePrivacy (preparePacing, receivePace, startPacing)
++import UmbraVox.App.Outbound
++    (SendResult(..), answerWaiting, hasSendChain, noteIncoming, queueFrame, sendAnswer, sendToSession)
++import UmbraVox.App.Outbox (Answer(..))
++import UmbraVox.App.Parts (Assembly, noAssembly, takeFrame)
+ import UmbraVox.App.TitleChats (noteArrival)
+ import UmbraVox.App.KeepSession (isKept, noteHeard, noteSession, sessionLost)
+ import UmbraVox.App.Startup (acceptPersistentContact, adoptContactName, nudgeRelayRuntime)
+ import qualified UmbraVox.Chat.Contacts as Contacts
+ import UmbraVox.Chat.Contacts (contactState)
+-import UmbraVox.Crypto.Signal.DoubleRatchet (RatchetError(..), RatchetState(..))
++import UmbraVox.Crypto.Signal.DoubleRatchet (RatchetState(..))
+ import UmbraVox.Identity.Pin
+     (Fingerprint(..), InvRelay(..), deriveInvitationCapability, invitationMaxRelays, sanitizeDisplayName)
+ import qualified UmbraVox.Identity.Pin as Pin
+@@ -73,11 +80,6 @@
+ import UmbraVox.Storage.Anthony (saveMessage, saveConversation)
+ import UmbraVox.TUI.Handshake (getW32BE, timestamp)
+ 
+-data SendResult = SendDelivered | SendStoredLocal | SendQueued | SendUnavailable
+-    deriving stock (Eq, Show)
+-    -- ^ 'SendQueued': the responder before the initiator's first message;
+-    -- sent when it arrives ('sendOrQueue').
+-
+ -- | Most messages a responder may queue before the initiator's first
+ -- message; beyond it a send is refused.
+ maxPendingBeforeStart :: Int
+@@ -130,6 +132,7 @@
+     tid <- forkIO (recvLoopTUI cfg sid peerName t ref lock histRef tracker)
+     oq <- newQueue maxQueueDepth maxMessageAge
+     let si = SessionInfo (Just t) (RatchetCrypto ref) lock (Just tid) peerName histRef stRef oq tracker
++    preparePacing cfg si
+     registered <- registerSession cfg g sid si
+     unless registered $ do
+         taken <- Map.member sid <$> readIORef (cfgSessions cfg)
+@@ -170,6 +173,7 @@
+     -- The acceptance first: a peer whose row is still pending takes our
+     -- relays only after it.
+     when (mFp /= Nothing) (sendAcceptNotice cfg sid >> sendRelayNotice cfg sid)
++    startPacing cfg sid
+     pure sid
+ 
+ -- | Register a contact request's session (owner decision 2026-12-18,
+@@ -195,6 +199,7 @@
+     oq <- newQueue maxQueueDepth maxMessageAge
+     tracker <- newTracker True
+     let si = SessionInfo (Just t) (RatchetCrypto ref) lock Nothing peerName histRef stRef oq tracker
++    preparePacing cfg si
+     let refuse reason why = do
+             anyClose t `catch` \(_ :: SomeException) -> pure ()
+             logEvent cfg "request.refused" [("reason", reason)]
+@@ -296,6 +301,7 @@
+     SendStoredLocal -> "stored"
+     SendQueued -> "queued"
+     SendUnavailable -> "unavailable"
++    SendFull -> "full"
+ 
+ -- | Send, or queue while the session has no sending chain yet (the
+ -- responder before the initiator's first message); the queue is sent by
+@@ -308,19 +314,16 @@
+               -> IO SendResult
+ sendOrQueueAs number cfg sid sId si msg = do
+     qv <- sessionQueue cfg sid
+-    modifyMVar qv $ \q ->
+-        if not (null q)
+-            -- Behind what already waits, so nothing is overtaken.
++    modifyMVar qv $ \q -> do
++        chain <- hasSendChain si
++        over <- ended (siDelivery si)
++        -- Behind what already waits, so nothing is overtaken.
++        if not (null q) || not (chain || over)
+             then pure (enqueue q)
+-            else do
+-                r <- sendToSessionWith number sId si msg
+-                case r of
+-                    Left NoSendingChain -> pure (enqueue q)
+-                    Left _ -> pure (q, SendUnavailable)
+-                    Right res -> pure (q, res)
++            else (,) q <$> queueFrame number (confirmable msg) sId si msg
+   where
+     enqueue q
+-        | length q >= maxPendingBeforeStart = (q, SendUnavailable)
++        | length q >= maxPendingBeforeStart = (q, SendFull)
+         | otherwise = (q ++ [(number, msg)], SendQueued)
+ 
+ -- | This session's queue, made on first use.
+@@ -343,12 +346,14 @@
+         (Just qv, Just si) -> do
+             sId <- localSenderId cfg
+             sent <- modifyMVar qv $ \pending -> do
++                chain <- hasSendChain si
+                 let go [] = pure []
+-                    go (x@(number, m) : rest) = do
+-                        r <- sendToSessionWith number sId si m
+-                        case r of
+-                            Right _ -> go rest
+-                            Left _ -> pure (x : rest)
++                    go (x@(number, m) : rest)
++                        | not chain = pure (x : rest)
++                        | otherwise = queueFrame number (confirmable m) sId si m >>= \case
++                            SendUnavailable -> pure (x : rest)
++                            SendFull -> pure (x : rest)
++                            _ -> go rest
+                 remaining <- go pending
+                 pure (remaining, length pending - length remaining)
+             when (sent > 0) $
+@@ -384,84 +389,6 @@
+         ]
+     pure sid
+ 
+--- | Send a bytestring to a session (remote or loopback).
+--- The 32-byte @sId@ (identity key hash) is prepended inside the
+--- encrypted payload per M23.1.1d.
+-sendToSession :: BS.ByteString -> SessionInfo -> BS.ByteString -> IO SendResult
+-sendToSession sId si msg = either (const SendUnavailable) id <$> sendToSessionWith Nothing sId si msg
+-
+--- | 'sendToSession' reporting the ratchet's refusal.
+-sendToSessionWith :: Maybe Int -> BS.ByteString -> SessionInfo -> BS.ByteString
+-                  -> IO (Either RatchetError SendResult)
+-sendToSessionWith number sId si msg = case siCrypto si of
+-    BridgeCrypto _bs -> pure (Right SendUnavailable)
+-    RatchetCrypto ref ->
+-      -- The write lock keeps frames in ratchet order; the session lock,
+-      -- which the receiver also takes, is not held while the socket blocks.
+-      -- Encrypting and writing are one step: the other side counts the
+-      -- post-quantum pieces, so a frame that is not written ends the session.
+-      withMVar (trWrite (siDelivery si)) $ \_ ->
+-        sendFrame ref `onException` mapM_ (abandon ref) (siTransport si)
+-  where
+-    sendFrame ref = do
+-        sendResult <- encryptForSend ref sId si msg
+-        case sendResult of
+-          Nothing -> Right <$> maybe (pure SendUnavailable) notSent number
+-          Just (Left ratchetErr) -> do
+-            when (exchangeEnded ratchetErr) $ mapM_ (abandon ref) (siTransport si)
+-            pure (Left ratchetErr)
+-          Just (Right wire) -> Right <$> do
+-            case siTransport si of
+-              Just t  -> writeTracked ref t wire
+-              -- A local row: nothing reads the frame.
+-              Nothing -> withMVar (siSessionLock si) $ \_ -> do
+-                status <- readIORef (siStatus si)
+-                over <- ended (siDelivery si)
+-                pure $ case status of
+-                  Local | not over -> SendStoredLocal
+-                  _ -> SendUnavailable
+-    exchangeEnded err = case err of
+-        ExchangeRefused _ -> True
+-        _ -> False
+-    -- Wipe, then wake the receive loop, which takes the session down and
+-    -- dials again.
+-    abandon ref t = do
+-        withMVar (siSessionLock si) $ \_ -> wipeChatSession =<< readIORef ref
+-        anyShutdown t `catch` \(_ :: SomeException) -> pure ()
+-    -- Registered as waiting before the frame is written.  A session that
+-    -- is over gets no frame.
+-    writeTracked ref t wire = case number of
+-        Nothing -> anySend t (encodeMessage wire) >> pure SendDelivered
+-        Just n -> do
+-            mid <- messageId wire
+-            when (confirmable msg) (getMonotonicTimeNSec >>= noteSent (siDelivery si))
+-            register (siDelivery si) mid n >>= maybe (notSent n) (writeNumbered ref t wire n)
+-    notSent n = setState (siHistory si) [n] NotSent >> pure SendUnavailable
+-    -- A failed write cannot tell what left: delivery unknown.
+-    writeNumbered ref t wire n old = do
+-        setState (siHistory si) old DeliveryUnknown
+-        written <- try (anySend t (encodeMessage wire))
+-        case written of
+-            Right () -> markSent (siDelivery si) (siHistory si) n
+-            Left (_ :: IOException) -> do
+-                setState (siHistory si) [n] DeliveryUnknown
+-                abandon ref t
+-        pure SendDelivered
+-
+--- | The next frame of this session, under its lock.  'Nothing' when the
+--- session is over: it uses no key, its ratchet may be zeroed ('wipeSession',
+--- which holds the same lock).
+-encryptForSend :: IORef ChatSession -> BS.ByteString -> SessionInfo -> BS.ByteString
+-               -> IO (Maybe (Either RatchetError BS.ByteString))
+-encryptForSend ref sId si msg = withMVar (siSessionLock si) $ \_ -> do
+-    over <- ended (siDelivery si)
+-    if over then pure Nothing else do
+-        session <- readIORef ref
+-        wallNow <- floor <$> getPOSIXTime :: IO Word64
+-        r <- sendChatMessage session sId msg wallNow
+-        mapM_ (writeIORef ref . fst) r
+-        pure (Just (snd <$> r))
+-
+ -- | Tell the contact of a pinned session which relays we wait at (our
+ -- configured relays; T04 item 5B).  Only to an accepted contact (MVP-S06:
+ -- accepted, verified or not); a session without a recorded contact gets
+@@ -504,16 +431,37 @@
+             contacts <- identityStoreContacts store
+             if any (\c -> storedAccepted c && scFingerprint c == Fingerprint fpb) contacts
+                 then do
+-                    r <- identityStoreSetContactRelays store (Fingerprint fpb) relays
+-                    let learned = [ RelayEntry (irHost x) (fromIntegral (irPort x)) (irKey x) | x <- relays ]
+-                    atomicModifyIORef' (cfgContactRelays cfg) (\m -> (Map.insert fpb learned m, ()))
+-                    logEvent cfg "relay.notice.received"
+-                        [("session_id", show sid), ("relays", show (length relays))
+-                        , ("saved", either show (const "yes") r)]
++                    takeRelays cfg sid fpb contacts store relays
+                 else logEvent cfg "relay.notice.refused" [("reason", "contact not accepted")]
+         (_, _, Nothing) -> logEvent cfg "relay.notice.refused" [("reason", "malformed")]
+         _ -> logEvent cfg "relay.notice.refused" [("reason", "no pinned contact")]
+ 
++-- | Use an accepted contact's relays now and save them within the limit on
++-- writes; a local address they may not name is left out.
++takeRelays :: AppConfig -> SessionId -> BS.ByteString -> [StoredContact] -> IdentityStore -> [InvRelay]
++           -> IO ()
++takeRelays cfg sid fpb contacts store named = do
++    peer <- directPeer cfg sid
++    let relays = keptRelays peer named
++        learned = [ RelayEntry (irHost x) (fromIntegral (irPort x)) (irKey x) | x <- relays ]
++        stored = scRelays <$> lookupContact (Fingerprint fpb) contacts
++    atomicModifyIORef' (cfgContactRelays cfg) (\m -> (Map.insert fpb learned m, ()))
++    logEvent cfg "relay.notice.received"
++        [ ("session_id", show sid), ("relays", show (length relays))
++        , ("left_out", show (length named - length relays)) ]
++    waiting <- holding (cfgNoticeGates cfg) (fpb, RelayKind)
++    env <- readIORef (cfgPacing cfg)
++    when (waiting || stored /= Just relays) $ gated (cfgNoticeGates cfg) env (fpb, RelayKind) $ do
++        r <- identityStoreSetContactRelays store (Fingerprint fpb) relays
++        logEvent cfg "relay.notice.saved" [("session_id", show sid), ("saved", either show (const "yes") r)]
++
++-- | The address of a direct connection to this session's peer.
++directPeer :: AppConfig -> SessionId -> IO (Maybe String)
++directPeer cfg sid = do
++    proxied <- proxyInUse
++    held <- Map.lookup sid <$> readIORef (cfgSessions cfg)
++    pure (if proxied then Nothing else rawHost <$> (anyPeerAddress =<< siTransport =<< held))
++
+ -- | Send our display name in a session (L22-22); nothing without one.
+ sendNameNotice :: AppConfig -> SessionId -> SessionInfo -> IO ()
+ sendNameNotice cfg sid si = do
+@@ -600,10 +548,12 @@
+                         Left e -> addHistory histRef
+                             [ noteEntry ("  [Their acceptance could not be saved: " ++ show e ++ "]") ]
+                 Just c | scCapability c /= cap -> do
+-                    saved <- confirmContact cfg store sid histRef (Fingerprint fpb) cap
+-                    when (saved && BS.null (scCapability c)) $ addHistory histRef
+-                        [ noteEntry "  [Confirmed by their app: you are now contacts \
+-                                    \(UNVERIFIED until you compare fingerprints)]" ]
++                    env <- readIORef (cfgPacing cfg)
++                    gated (cfgNoticeGates cfg) env (fpb, CapabilityKind) $ do
++                        saved <- confirmContact cfg store sid histRef (Fingerprint fpb) cap
++                        when (saved && BS.null (scCapability c)) $ addHistory histRef
++                            [ noteEntry "  [Confirmed by their app: you are now contacts \
++                                        \(UNVERIFIED until you compare fingerprints)]" ]
+                 Just _ -> pure ()
+                 Nothing -> logEvent cfg "relationship.accept.refused" [("reason", "not stored")]
+         _ -> logEvent cfg "relationship.accept.refused" [("reason", "no pinned contact")]
+@@ -681,10 +631,13 @@
+     -- Queued for a session that is over: it never leaves.
+     let result = if over && sent == SendQueued then SendUnavailable else sent
+     who <- fromMaybe (siPeerName si) <$> sessionShownName cfg sid
+-    case result of
+-        SendUnavailable -> do
++    -- A refused text leaves the history again and stays in the box.
++    let refused why = do
+             forM_ number $ \n -> atomicModifyIORef' (siHistory si) (\es -> (filter ((/= Just n) . heSeq) es, ()))
+-            setStatusLocal st ("Not sent: " ++ who ++ " is not connected. Your text is still in the box.")
++            setStatusLocal st why
++    case result of
++        SendUnavailable -> refused ("Not sent: " ++ who ++ " is not connected. Your text is still in the box.")
++        SendFull -> refused queueFullStatus
+         _ -> do
+             when (result == SendQueued) $ setStatusLocal st
+                 ("Queued until " ++ who ++ "'s first message")
+@@ -699,6 +652,10 @@
+             writeIORef (asChatScroll st) 0
+             persistSent cfg sid si buf
+ 
++-- | Said when too much waits to be written; the text stays in the box.
++queueFullStatus :: String
++queueFullStatus = "Too many messages waiting. Try again in a moment."
++
+ isRatchet :: SessionCrypto -> Bool
+ isRatchet (RatchetCrypto _) = True
+ isRatchet _ = False
+@@ -753,20 +710,21 @@
+     -> IO ()
+ recvLoopTUI cfg sid peerName t ref lock histRef tracker = do
+     names <- newIORef (NameSeen False False)
+-    go names `catch` handler
++    parts <- newIORef noAssembly
++    go names parts `catch` handler
+   where
+-    go names = do
++    go names parts = do
+         lenBs <- anyRecv t 4
+         if BS.length lenBs < 4
+             then peerGone
+             else do
+                 -- The length is the peer's: checked before anything is read.
+-                maybe refuseFrame (receive names) (frameLength lenBs)
+-    receive names len = do
++                maybe refuseFrame (receive names parts) (frameLength lenBs)
++    receive names parts len = do
+                 payload <- anyRecv t len
+                 -- Cut off in the middle of a frame: not a bad frame.
+-                if BS.length payload < len then peerGone >> dropSession else taken names payload
+-    taken names payload = do
++                if BS.length payload < len then peerGone >> dropSession else taken names parts payload
++    taken names parts payload = do
+                 result <- withMVar lock $ \_ -> do
+                     session <- readIORef ref
+                     result <- recvChatMessage session Nothing payload
+@@ -783,26 +741,27 @@
+                         addHistory histRef [noteEntry "  [Decryption failed]"]
+                         markDisconnected True "transport.frame_refused" "  [Connection closed]"
+                         dropSession
+-                    Just plaintext | isControlPayload plaintext -> do
+-                        heard tracker
+-                        noteHeard cfg sid
+-                        receiveControl cfg sid histRef tracker names plaintext
+-                        flushPending cfg sid
+-                        go names
+                     Just plaintext -> do
+-                        heard tracker
++                        heardFrame tracker plaintext
++                        noteIncoming tracker (BS.length payload)
+                         noteHeard cfg sid
+-                        now <- timestamp
+-                        let content = either (const "[invalid UTF-8 message]") id (payloadHistoryText plaintext)
+-                            line = peerEntry now content
+-                        pending <- Map.lookup sid <$> readIORef (cfgRequests cfg)
+-                        shown <- maybe
+-                            (receivedLine cfg sid peerName histRef line content (BS.length plaintext) >> pure True)
+-                            (\r -> holdRequestMessage cfg sid r line) pending
+-                        when (shown && confirmable plaintext) $ do
+-                            mid <- messageId payload
+-                            noteReceived tracker mid >>= (`when` startAcks cfg sid tracker)
+-                        go names
++                        whole <- joinParts parts plaintext
++                        mapM_ (deliver names payload) whole
++                        flushPending cfg sid
++                        go names parts
++    deliver names payload plaintext
++        | isControlPayload plaintext = receiveControl cfg sid histRef tracker names plaintext
++        | otherwise = do
++            now <- timestamp
++            let content = either (const "[invalid UTF-8 message]") id (payloadHistoryText plaintext)
++                line = peerEntry now content
++            pending <- Map.lookup sid <$> readIORef (cfgRequests cfg)
++            shown <- maybe
++                (receivedLine cfg sid peerName histRef line content (BS.length plaintext) >> pure True)
++                (\r -> holdRequestMessage cfg sid r line) pending
++            when (shown && confirmable plaintext) $ do
++                mid <- messageId payload
++                noteReceived tracker mid >>= (`when` startAcks cfg sid tracker)
+     handler :: SomeException -> IO ()
+     handler _ = markDisconnected True "transport.connection_lost" "  [Connection lost]"
+ 
+@@ -830,6 +789,10 @@
+             then anyClose t `catch` \(_ :: SomeException) -> pure ()
+             else addHistory histRef [noteEntry banner]
+ 
++-- | What a payload gives once parts are joined ('takeFrame').
++joinParts :: IORef Assembly -> BS.ByteString -> IO (Maybe BS.ByteString)
++joinParts ref payload = atomicModifyIORef' ref (takeFrame payload)
++
+ -- | A control payload: never shown; an unknown one is logged and dropped.
+ receiveControl :: AppConfig -> SessionId -> IORef [HistoryEntry] -> Tracker -> IORef NameSeen
+                -> BS.ByteString -> IO ()
+@@ -842,6 +805,12 @@
+     | isDeliveryAck plaintext = case decodeDeliveryAck plaintext of
+         Nothing -> logEvent cfg "delivery.ack.refused" [("session_id", show sid)]
+         Just ids -> acknowledged tracker ids >>= \ns -> setState histRef ns Delivered
++    | otherwise = otherControl cfg sid plaintext
++
++-- | The pace request, the session start, or one this build does not know.
++otherControl :: AppConfig -> SessionId -> BS.ByteString -> IO ()
++otherControl cfg sid plaintext
++    | isPace plaintext = receivePace cfg sid plaintext
+     | otherwise = unless (isSessionStart plaintext) $
+         logEvent cfg "session.control.unknown" [("session_id", show sid)]
+ 
+@@ -855,13 +824,13 @@
+     if mayKeep && held then sessionLost cfg sid else isKept cfg sid
+ 
+ -- | Answer a keepalive, in a session of the list only (a request gets
+--- nothing), without holding up the reader.
++-- nothing).  Queued, so the reader never waits; one pong waits at most.
+ answerKeepAlive :: AppConfig -> SessionId -> IO ()
+ answerKeepAlive cfg sid = do
+     sessions <- readIORef (cfgSessions cfg)
+-    forM_ (Map.lookup sid sessions) $ \si -> void $ forkIO $ do
++    forM_ (Map.lookup sid sessions) $ \si -> do
+         sId <- localSenderId cfg
+-        void (sendToSession sId si keepAlivePongPayload) `catch` \(_ :: SomeException) -> pure ()
++        sendAnswer PongAnswer sId si keepAlivePongPayload
+ 
+ -- | What a session has already done about name notices, so that repeats
+ -- write no store and no log line.
+@@ -912,8 +881,8 @@
+     Left _ -> "not saved"
+ 
+ -- | The acknowledging thread of a session: after a random 0.2 to 1.0 s,
+--- up to 'maxAckIds' ids at a time, until none is left.  A failed send
+--- loses the ids of that batch only.
++-- up to 'maxAckIds' ids at a time, until none is left.  While an
++-- acknowledgement still waits to be written the ids stay here.
+ startAcks :: AppConfig -> SessionId -> Tracker -> IO ()
+ startAcks cfg sid tracker = void (forkIO loop)
+   where
+@@ -921,21 +890,24 @@
+         r <- randomBytes 2
+         let n = sum [ fromIntegral b * m | (b, m) <- zip (BS.unpack r) [256, 1] ] :: Int
+         threadDelay (1000 * (200 + n `mod` 801))
++        waiting <- answerWaiting AckAnswer tracker
++        if waiting then loop else batch
++    batch = do
+         ids <- takeBatch tracker
+-        forM_ (encodeDeliveryAck ids) $ \ack -> do
+-            sessions <- readIORef (cfgSessions cfg)
+-            sId <- localSenderId cfg
+-            forM_ (Map.lookup sid sessions) $ \si ->
+-                -- Never to another session that has the number now.
+-                when (trState (siDelivery si) == trState tracker) $
+-                    void (sendToSessionWith Nothing sId si ack) `catch` \(_ :: SomeException) -> pure ()
++        forM_ (encodeDeliveryAck ids) acknowledge
+         unless (null ids) loop
++    acknowledge ack = do
++        sessions <- readIORef (cfgSessions cfg)
++        sId <- localSenderId cfg
++        forM_ (Map.lookup sid sessions) $ \si ->
++            -- Never to another session that has the number now.
++            when (trState (siDelivery si) == trState tracker) $ sendAnswer AckAnswer sId si ack
+ 
+ -- | A message of a session in the list: shown, logged, persisted when
+ -- enabled, and the responder's queue flushed.
+ receivedLine :: AppConfig -> SessionId -> String -> IORef [HistoryEntry] -> HistoryEntry -> String -> Int -> IO ()
+ receivedLine cfg sid peerName histRef line content bytes = do
+-    atomicModifyIORef' histRef (\es -> (line : es, ()))
++    addBounded histRef line
+     writeIORef (cfgArrived cfg) True
+     noteArrival cfg sid
+     logEvent cfg "message.recv"
+--- a/src/UmbraVox/TUI/HelpScreen.hs
++++ b/src/UmbraVox/TUI/HelpScreen.hs
+@@ -17,6 +17,7 @@
+ 
+ import UmbraVox.App.HelpControl (HelpControl(..))
+ import UmbraVox.App.HelpRules (HelpAnswer(..), codeLines, helpLine, questionLines)
++import UmbraVox.App.MorePrivacy (keptPrivate)
+ import UmbraVox.App.Helping (HelpingHooks(..), defaultHelpingEnv, startHelping)
+ import UmbraVox.Network.ProxyState (proxyInUse)
+ import UmbraVox.TUI.ProxyScreen (proxySection)
+@@ -76,7 +77,7 @@
+ 
+ unlessPrivate :: AppState -> IO () -> IO ()
+ unlessPrivate st act = do
+-    private <- readIORef (cfgRelayOnly (asConfig st))
++    private <- keptPrivate (asConfig st)
+     proxied <- proxyInUse
+     case (private, proxied) of
+         (True, _) -> setStatus st "More privacy is on: helping others is off"
+--- a/src/UmbraVox/TUI/Render.hs
++++ b/src/UmbraVox/TUI/Render.hs
+@@ -12,6 +12,7 @@
+     , paneNow
+     ) where
+ 
++import UmbraVox.App.Presence (shownTag)
+ import UmbraVox.App.Connection (routeMark)
+ import UmbraVox.App.Proxy (proxyStateLine)
+ import UmbraVox.App.TitleChats (unreadChats)
+@@ -270,7 +271,7 @@
+ renderContactEntry :: Style -> Int -> Int -> Int -> Pane -> Bool -> Char -> RowMarks -> (SessionId, SessionInfo)
+                    -> IO ()
+ renderContactEntry style lw idx sel focus showScrollbar scrollbarChar marks (sid, si) = do
+-    online <- statusTag <$> readIORef (siStatus si)
++    online <- shownTag si
+     -- Half filled: no confirmation for a text.  The star stands apart from
+     -- the name, where a name cannot imitate it.
+     let star = if sid `elem` rmUnread marks then " *" else ""
+@@ -1286,7 +1287,7 @@
+ 
+ sessionRenderToken :: (SessionId, SessionInfo) -> IO String
+ sessionRenderToken (sid, si) = do
+-    tag <- statusTag <$> readIORef (siStatus si)
++    tag <- shownTag si
+     hist <- readIORef (siHistory si)
+     pending <- queueSize (siOutboundQueue si)
+     let msgCount = length hist
+--- a/src/UmbraVox/TUI/Requests.hs
++++ b/src/UmbraVox/TUI/Requests.hs
+@@ -30,6 +30,7 @@
+ 
+ import UmbraVox.TUI.Composer (waitingFor)
+ import UmbraVox.Network.LookupCache (forgetOwner)
++import UmbraVox.App.MorePrivacy (startPacing)
+ import UmbraVox.App.Defaults (requestLifetimeSeconds)
+ import UmbraVox.App.RuntimeLog (logEvent)
+ import UmbraVox.App.Shutdown (closeRequestSession, closeRequestsWhere, networkEpoch, registerSession)
+@@ -125,6 +126,7 @@
+         noteSession cfg sid False
+         sendAcceptNotice cfg sid
+         sendRelayNotice cfg sid
++        startPacing cfg sid
+         -- After the notices: what was held is acknowledged now.
+         let tracker = siDelivery (prSession r)
+         release tracker >>= (`when` startAcks cfg sid tracker)
+--- a/test/Main.hs
++++ b/test/Main.hs
+@@ -247,6 +247,8 @@
+ import qualified Test.TUI.ChatWrap as TUIChatWrap
+ import qualified Test.TUI.Delivery as TUIDelivery
+ import qualified Test.TUI.SendFailure as TUISendFailure
++import qualified Test.App.ModifiedApp as AppModifiedApp
++import qualified Test.App.Pacing as AppPacing
+ import qualified Test.App.ReviewMark as ReviewMark
+ import qualified Test.App.DisplayName as AppDisplayName
+ import qualified Test.TUI.Types as TUITypes
+@@ -723,6 +725,8 @@
+     , Suite "tui-chat-wrap" TUIChatWrap.runTests
+     , Suite "tui-delivery" TUIDelivery.runTests
+     , Suite "tui-send-failure" TUISendFailure.runTests
++    , Suite "pacing" AppPacing.runTests
++    , Suite "modified-app" AppModifiedApp.runTests
+     , Suite "tui-input" TUIInput.runTests
+     , Suite "tui-handshake" TUIHandshake.runTests
+     , Suite "tui-actions" TUIActions.runTests
+@@ -960,6 +964,8 @@
+     , Suite "tui-actions" TUIActions.runTests
+     , Suite "tui-delivery" TUIDelivery.runTests
+     , Suite "tui-send-failure" TUISendFailure.runTests
++    , Suite "pacing" AppPacing.runTests
++    , Suite "modified-app" AppModifiedApp.runTests
+     , Suite "tui-handshake-edge" TUIHandshakeEdge.runTests
+     , Suite "privacy-dialog" TUIPrivacy.runTests
+     , Suite "runtime-log" AppRuntimeLog.runTests
+@@ -1017,6 +1023,8 @@
+     , Suite "tui-chat-wrap" TUIChatWrap.runTests
+     , Suite "tui-delivery" TUIDelivery.runTests
+     , Suite "tui-send-failure" TUISendFailure.runTests
++    , Suite "pacing" AppPacing.runTests
++    , Suite "modified-app" AppModifiedApp.runTests
+     , Suite "tui-input" TUIInput.runTests
+     , Suite "tui-handshake" TUIHandshake.runTests
+     , Suite "tui-actions" TUIActions.runTests
+--- a/test/shards.txt
++++ b/test/shards.txt
+@@ -187,6 +187,8 @@
+ tui-chat-wrap
+ tui-delivery
+ tui-send-failure
++pacing
++modified-app
+ tui-input
+ tui-handshake
+ tui-actions
+--- a/test/Test/App/Helping.hs
++++ b/test/Test/App/Helping.hs
+@@ -368,7 +368,13 @@
+     storeRelayOnly store
+     _ <- step h
+     b <- assertEq "the stored setting turns it off" HelpOff . hpAnswer =<< identityStoreHelp store
+-    pure (a && b)
++    writeIORef (cfgRelayOnly cfg) False
++    c <- turnOn h HelpEveryone
++    writeIORef (cfgMorePrivacy cfg) True
++    _ <- step h
++    off <- helpingChildState h
++    d <- assertEq "More privacy for one run stops it as relay-only does" (True, HelperStopped) (c, off)
++    pure (a && b && d)
+ 
+ testAddressTaken :: IO Bool
+ testAddressTaken = withRunner "address" Unanswered $ \h w _ store -> do
+diff --git a/test/Test/App/ModifiedApp.hs b/test/Test/App/ModifiedApp.hs
+new file mode 100644
+--- /dev/null
++++ b/test/Test/App/ModifiedApp.hs
+@@ -0,0 +1,199 @@
++-- SPDX-License-Identifier: Apache-2.0
++-- | What a contact with a changed app cannot make ours do.
++module Test.App.ModifiedApp (runTests) where
++
++import Control.Concurrent (newEmptyMVar, putMVar, takeMVar, threadDelay, tryPutMVar)
++import Control.Concurrent.Chan (Chan, newChan, readChan, writeChan)
++import Control.Concurrent.MVar (MVar)
++import Control.Monad (forM_, replicateM_, void)
++import qualified Data.ByteString as BS
++import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
++import qualified Data.Map.Strict as Map
++import Data.Word (Word64)
++import System.Timeout (timeout)
++
++import Test.TUI.Sim.Util (mkTestState)
++import Test.Util (assertEq)
++import UmbraVox.App.Delivery
++import UmbraVox.App.HistoryLimit
++import UmbraVox.App.Meter
++import UmbraVox.App.NoticeGate
++import UmbraVox.App.NoticeRelays (relayHostAllowed)
++import UmbraVox.App.Outbound (sendAnswer, sendToSession, SendResult(..))
++import UmbraVox.App.Outbox (Answer(..), PaceEnv(..), defaultPaceEnv, maxQueued)
++import qualified UmbraVox.App.Pace as Pace
++import UmbraVox.App.PaceJoin
++import UmbraVox.Chat.Session (initChatSession)
++import UmbraVox.Network.TransportClass (AnyTransport(..), TransportHandle(..))
++import UmbraVox.Protocol.ControlPayload (fillerPayload, keepAlivePongPayload)
++import UmbraVox.TUI.Actions.Session (addSessionFor, sendCurrentMessage)
++import UmbraVox.TUI.Types
++
++runTests :: IO Bool
++runTests = do
++    putStrLn "Test.App.ModifiedApp"
++    putStrLn (replicate 40 '-')
++    results <- sequence
++        [ testStalledWrite, testAnswers, testAnswerOrder, testHistory, testAckIds, testGate
++        , testHosts, testMeter, testJoin, testFiller ]
++    pure (and results)
++
++-- | Takes one frame, then nothing more, until it is shut down.
++data Stall = Stall (MVar ()) (MVar ())
++
++instance TransportHandle Stall where
++    thSend (Stall first _) _ = tryPutMVar first () >>= \fresh -> if fresh then pure () else threadDelay maxBound
++    thRecv _ _ = threadDelay maxBound >> pure BS.empty
++    thClose _ = pure ()
++    thShutdown (Stall _ shut) = void (tryPutMVar shut ())
++    thInfo _ = "stall"
++
++session :: AppState -> PaceEnv -> AnyTransport -> IO SessionInfo
++session st env t = do
++    writeIORef (cfgPacing (asConfig st)) env
++    chat <- maybe (ioError (userError "no session")) pure
++        =<< initChatSession (BS.replicate 32 1) BS.empty (BS.replicate 32 2) (BS.replicate 32 9)
++    sid <- addSessionFor (asConfig st) t chat "peer" Nothing
++    Map.lookup sid <$> readIORef (cfgSessions (asConfig st))
++        >>= maybe (ioError (userError "no row")) pure
++
++testStalledWrite :: IO Bool
++testStalledWrite = do
++    st <- mkTestState
++    first <- newEmptyMVar
++    shut <- newEmptyMVar
++    si <- session st defaultPaceEnv { peDelay = pure 0, peWriteLimit = 200000 }
++        (AnyTransport (Stall first shut))
++    writeIORef (asSelected st) 0
++    writeIORef (asInputBuf st) "stuck"
++    entered <- timeout 3000000 (sendCurrentMessage st >> sendCurrentMessage st)
++    ended' <- timeout 5000000 (takeMVar shut)
++    endDelivery si
++    assertEq "Enter does not wait; a stalled write ends the connection" (Just (), Just ()) (entered, ended')
++
++-- | A chat whose frames never come due, so that they stay queued.
++held :: AppState -> IO SessionInfo
++held st = do
++    out <- newChan
++    si <- session st defaultPaceEnv { peClock = pure 0, peDelay = pure 1000000 } (AnyTransport (Sink out))
++    _ <- timeout 3000000 (readChan out)  -- the session start
++    pure si
++
++newtype Sink = Sink (Chan BS.ByteString)
++
++instance TransportHandle Sink where
++    thSend (Sink c) = writeChan c
++    thRecv _ _ = threadDelay maxBound >> pure BS.empty
++    thClose _ = pure ()
++    thInfo _ = "sink"
++
++testAnswers :: IO Bool
++testAnswers = do
++    st <- mkTestState
++    si <- held st
++    let sId = BS.replicate 32 0
++    replicateM_ 1000 (sendAnswer PongAnswer sId si keepAlivePongPayload)
++    results <- mapM (const (sendToSession sId si (BS.singleton 0x61))) [1 .. maxQueued]
++    endDelivery si
++    assertEq "a thousand pings leave the whole queue to the user" True (all (== SendDelivered) results)
++
++testAnswerOrder :: IO Bool
++testAnswerOrder = do
++    let answers = Pace.offer 0 0 0 'b' (Pace.offer 0 0 0 'a' Pace.emptySched)
++        s = Pace.push 0 0 'u' answers
++        emitted now x = case Pace.step now pure x of
++            (Pace.Emit c, x') -> c : emitted now x'
++            _ -> []
++    a <- assertEq "one of a kind waits and the user's text goes first" "ub" (emitted 0 s)
++    b <- assertEq "the same at a steady pace" "u" (take 1 (emitted 10 (Pace.steady 0 10 s)))
++    pure (a && b)
++
++testHistory :: IO Bool
++testHistory = do
++    ref <- newIORef []
++    addBounded ref (ownEntry "t" "mine") { heState = Just Waiting }
++    forM_ [1 .. 5000 :: Int] $ \n -> addBounded ref (peerEntry "t" (show n))
++    many <- readIORef ref
++    big <- newIORef []
++    forM_ [1 .. 100 :: Int] $ \_ -> addBounded big (peerEntry "t" (replicate 65000 'x'))
++    wide <- readIORef big
++    a <- assertEq "lines are bounded; newest kept, one note, a waiting text stays" (True, "5000", 1, True)
++        ( length many <= maxLines + 2, heText (head many)
++        , length (filter ((== removedNote) . heText) many), any ((== "mine") . heText) many )
++    b <- assertEq "bytes are bounded" True (sum (map (length . heText) wide) <= maxBytes + 100)
++    pure (a && b)
++
++testAckIds :: IO Bool
++testAckIds = do
++    tr <- newTracker False
++    let mid n = BS.pack [fromIntegral (n `div` 256), fromIntegral n]
++    forM_ [1 .. 5000 :: Int] (noteReceived tr . mid)
++    let drain = takeBatch tr >>= \ids -> if null ids then pure [] else (ids ++) <$> drain
++    got <- drain
++    assertEq "the newest ids wait, no more than the bound" (maxPendingAcks, mid 5000) (length got, last got)
++
++testGate :: IO Bool
++testGate = do
++    gates <- newIORef Map.empty
++    ran <- newIORef []
++    wake <- newEmptyMVar
++    done <- newEmptyMVar
++    clock <- newIORef (0 :: Word64)
++    let env = defaultPaceEnv { peClock = readIORef clock, peSleep = \_ -> takeMVar wake }
++        act n = modifyIORef' ran (++ [n]) >> (if n == (3 :: Int) then putMVar done () else pure ())
++    mapM_ (\n -> gated gates env (BS.empty, RelayKind) (act n)) [1, 2, 3]
++    early <- readIORef ran
++    writeIORef clock noticeWindowUs
++    putMVar wake ()
++    _ <- timeout 3000000 (takeMVar done)
++    late <- readIORef ran
++    assertEq "the first at once, then only the last" ([1], [1, 3]) (early, late)
++
++testHosts :: IO Bool
++testHosts = do
++    let at peer = map (relayHostAllowed peer) ["relay.example", "203.0.113.7", "192.168.1.9"]
++    a <- assertEq "through a relay or proxy: public only" [True, True, False] (at Nothing)
++    b <- assertEq "direct on the same LAN" [True, True, True] (at (Just "192.168.1.5"))
++    c <- assertEq "another LAN or a public peer" [[True, True, False], [True, True, False]]
++        [at (Just "192.168.2.5"), at (Just "198.51.100.1")]
++    d <- assertEq "own computer, link-local and names for them" [False, False, False, False]
++        (map (relayHostAllowed (Just "192.168.1.5")) ["127.0.0.1", "::1", "169.254.1.1", "x.localhost"])
++    pure (and [a, b, c, d])
++
++testMeter :: IO Bool
++testMeter = do
++    let tick = 5000000
++        trace = foldl (\t (at, ok) -> note tick at ok t) emptyTrace
++        jittered = [ (tick * n + if even n then 1000000 else 0, True) | n <- [1 .. 30] ]
++        end = 30 * tick + 1000000
++        after extra = trace (jittered ++ extra)
++    a <- assertEq "one second of jitter stays steady" True (steadyAt tick end (trace jittered))
++    b <- assertEq "a burst, a silence, a short watch or an odd size is not" [False, False, False, False]
++        [ steadyAt tick (end + 200000) (after [(end + 100000, True), (end + 200000, True)])
++        , steadyAt tick (end + 2 * tick) (trace jittered)
++        , steadyAt tick (5 * tick) (trace (take 5 jittered))
++        , steadyAt tick (end + tick) (after [(end + tick, False)]) ]
++    pure (a && b)
++
++testJoin :: IO Bool
++testJoin = do
++    let now = 10 * 60 * 60 * 1000000
++        ask = JoinAsk False False now 0 Nothing 0
++        ran = Join (now - holdUs - 1) (now - 1)
++    a <- assertEq "joins for at least the hold" (Just (Join now (now + holdUs))) (joinPermit ask)
++    b <- assertEq "never, one start an hour, two chats" [Nothing, Nothing, Nothing]
++        (map joinPermit [ask { jaNever = True }, ask { jaEarlier = Just ran }, ask { jaOthers = maxJoined }])
++    let running = Join (now - 1) (now + 1)
++    c <- assertEq "a repeat inside the hold continues it" (Just running)
++        (joinPermit ask { jaEarlier = Just running, jaOthers = maxJoined })
++    pure (and [a, b, c])
++
++testFiller :: IO Bool
++testFiller = do
++    tr <- newTracker False
++    noteSent tr 1
++    heardFrame tr fillerPayload
++    still <- unheard tr (1 + unheardAfterNs)
++    heardFrame tr keepAlivePongPayload
++    gone <- unheard tr (1 + unheardAfterNs)
++    assertEq "a filler is no answer" (True, False) (still, gone)
+diff --git a/test/Test/App/Pacing.hs b/test/Test/App/Pacing.hs
+new file mode 100644
+--- /dev/null
++++ b/test/Test/App/Pacing.hs
+@@ -0,0 +1,260 @@
++-- SPDX-License-Identifier: Apache-2.0
++-- | The pace of outgoing frames, parts, and the switch "More privacy".
++module Test.App.Pacing (runTests) where
++
++import Control.Concurrent (forkIO, newEmptyMVar, putMVar, takeMVar, threadDelay)
++import Control.Concurrent.Chan (Chan, newChan, readChan, writeChan)
++import qualified Data.ByteString as BS
++import Data.IORef (atomicModifyIORef', newIORef, readIORef, writeIORef)
++import qualified Data.Map.Strict as Map
++import Data.Word (Word64)
++import System.Timeout (timeout)
++
++import Test.TUI.Sim.Util (mkTestState)
++import Test.Util (assertEq)
++import UmbraVox.App.Delivery (endDelivery)
++import UmbraVox.App.MorePrivacy
++import UmbraVox.App.Outbound (awaitIdle, sendToSession)
++import UmbraVox.App.Outbox (PaceEnv(..), defaultPaceEnv, maxQueued)
++import UmbraVox.App.PaceJoin (joinPermit)
++import UmbraVox.App.Presence (shownTag, unknownTag)
++import qualified UmbraVox.App.Pace as Pace
++import UmbraVox.App.Parts
++import UmbraVox.Chat.Session (initChatSession)
++import UmbraVox.Chat.Wire (paddedSize)
++import UmbraVox.Network.Transport.Loopback (newLoopbackPair)
++import UmbraVox.Network.TransportClass (AnyTransport(..), TransportHandle(..))
++import UmbraVox.Protocol.ControlPayload
++import UmbraVox.Protocol.Handshake (genIdentity, handshakeInitiator, handshakeResponderOpen)
++import UmbraVox.TUI.Actions.Session (addSessionFor, sendCurrentMessage)
++import UmbraVox.TUI.Types
++
++runTests :: IO Bool
++runTests = do
++    putStrLn "Test.App.Pacing"
++    putStrLn (replicate 40 '-')
++    results <- sequence
++        [ testNormal, testSteadyTimes, testSwitching, testSizes, testParts, testAttackerParts
++        , testDropped, testFull, testHidden, testDefaults, testSteadyWriter, testLive True, testLive False ]
++    pure (and results)
++
++-- | Run a schedule to time @end@, jumping to each wake time.
++run :: Word64 -> Word64 -> Pace.Sched Int -> ([(Word64, Maybe Int)], Pace.Sched Int)
++run now end s = case Pace.step now pure s of
++    (Pace.Emit x, s') -> add (now, Just x) (run now end s')
++    (Pace.Fill, s') -> add (now, Nothing) (run now end s')
++    (Pace.SleepUntil at, s') | at <= end -> run at end s'
++    (_, s') -> ([], s')
++  where
++    add e (es, final) = (e : es, final)
++
++testNormal :: IO Bool
++testNormal = do
++    let s = foldl (\q (d, x) -> Pace.push 100 d x q) Pace.emptySched [(50, 1), (10, 2), (90, 3)]
++    a <- assertEq "each waits its draw, the order stays" [(150, Just 1), (150, Just 2), (190, Just 3)]
++        (fst (run 100 1000 s))
++    b <- assertEq "an urgent frame leaves at once, also when steady" [(0, Just 7)]
++        (fst (run 0 9 (Pace.pushUrgent 7 (Pace.steady 0 10 Pace.emptySched))))
++    pure (a && b)
++
++testSteadyTimes :: IO Bool
++testSteadyTimes = do
++    let empty = Pace.steady 0 10 Pace.emptySched
++        full = foldr (Pace.push 0 0) empty [3, 2, 1]
++    a <- assertEq "the same times with an empty and a full queue"
++        (map fst (fst (run 0 50 empty))) (map fst (fst (run 0 50 full)))
++    b <- assertEq "queue head or filler, in order" [Just 1, Just 2, Just 3, Nothing, Nothing]
++        (map snd (fst (run 0 50 full)))
++    c <- assertEq "missed ticks are not made up for" [(57, Just 1), (60, Just 2)] (fst (run 57 60 full))
++    pure (and [a, b, c])
++
++testSwitching :: IO Bool
++testSwitching = do
++    let s = foldl (flip (Pace.push 0 5)) Pace.emptySched [1, 2, 3, 4]
++        (first, s1) = run 0 10 (Pace.steady 0 10 s)
++        (rest, _) = run 10 100 (Pace.unsteady s1)
++    assertEq "switching loses and reorders nothing" [Just 1, Just 2, Just 3, Just 4] (map snd (first ++ rest))
++
++testSizes :: IO Bool
++testSizes = do
++    let long = BS.replicate 1000 0x61
++        frames = maybe [] id (splitPayload 1 long)
++        all' = [fillerPayload, BS.replicate onePart 0x61] ++ frames ++ map encodePace [minBound .. maxBound]
++    a <- assertEq "every steady frame is of the smallest class" [256]
++        (dedup (map (paddedSize . (+ 36) . BS.length) all'))
++    b <- assertEq "1000 bytes take 5 frames" 5 (length frames)
++    pure (a && b)
++  where
++    dedup = Map.keys . Map.fromList . map (\n -> (n, ()))
++
++feed :: [BS.ByteString] -> (Assembly, [BS.ByteString])
++feed = foldl one (noAssembly, [])
++  where
++    one (a, out) p = let (a', r) = takeFrame p a in (a', out ++ maybe [] pure r)
++
++testParts :: IO Bool
++testParts = do
++    let long = BS.pack (take 1000 (cycle [1 .. 250]))
++        parts = maybe [] id (splitPayload 9 long)
++    a <- assertEq "parts are joined, a filler between them changes nothing" [long]
++        (snd (feed (take 2 parts ++ [fillerPayload] ++ drop 2 parts)))
++    b <- assertEq "a gap, a repeat, a swap or another frame gives nothing" [[], [], [], [BS.singleton 1]]
++        [ snd (feed bad) | bad <-
++            [ take 2 parts ++ drop 3 parts, take 2 parts ++ drop 1 parts, reverse parts
++            , take 2 parts ++ [BS.singleton 1] ++ drop 2 parts ] ]
++    pure (a && b)
++
++testAttackerParts :: IO Bool
++testAttackerParts = do
++    let part i n len = encodePart (Part 1 i n (BS.replicate len 0x61))
++        held = gathered . fst . feed
++    a <- assertEq "too many parts or too large a part is refused" (0, 0)
++        (held [part 0 (maxParts + 1) 10], held [part 0 2 (partData + 1)])
++    b <- assertEq "never finished, over and over: bounded" True
++        (held [ part (i `mod` (maxParts - 1)) maxParts partData | i <- [0 .. 5000] ] <= maxParts * partData)
++    let inner = part 0 2 100
++        half i = encodePart . Part 2 i 2
++    c <- assertEq "parts inside parts are refused" []
++        (snd (feed [half 0 (BS.take 50 inner), half 1 (BS.drop 50 inner)]))
++    pure (and [a, b, c])
++
++-- | Records what is written; nothing arrives.
++newtype Recorder = Recorder (Chan BS.ByteString)
++
++instance TransportHandle Recorder where
++    thSend (Recorder c) = writeChan c
++    thRecv _ _ = threadDelay maxBound >> pure BS.empty
++    thClose _ = pure ()
++    thInfo _ = "recorder"
++
++recorded :: AppState -> PaceEnv -> IO (SessionInfo, Chan BS.ByteString)
++recorded st env = do
++    writeIORef (cfgPacing (asConfig st)) env
++    out <- newChan
++    session <- maybe (ioError (userError "no session")) pure
++        =<< initChatSession (BS.replicate 32 1) BS.empty (BS.replicate 32 2) (BS.replicate 32 9)
++    sid <- addSessionFor (asConfig st) (AnyTransport (Recorder out)) session "peer" Nothing
++    sessions <- readIORef (cfgSessions (asConfig st))
++    si <- maybe (ioError (userError "no row")) pure (Map.lookup sid sessions)
++    _ <- readChan out  -- the session start
++    awaitIdle (siDelivery si)
++    pure (si, out)
++
++testDropped :: IO Bool
++testDropped = do
++    st <- mkTestState
++    (si, _) <- recorded st defaultPaceEnv { peClock = pure 0, peDelay = pure 1000000 }
++    writeIORef (asSelected st) 0
++    writeIORef (asInputBuf st) "queued"
++    sendCurrentMessage st
++    before <- map heState . filter ((== ByOwn) . heAuthor) <$> readIORef (siHistory si)
++    endDelivery si
++    done <- timeout 3000000 (awaitIdle (siDelivery si))
++    after <- map heState . filter ((== ByOwn) . heAuthor) <$> readIORef (siHistory si)
++    assertEq "queued is being sent; dropped is not sent" ([Just Waiting], Just (), [Just NotSent])
++        (before, done, after)
++
++testDefaults :: IO Bool
++testDefaults = do
++    draws <- mapM (const (peDelay defaultPaceEnv)) [1 .. 200 :: Int]
++    assertEq "a wait of 0 to 2 s, drawn anew; a tick every 5 s" (True, True, 5000000)
++        (all (<= 2000000) draws, any (/= head draws) draws, peTick defaultPaceEnv)
++
++testFull :: IO Bool
++testFull = do
++    st <- mkTestState
++    (si, _) <- recorded st defaultPaceEnv { peClock = pure 0, peDelay = pure 1000000 }
++    mapM_ (const (sendToSession (BS.replicate 32 0) si (BS.singleton 0x61))) [1 .. maxQueued]
++    writeIORef (asSelected st) 0
++    writeIORef (asInputBuf st) "one more"
++    sendCurrentMessage st
++    said <- readIORef (asStatusMsg st)
++    buf <- readIORef (asInputBuf st)
++    own <- filter ((== ByOwn) . heAuthor) <$> readIORef (siHistory si)
++    endDelivery si
++    assertEq "a full queue is said as such; the text stays in the box"
++        ("Too many messages waiting. Try again in a moment.", "one more", 0) (said, buf, length own)
++
++testHidden :: IO Bool
++testHidden = do
++    st <- mkTestState
++    (si, _) <- recorded st defaultPaceEnv { peDelay = pure 0 }
++    sid <- maybe (ioError (userError "no row")) (pure . fst) . Map.lookupMin
++        =<< readIORef (cfgSessions (asConfig st))
++    let tags = mapM (\s -> writeIORef (siStatus si) s >> shownTag si) [Online, Offline]
++    before <- tags
++    receivePace (asConfig st) sid (encodePace PaceAsk)
++    hidden <- tags
++    receivePace (asConfig st) sid (encodePace PaceEnd)
++    after <- tags
++    endDelivery si
++    assertEq "online or offline is unknown only while their switch is on"
++        ([statusTag Online, statusTag Offline], [unknownTag, unknownTag], before) (before, hidden, after)
++
++testSteadyWriter :: IO Bool
++testSteadyWriter = do
++    st <- mkTestState
++    clock <- newIORef (0 :: Word64)
++    gate <- newEmptyMVar
++    let env = defaultPaceEnv
++            { peClock = readIORef clock, peDelay = pure 0, peTick = 10
++            , peWait = \_ _ -> takeMVar gate >>= \() -> atomicModifyIORef' clock (\t -> (t + 10, ())) }
++    (si, out) <- recorded st env
++    _ <- setMorePrivacy (asConfig st) True
++    let tick = putMVar gate () >> timeout 3000000 (readChan out)
++    frames <- mapM (const tick) [1 .. 4 :: Int]
++    _ <- sendToSession (BS.replicate 32 0) si (BS.replicate 100 0x61)
++    more <- mapM (const tick) [1 .. 2 :: Int]
++    endDelivery si
++    putMVar gate ()  -- let the writer see the end
++    let sizes = map (fmap BS.length) (frames ++ more)
++    assertEq "one frame a tick, all of one size, with and without text" (6, True)
++        (length sizes, all (== head sizes) sizes && head sizes /= Nothing)
++
++waitFor :: Int -> IO Bool -> IO Bool
++waitFor ms cond = do
++    ok <- cond
++    if ok || ms <= 0 then pure ok else threadDelay 10000 >> waitFor (ms - 10) cond
++
++-- | A long text in parts, between two apps; the contact agrees or refuses.
++testLive :: Bool -> IO Bool
++testLive agrees = do
++    alice <- mkTestState
++    bob <- mkTestState
++    aliceIk <- genIdentity
++    bobIk <- genIdentity
++    writeIORef (cfgIdentity (asConfig alice)) (Just aliceIk)
++    writeIORef (cfgIdentity (asConfig bob)) (Just bobIk)
++    let env = defaultPaceEnv { peDelay = pure 0, peTick = 100000 }
++    writeIORef (cfgPacing (asConfig alice)) env
++    writeIORef (cfgPacing (asConfig bob)) env { pePermit = if agrees then joinPermit else const Nothing }
++    (la, lb) <- newLoopbackPair ("pacing-" ++ show agrees)
++    bobDone <- newEmptyMVar
++    _ <- forkIO (handshakeResponderOpen (AnyTransport lb) bobIk (const (pure True)) >>= putMVar bobDone)
++    mA <- timeout 20000000 (handshakeInitiator (AnyTransport la) aliceIk)
++    mB <- timeout 20000000 (takeMVar bobDone)
++    case (mA, mB) of
++        (Just aSession, Just bSession) -> do
++            _ <- addSessionFor (asConfig bob) (AnyTransport lb) bSession "alice" Nothing
++            _ <- addSessionFor (asConfig alice) (AnyTransport la) aSession "bob" Nothing
++            _ <- setMorePrivacy (asConfig alice) True
++            writeIORef (asSelected alice) 0
++            writeIORef (asInputBuf alice) (replicate 1000 'x')
++            sendCurrentMessage alice
++            exchange alice bob agrees
++        _ -> assertEq "handshake over the loopback pair" True False
++
++exchange :: AppState -> AppState -> Bool -> IO Bool
++exchange alice bob agrees = do
++    let rows st = Map.elems <$> readIORef (cfgSessions (asConfig st))
++        entries st = concat <$> (mapM (readIORef . siHistory) =<< rows st)
++        delivered = any ((== Just Delivered) . heState) <$> entries alice
++        states = mapM (paceState . siDelivery) =<< rows alice
++    a <- waitFor 20000 delivered
++    b <- waitFor 20000 ((== [Just (PaceState True agrees)]) <$> states)
++    got <- map heText <$> entries bob
++    c <- assertEq "one whole message, no filler shown" [replicate 1000 'x'] got
++    d <- assertEq "delivered; the state shown is true" (True, True) (a, b)
++    mapM_ endDelivery =<< rows alice
++    mapM_ endDelivery =<< rows bob
++    pure (c && d)
+--- a/test/Test/Hardening/TCP.hs
++++ b/test/Test/Hardening/TCP.hs
+@@ -1824,7 +1824,9 @@
+     setRow b a ContactPending False BS.empty
+     linkParties a b
+     key <- niPublic <$> genNodeIdentity
+-    writeIORef (cfgRelayEntries (asConfig (pApp b))) [RelayEntry "relay.example" 7855 key]
++    -- The second is a local address: a peer on this computer may not name it.
++    writeIORef (cfgRelayEntries (asConfig (pApp b)))
++        [RelayEntry "relay.example" 7855 key, RelayEntry "10.9.9.9" 7855 key]
+     row <- storedContactFor (pApp b) (pIdent a)
+     maybe (ioError (userError "no row")) (acceptPersistentContact (asConfig (pApp b))) row
+         >>= either (ioError . userError . show) pure
+--- a/test/Test/Identity/Store.hs
++++ b/test/Test/Identity/Store.hs
+@@ -179,6 +179,11 @@
+                     -- and validated, survive lock/unlock.
+                     let relay = InvRelay "relay.example" 7855 (BS.replicate 32 7)
+                     eRel <- identityStoreSetContactRelays store fp [relay]
++                    before <- BS.readFile path
++                    _ <- identityStoreSetContactRelays store fp [relay]
++                    _ <- identityStoreSetContactCapability store fp (BS.pack [70 .. 101])
++                    after <- BS.readFile path
++                    r0 <- assertEq "the same relays and capability again write nothing" True (before == after)
+                     eTooMany <- identityStoreSetContactRelays store fp (replicate 5 relay)
+                     eBadHost <- identityStoreSetContactRelays store fp [relay { irHost = "evil\ESC[2J" }]
+                     eBadKey <- identityStoreSetContactRelays store fp [relay { irKey = BS.replicate 31 7 }]
+@@ -196,7 +201,7 @@
+                     h <- do
+                         cs <- identityStoreContacts store
+                         assertEq "contact removed" 0 (length cs)
+-                    pure (a && b && b2 && c && d && e && f && g && h && r1 && r2)
++                    pure (a && b && b2 && c && d && e && f && g && h && r0 && r1 && r2)
+   where
+     isLeft' = either (const True) (const False)
+ 
+--- a/test/Test/TUI/Actions.hs
++++ b/test/Test/TUI/Actions.hs
+@@ -20,6 +20,7 @@
+ import Test.Util (assertEq, getProjectTmpDir, together)
+ import Test.TUI.Sim.Util
+     (mkTestState, addTestContact, addTestSession, addTestSessionWithHistory, isDlgNothing, isDlgPrompt)
++import UmbraVox.App.Outbound (awaitIdle)
+ import UmbraVox.Chat.Session (ChatSession, initChatSession, initChatSessionBob, sendChatMessage)
+ import qualified UmbraVox.Crypto.Generated.FFI.X25519 as X25519FFI
+ import UmbraVox.Protocol.CBOR (encodeMessage)
+@@ -115,11 +116,13 @@
+             sid <- addSessionFor cfg (AnyTransport (Recorder sent never)) cs "peer" (Just fp)
+             _ <- syncComposer st
+             selectSession st sid
++            settled cfg
+             before <- length <$> readIORef sent
+             path <- canonicalizePath "UmbraVox.cabal"
+             let line = "/file " ++ path
+             writeIORef (asInputBuf st) line
+             sendCurrentMessage st
++            settled cfg
+             after <- length <$> readIORef sent
+             draft <- readIORef (asInputBuf st)
+             status <- readIORef (asStatusMsg st)
+@@ -182,6 +185,10 @@
+         ls <- readIORef ref
+         if length ls >= 2 || n <= 0 then pure ls else threadDelay 10000 >> waitLines ref (n - 1)
+ 
++-- | Every chat's writer has written what it had.
++settled :: AppConfig -> IO ()
++settled cfg = readIORef (cfgSessions cfg) >>= mapM_ (awaitIdle . siDelivery) . Map.elems
++
+ -- | Whether this build has chat export and import.
+ transfers :: Bool
+ transfers = pluginEnabled PluginChatTransfer
+@@ -334,6 +341,8 @@
+     let all' = concat ids
+         noteRows = [ Map.lookup i rows | i <- concat [ x | (n, x) <- zip [0 :: Int ..] ids, even n ] ]
+     a <- assertEq "race: distinct numbers, every session kept" (600, 600) (length (nub all'), Map.size rows)
++    -- The session starts of the peers are all written before the count.
++    settled cfg
+     before <- length <$> readIORef sent
+     sentNotes <- forM noteRows $ \row -> case row of
+         Just si | siPeerName si == "notes" -> True <$ sendToSession (BS.replicate 32 0) si (BC.pack "secret note")
+@@ -446,6 +455,7 @@
+             draft <- readIORef (asInputBuf st)
+             status <- readIORef (asStatusMsg st)
+             -- A send that still holds an old row uses no key.
++            mapM_ (awaitIdle . siDelivery) rows
+             before <- length <$> readIORef sent
+             results <- mapM (\si -> sendToSession (BS.replicate 32 0) si (BC.pack "late")) rows
+             after <- length <$> readIORef sent
+--- a/test/Test/TUI/ContactsManage.hs
++++ b/test/Test/TUI/ContactsManage.hs
+@@ -23,6 +23,7 @@
+ import Test.TUI.Screens (shot, textAt)
+ import Test.TUI.Sim.Util (addTestSession, mkTestState, usePlaceholderRelay)
+ import Test.Util (assertEq, getProjectTmpDir, withLoopback)
++import UmbraVox.App.Outbound (awaitIdle)
+ import UmbraVox.App.Options (Options(..), currentOptions, setOptions)
+ import UmbraVox.Chat.Contacts (Contact(..), contactListFromList, contactListToList)
+ import UmbraVox.Network.Listener (closeListener)
+@@ -377,6 +378,8 @@
+             putMVar (siSessionLock si) ()
+             finished <- timeout 3000000 (takeMVar done)
+             unless (finished == Just ()) (ioError (userError "the send did not end"))
++            -- Written, or dropped with the session.
++            awaitIdle (siDelivery si)
+             closed
+ 
+ testUnblock :: IO Bool
+--- a/test/Test/TUI/Delivery.hs
++++ b/test/Test/TUI/Delivery.hs
+@@ -16,6 +16,8 @@
+ import Test.TUI.Sim.Util (addTestSession, mkTestState)
+ import Test.Util (assertEq, strToBS)
+ import UmbraVox.App.Delivery
++import UmbraVox.App.Outbound (awaitIdle)
++import UmbraVox.App.Outbox (PaceEnv(..), defaultPaceEnv)
+ import UmbraVox.TUI.Composer (composerBlock, notConfirmed)
+ import UmbraVox.Chat.Wire (encodeInnerPayload)
+ import UmbraVox.Crypto.Signal.PQRatchet (emptyField)
+@@ -203,11 +205,14 @@
+     st <- mkTestState
+     writeIORef (cfgIdentity (asConfig st)) . Just =<< genIdentity
+     hook <- newIORef (pure ())
++    writeIORef (cfgPacing (asConfig st)) defaultPaceEnv { peDelay = pure 0 }
+     mSession <- initChatSession (BS.replicate 32 1) BS.empty (BS.replicate 32 2) (BS.replicate 32 9)
+     session <- maybe (ioError (userError "no session")) pure mSession
+     sid <- addSessionFor (asConfig st) (AnyTransport (Hooked hook)) session "peer" Nothing
+     sessions <- readIORef (cfgSessions (asConfig st))
+     si <- maybe (ioError (userError "no session row")) pure (Map.lookup sid sessions)
++    -- The session start is written before the test puts its hook in.
++    awaitIdle (siDelivery si)
+     writeIORef (asSelected st) 0
+     writeIORef (asInputBuf st) "late text"
+     pure (st, si, hook)
+@@ -232,6 +237,7 @@
+     (st, si, hook) <- hooked
+     writeIORef hook (endDelivery si)
+     sendCurrentMessage st
++    awaitIdle (siDelivery si)
+     states <- ownStates si
+     waiting <- unconfirmed si
+     assertEq "ended during the write: delivery unknown" ([Just DeliveryUnknown], False) (states, waiting)
+@@ -241,6 +247,7 @@
+     (st, si, hook) <- hooked
+     writeIORef hook (throwIO (userError "broken pipe"))
+     sendCurrentMessage st
++    awaitIdle (siDelivery si)
+     states <- ownStates si
+     waiting <- unconfirmed si
+     assertEq "a failed write ends in a final state" ([Just DeliveryUnknown], False) (states, waiting)
+@@ -328,7 +335,7 @@
+     threadDelay 200000
+     writeIORef (asSelected st) 0
+     writeIORef (asInputBuf st) "meanwhile"
+-    sent <- timeout 3000000 (sendCurrentMessage st)
++    sent <- timeout 3000000 (sendCurrentMessage st >> awaitIdle (siDelivery si))
+     states <- ownStates si
+     other <- readIORef (siStatus slow)
+     shut <- readIORef closed
+@@ -347,6 +354,7 @@
+     status <- readIORef (asStatusMsg st)
+     writeIORef (asInputBuf st) (replicate 64476 'a')
+     sendCurrentMessage st
++    awaitIdle (siDelivery si)
+     states <- ownStates si
+     n <- readIORef writes
+     assertEq "too long for a frame: refused before the history; one byte less is sent"
+@@ -377,6 +385,7 @@
+         late = (+ 2 * unheardAfterNs) <$> getMonotonicTimeNSec
+     row <- maybe (ioError (userError "no row")) pure . Map.lookupMin =<< readIORef (cfgSessions cfg)
+     sendCurrentMessage st
++    awaitIdle tr
+     soon <- getMonotonicTimeNSec >>= \now -> notConfirmed cfg now row
+     after <- late >>= \now -> notConfirmed cfg now row
+     free <- composerBlock st
+@@ -394,5 +403,6 @@
+     d <- assertEq "gone when anything arrives" False =<< (late >>= unheard tr)
+     writeIORef (asInputBuf st) "/file:x"
+     sendCurrentMessage st
++    awaitIdle tr
+     e <- assertEq "a /file: text never starts it" False =<< (late >>= unheard tr)
+     pure (and [a, b, c, d, e])
+--- a/test/Test/TUI/SendFailure.hs
++++ b/test/Test/TUI/SendFailure.hs
+@@ -5,7 +5,7 @@
+ module Test.TUI.SendFailure (runTests) where
+ 
+ import Control.Concurrent (threadDelay)
+-import Control.Exception (SomeException, throwIO, try)
++import Control.Exception (throwIO)
+ import Control.Monad (join)
+ import qualified Data.ByteString as BS
+ import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
+@@ -13,6 +13,7 @@
+ 
+ import Test.TUI.Sim.Util (mkTestState)
+ import Test.Util (assertEq)
++import UmbraVox.App.Outbound (awaitIdle)
+ import UmbraVox.Chat.Session
+ import UmbraVox.Crypto.SecureBytes (toByteString)
+ import UmbraVox.Crypto.Signal.DoubleRatchet (RatchetError (..), RatchetState (..))
+@@ -57,6 +58,7 @@
+     sid <- addSessionFor (asConfig st) (AnyTransport w) session "peer" Nothing
+     sessions <- readIORef (cfgSessions (asConfig st))
+     si <- maybe (ioError (userError "no session row")) pure (Map.lookup sid sessions)
++    awaitIdle (siDelivery si)
+     writeIORef (waWrites w) 0
+     writeIORef (asSelected st) 0
+     writeIORef (asInputBuf st) "lost text"
+@@ -81,6 +83,7 @@
+     writeIORef (waHook w) (pure ())
+     writeIORef (asInputBuf st) "again"
+     sendCurrentMessage st
++    awaitIdle (siDelivery si)
+     direct <- sendChatMessage session (BS.replicate 32 5) "again" 0
+     after <- readIORef (waWrites w)
+     b <- assertEq (name ++ ": nothing more is written") (before, Just SessionEnded)
+@@ -92,6 +95,7 @@
+     (st, si, w) <- watched
+     writeIORef (waHook w) (throwIO (userError "broken pipe"))
+     sendCurrentMessage st
++    awaitIdle (siDelivery si)
+     n <- readIORef (waWrites w)
+     ok <- assertEq "write fails: one write was tried" 1 n
+     (ok &&) <$> deadAfter "write fails" st si w
+@@ -104,9 +108,9 @@
+     (st, si, w) <- watched
+     let tracker = trState (siDelivery si)
+     modifyIORef' tracker (\d -> d { dvWaiting = (BS.empty, -1) : error "injected before the write" })
+-    got <- try (sendCurrentMessage st)
++    sendCurrentMessage st
++    awaitIdle (siDelivery si)
+     modifyIORef' tracker (\d -> d { dvWaiting = [] })
+     n <- readIORef (waWrites w)
+-    ok <- assertEq "exception before the write: raised, nothing written" (True, 0)
+-        (either (\(_ :: SomeException) -> True) (const False) got, n)
++    ok <- assertEq "exception before the write: nothing written" 0 n
+     (ok &&) <$> deadAfter "exception before the write" st si w
+--- a/test/Test/TUI/Sim/Util.hs
++++ b/test/Test/TUI/Sim/Util.hs
+@@ -17,6 +17,7 @@
+     , isDlgInsertLink, isDlgEmojiPicker
+     ) where
+ 
++import UmbraVox.App.Outbox (PaceEnv(..), defaultPaceEnv)
+ import UmbraVox.App.SecretField (secretText)
+ import UmbraVox.Edit.Highlight (plainLook)
+ import UmbraVox.Edit.Picker (newPicker)
+@@ -127,6 +128,8 @@
+     -- default); restore the test-isolation default that was dropped when
+     -- mkTestConfig was refactored to delegate to newDefaultAppConfig.
+     writeIORef (cfgEphemeral cfg) True
++    -- No random wait before a chat's frames; the pacing suite covers it.
++    writeIORef (cfgPacing cfg) defaultPaceEnv { peDelay = pure 0 }
+     -- Pin the listen port deterministically.  newDefaultAppConfig calls
+     -- findAvailablePort, which probes the host and returns a non-deterministic
+     -- port; several settings-overlay tests assert the rendered "Listen port:
+--- a/UmbraVox.cabal
++++ b/UmbraVox.cabal
+@@ -384,6 +384,12 @@
+       UmbraVox.TUI.RichText
+       UmbraVox.TUI.ChatWrap
+       UmbraVox.App.Delivery
++      UmbraVox.App.MorePrivacy
++      UmbraVox.App.Outbound
++      UmbraVox.App.Outbox
++      UmbraVox.App.Pace
++      UmbraVox.App.Parts
++      UmbraVox.App.Presence
+       UmbraVox.TUI.Overlay
+       UmbraVox.TUI.Scrollbar
+       UmbraVox.TUI.Scrolling
+@@ -966,6 +972,8 @@
+     Test.TUI.ChatWrap
+     Test.TUI.Delivery
+     Test.TUI.SendFailure
++    Test.App.ModifiedApp
++    Test.App.Pacing
+     Test.TUI.Input
+     Test.TUI.Handshake
+     Test.TUI.HandshakeEdge

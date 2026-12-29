@@ -318,6 +318,8 @@ library
       UmbraVox.App.KnockKeys
       UmbraVox.App.CardUse
       UmbraVox.App.SettingRows
+      UmbraVox.App.TitleSign
+      UmbraVox.App.TitleChats
       UmbraVox.App.CardImport
       UmbraVox.App.Invite
       UmbraVox.App.InviteWait
@@ -416,6 +418,7 @@ library
       UmbraVox.TUI.SecretEntry
       UmbraVox.TUI.Cover
       UmbraVox.TUI.LockPrefs
+      UmbraVox.TUI.TitleTick
       UmbraVox.TUI.Contacts.Manage
       UmbraVox.TUI.Contacts.Blocked
       UmbraVox.TUI.Contacts.Share

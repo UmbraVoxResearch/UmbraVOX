@@ -14,6 +14,7 @@ module UmbraVox.TUI.Render
 
 import UmbraVox.App.Connection (routeMark)
 import UmbraVox.App.Proxy (proxyStateLine)
+import UmbraVox.App.TitleChats (unreadChats)
 import UmbraVox.TUI.HomeView (homeView)
 import UmbraVox.TUI.SafetyNotice (safetyNotice)
 import Control.Applicative ((<|>))
@@ -243,9 +244,15 @@ sessionCryptoLabel (BridgeCrypto bs)
 isUmbraClawBridge :: BridgeState -> Bool
 isUmbraClawBridge bs = bsProviderId bs == ProviderUmbraClaw
 
+-- | The chats whose row carries a mark.
+data RowMarks = RowMarks
+    { rmQuiet  :: ![SessionId]  -- ^ no confirmation for a text (L22-23)
+    , rmUnread :: ![SessionId]  -- ^ a new message, the star of the window title
+    } deriving stock (Show)
+
 -- | Render a single contact row (left pane content)
-renderContactCell :: Layout -> Style -> [(SessionId, SessionInfo)] -> [SessionId] -> Int -> Pane -> Int -> Int -> IO ()
-renderContactCell lay style entries quiet sel focus cScroll row = do
+renderContactCell :: Layout -> Style -> [(SessionId, SessionInfo)] -> RowMarks -> Int -> Pane -> Int -> Int -> IO ()
+renderContactCell lay style entries marks sel focus cScroll row = do
     let lw = lLeftW lay
         contactsH = Layout.contactRows lay
         total = length entries
@@ -253,23 +260,25 @@ renderContactCell lay style entries quiet sel focus cScroll row = do
     let showScrollbar = total > contactsH
         scrollbarChar = barGlyph (Bar 0 0 contactsH total cScroll) row
     if idx >= 0 && idx < length entries
-        then renderContactEntry style lw idx sel focus showScrollbar scrollbarChar quiet (entries !! idx)
+        then renderContactEntry style lw idx sel focus showScrollbar scrollbarChar marks (entries !! idx)
         else do
             let fillW = lw - (if showScrollbar then 3 else 2)
             putStr (replicate fillW ' ')
             when showScrollbar $ csi "2m" >> setFg 37 >> putChar scrollbarChar >> resetSGR
 
 -- | Draw one contact list entry: status tag, selection marker, pending count and scrollbar.
-renderContactEntry :: Style -> Int -> Int -> Int -> Pane -> Bool -> Char -> [SessionId] -> (SessionId, SessionInfo)
+renderContactEntry :: Style -> Int -> Int -> Int -> Pane -> Bool -> Char -> RowMarks -> (SessionId, SessionInfo)
                    -> IO ()
-renderContactEntry style lw idx sel focus showScrollbar scrollbarChar quiet (sid, si) = do
+renderContactEntry style lw idx sel focus showScrollbar scrollbarChar marks (sid, si) = do
     online <- statusTag <$> readIORef (siStatus si)
-    -- Half filled: no confirmation for a text (L22-23).
-    let tag = if sid `elem` quiet then " \x25D0" else online
+    -- Half filled: no confirmation for a text.  The star stands apart from
+    -- the name, where a name cannot imitate it.
+    let star = if sid `elem` rmUnread marks then " *" else ""
+        tag = if sid `elem` rmQuiet marks then " \x25D0" else online
     pending <- queueSize (siOutboundQueue si)
     let pfx = sessionPrefix (siCrypto si)
         mk = if idx == sel then " \x25B8 " else "   "
-        qTag = sessionPathMark si ++ (if pending > 0 then " (" ++ show pending ++ "q)" else "")
+        qTag = star ++ sessionPathMark si ++ (if pending > 0 then " (" ++ show pending ++ "q)" else "")
         sbW = if showScrollbar then 1 else 0
         nameW = max 0 (lw - 2 - displayWidth mk - displayWidth tag - displayWidth qTag - sbW)
         cell = mk ++ padR nameW (pfx ++ clipShownName (nameW - length pfx) (siPeerName si)) ++ qTag ++ tag
@@ -368,10 +377,10 @@ groupN n xs
         in a : groupN n b
 
 -- | Render one content row: left contact + divider + right chat
-renderPaneRow :: Layout -> Style -> RenderGrid -> [(SessionId, SessionInfo)] -> [SessionId] -> PaneView
+renderPaneRow :: Layout -> Style -> RenderGrid -> [(SessionId, SessionInfo)] -> RowMarks -> PaneView
               -> Int -> Bool -> Pane -> Int -> Int -> IO ()
-renderPaneRow lay style grid entries quiet view sel richEnabled focus cScroll row = do
-    renderPaneRowLeft lay style grid entries quiet sel focus cScroll row
+renderPaneRow lay style grid entries marks view sel richEnabled focus cScroll row = do
+    renderPaneRowLeft lay style grid entries marks sel focus cScroll row
     renderPaneRowRight lay style grid view richEnabled focus row
 
 -- | The shown conversation as rows, at the current scroll position.
@@ -398,9 +407,9 @@ chatNow st lay mSel = do
         | heAuthor e == ByPeer && not (null (heName e)) = e { heName = n }
         | otherwise = e
 
-renderPaneRowLeft :: Layout -> Style -> RenderGrid -> [(SessionId, SessionInfo)] -> [SessionId] -> Int -> Pane
+renderPaneRowLeft :: Layout -> Style -> RenderGrid -> [(SessionId, SessionInfo)] -> RowMarks -> Int -> Pane
                   -> Int -> Int -> IO ()
-renderPaneRowLeft lay style grid entries quiet sel focus cScroll row = do
+renderPaneRowLeft lay style grid entries marks sel focus cScroll row = do
     let contentRow = gContentTop grid + row
         chatH' = lChatH lay
         contactsH = chatH' - lIdentityH lay
@@ -416,7 +425,7 @@ renderPaneRowLeft lay style grid entries quiet sel focus cScroll row = do
     edge style (listed && focus == ContactPane)
     -- Content: contacts, then toolbar (with separator), then blank/identity rows
     if isContactRow
-        then renderContactCell lay style entries quiet sel focus cScroll row
+        then renderContactCell lay style entries marks sel focus cScroll row
         else if isToolbarRow
         then renderContactsToolbarRow innerW (row - toolbarStart)
         else putStr (replicate innerW ' ')
@@ -1080,6 +1089,7 @@ renderMain st rawRows rawCols lastToken = do
         sessionTokens <- mapM sessionRenderToken entries
         monotonic <- getMonotonicTimeNSec
         quiet <- map fst <$> filterM (notConfirmed (asConfig st) monotonic) entries
+        marks <- RowMarks quiet <$> unreadChats (asConfig st) (map fst entries)
         title <- maybe (pure Nothing) (sessionShownName (asConfig st) . fst) selectedEntry
         let separator = midLabel lay title selSi
             -- The line above the message box; 'why' alone disables it.
@@ -1087,7 +1097,7 @@ renderMain st rawRows rawCols lastToken = do
                 then Just notConfirmedNotice else safetyNotice selSi
         let leftToken =
                 show (rows, cols, focus, sel', cScroll', maybe False (const True) mIk,
-                      sessionTokens, showIdentity, quiet)
+                      sessionTokens, showIdentity, marks)
             rightToken =
                 show (rows, cols, sel', scroll', inputScroll, inputCursor, focus, richEnabled, buf,
                       pvGen view, pvTotal view, mSelStart, why, notice, show picked)
@@ -1110,7 +1120,7 @@ renderMain st rawRows rawCols lastToken = do
                 goto 1 1
                 renderMenuBar lay style mOpen
                 forM_ [0..chatH'-1] $ \row ->
-                    renderPaneRow lay style grid entries quiet view sel' richEnabled focus cScroll' row
+                    renderPaneRow lay style grid entries marks view sel' richEnabled focus cScroll' row
                 when (lIdentityH lay > 0) $
                     renderIdentityPanel lay grid st mIk
                 renderMidBorder lay grid separator
@@ -1120,7 +1130,7 @@ renderMain st rawRows rawCols lastToken = do
             else do
                 when leftChanged $ do
                     forM_ [0..chatH'-1] $ \row ->
-                        renderPaneRowLeft lay style grid entries quiet sel' focus cScroll' row
+                        renderPaneRowLeft lay style grid entries marks sel' focus cScroll' row
                     when (lIdentityH lay > 0) $
                         renderIdentityPanel lay grid st mIk
                 when rightChanged $ do

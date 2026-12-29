@@ -301,6 +301,12 @@ NFT
 `, ns, v, l.NATOutside(), WANGateway, br, l.Gateway())
 	}
 	b.WriteString("mkdir -p /run/tn\n")
+	for _, l := range lans {
+		if l.NAT {
+			// What leaves a NAT: a client's own port is in the NAT's namespace, where no counter looks.
+			fmt.Fprintf(&b, "echo v%s-wan > /run/tn/nic-%s\n", l.Name, OutsidePort(l.Name))
+		}
+	}
 	for i, c := range t.Clients {
 		l, _ := t.lan(c.LAN)
 		attachPort(&b, l, MAC(i, true), c.Name)
@@ -551,3 +557,6 @@ func configKey(s string) bool {
 	}
 	return true
 }
+
+// OutsidePort is the counter name of the outside of the NAT of a LAN.
+func OutsidePort(lan string) string { return lan + "out" }

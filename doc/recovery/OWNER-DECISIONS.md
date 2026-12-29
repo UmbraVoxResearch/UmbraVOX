@@ -133,6 +133,7 @@ experts); the owner can reverse any of them.
 | L22-37 | When the own relay has failed for 3 hours (counted from the first failure, also across restarts) and the standby serves, the standby takes its place and a new standby is chosen: at most once in 24 hours and twice in 30 days, so that one of the three changes is left for both being away. The first choice of a relay no longer counts toward these limits. |
 | L22-38 | Healing keys and handshake ephemerals are drawn after a fresh reseed from the operating system; the handshake's confirmation MAC has its own HKDF key; the bundle version is 6, so that an older build is refused plainly and not as a possible attack |
 | L22-39 | Two relays in a row: before one relay is used alone (D25-100) another known one stands first for this dial; no own relay and a contact who names two: refused; the contact's relay may be the second one in relay-only mode too; relay protocol version 3 with the old prologue |
+| L22-40 | Conditions for D25-105 to D25-107, from the expert review: once joined, our app keeps the pace at least 15 minutes and ends it at a time it draws itself; one refusal text for every reason; "steady from you" is measured too, and "from NAME: no" does not accuse (it may be the network); the user's own switch overrides the limit of two chats. The bound of D25-106 counts received frames, not time alone; what happens to texts not yet confirmed is settled with it. The switch says that it does not hide that you are online. |
 
 ## Owner answers after the owner's own test (2026-12-25)
 
@@ -212,7 +213,7 @@ The owner tried the app (an old build, 544894a6) and answered prompted questions
 | D25-70 | Direction (details still under discussion): every reachable app helps by default, as a meeting point and as a relay of last resort for everyone, with firm limits, contacts' relays first, a sentence on the start screen, and one switch: Help everyone, Contacts only, Off. When approved with the plan it replaces the default of D22-06. |
 | D25-71 | The model: everything over the internet goes through relays the users provide, one chosen by each side; no direct internet connections and no hole punching (replaces D25-65); finding people nearby is an option, off at first. |
 | D25-72 | Privacy measures that are always on, in the MVP: one size for short messages, a small random delay, the two relays in different networks where possible, a separate changing meeting point for each contact, decoys. |
-| D25-73 | One switch "More privacy", off at first, is part of the MVP too: steady cover traffic and hidden online status. |
+| D25-73 | One switch "More privacy", off at first, is part of the MVP too: steady cover traffic and hidden online status (the latter removed by D25-107). |
 | D25-74 | Relays are found automatically and can also be chosen by the user. |
 | D25-75 | If none of the chosen relays can be reached, the app always asks before it uses others; until then it waits. |
 | D25-76 | Tor is not built in: a SOCKS5 proxy can be set instead (Advanced). With it everything goes through it or waits; no port opening, no helping, no nearby discovery. |
@@ -240,6 +241,14 @@ The owner tried the app (an old build, 544894a6) and answered prompted questions
 | D25-98 | The message box of an interrupted chat says "Reconnecting: you can send once it is back" while the app tries again, otherwise "Not connected: F4, Reconnect Contacts". |
 | D25-99 | When a helper is why a contact cannot be reached, the status line always says why. |
 | D25-100 | Both people use the same helpers and one is down: connect through the remaining one and say so in the chat. |
+| D25-101 | A chat with a message not read yet shows `*` in its row of the list, the same sign as in the window title. No number, and the rows keep their place. |
+| D25-102 | An invitation for several people without "Ask me first" starts with the limit 10 people and 7 days, whichever comes first; both can be changed for each invitation. |
+| D25-103 | "End Chat" in the Contacts menu closes the connection to this person. It stays closed until one of the two opens the chat again; the contact is kept. |
+| D25-104 | Network timing is not used as extra randomness. |
+| D25-105 | More privacy, when a contact's app asks ours for the steady traffic: ours joins and the chat says so. Our app sets the limits: fixed pace, at most one start an hour for a contact, at most two such chats, a setting never to join. A refusal is told inside the chat. Each app shows only what it measured itself, each direction on its own. |
+| D25-106 | A contact's app that never finishes the post-quantum renewal: the app restarts the chat by itself after a bound, **after the MVP**; until then the gap is documented openly. |
+| D25-107 | "More privacy" does not hide the online status (changes D25-73): only the other app could keep it, so it is no protection. |
+| (open) | A flood of messages from an accepted contact: slow down, then ask the sender's app to hold; or keep the newest lines. The owner left it open on 2026-12-29 ([HANDOFF.md](HANDOFF.md), section 4). |
 
 ## Owner amendment — simplified production MVP and every-build distributables (APPROVED 2026-12-18)
 

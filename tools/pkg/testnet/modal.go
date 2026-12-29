@@ -481,3 +481,17 @@ done
 tail -n 20 /work/data/umbravox.log
 exit 1`, (seconds+1)/2, ShellQuote(pattern))
 }
+
+var conversationRow = regexp.MustCompile(`(?m)^[^0-9]*([0-9]+)\. .*$`)
+
+// ConversationNumber is the number of the row that holds want in the list of
+// New Conversation; its button is "Chat <number>".
+func ConversationNumber(screen, want string) (string, bool) {
+	body, _ := ModalBody(screen, "New Conversation")
+	for _, m := range conversationRow.FindAllStringSubmatch(strings.Join(body, "\n"), -1) {
+		if strings.Contains(m[0], want) {
+			return m[1], true
+		}
+	}
+	return "", false
+}

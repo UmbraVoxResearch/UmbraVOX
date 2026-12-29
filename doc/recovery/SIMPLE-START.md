@@ -125,7 +125,8 @@ One switch **"More privacy"**, off at first, also in the MVP (D25-73):
 
 - **Cover traffic:** packets at a steady pace, real or empty; about 9 MB a day and connection at one 512-byte packet every 5
   seconds. Pace and load on relays are measured before they are set.
-- **Online status** is shown to contacts as "unknown".
+- It does not hide that you are online: only the contact's app could keep that (D25-107). A contact's app that asks for the
+  steady pace gets it within limits (D25-105).
 
 **Proxy (D25-76)**, under Advanced: a SOCKS5 address, for example a Tor the user runs. With it set, every internet connection goes
 through it, names are looked up by it, and if it is not running the app waits and never goes around it. No router port is opened,

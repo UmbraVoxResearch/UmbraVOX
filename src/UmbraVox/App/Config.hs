@@ -17,6 +17,7 @@ import UmbraVox.App.HelpControl (HelpControl)
 import UmbraVox.App.RelayHealth (HealthMap)
 import UmbraVox.App.Backoff (Misses)
 import UmbraVox.App.KeepTable (KeepTable)
+import UmbraVox.App.TitleSign (TitleState)
 import Control.Concurrent (ThreadId)
 import Control.Concurrent.MVar (MVar)
 import Data.ByteString (ByteString)
@@ -318,4 +319,6 @@ data AppConfig = AppConfig
       -- ^ What keeps chats up ('UmbraVox.App.KeepSession'); memory only.
     , cfgHelp                :: IORef (Maybe HelpControl)
       -- ^ The helper runner of this app, if it runs one ('UmbraVox.App.Helping').
+    , cfgTitle               :: IORef TitleState
+      -- ^ The sign of a new message in the window title.
     }

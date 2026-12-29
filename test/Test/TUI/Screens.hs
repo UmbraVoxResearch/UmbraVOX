@@ -124,10 +124,15 @@ base = do
     writeIORef (cfgIdentity (asConfig st)) (Just identity)
     sid <- addTestSession (asConfig st) hostileName
     sessions <- readIORef (cfgSessions (asConfig st))
-    forM_ (Map.lookup sid sessions) $ \si ->
+    forM_ (Map.lookup sid sessions) $ \si -> do
+        writeIORef (siStatus si) Offline
         modifyIORef' (siHistory si) (peerEntry "12:00" ("\ESC]0;x\a\ESC[H\t" ++ replicate 300 'm') :)
-    writeIORef (asStatusMsg st) "Session offline: reconnect first"
+    writeIORef (asStatusMsg st) interrupted
     pure st
+
+-- | Why nothing can be sent in the open chat.
+interrupted :: String
+interrupted = "Not connected: F4, Reconnect Contacts"
 
 dialogs :: [(String, DialogMode)]
 dialogs =
@@ -170,11 +175,15 @@ testMainScreen = do
         sc <- shot st size
         let ls = screenLines size sc
             has t = any (t `isInfixOf`) ls
+            -- 80 columns cut the copy in the last row, never the one above
+            -- the message box.
+            status | snd size < 100 = take 20 interrupted
+                   | otherwise = interrupted
         x <- assertEq (show size ++ ": nothing past an edge, no foreign control") (0, "")
             (scOutside sc, scControls sc)
-        y <- assertEq (show size ++ ": the status, the privacy tag and the fingerprint label are whole")
-            (True, True, True, True)
-            (has "Session offline: reconnect first", has "DHT ", has "LAN "
+        y <- assertEq (show size ++ ": the reason, the status, the privacy tag and the fingerprint label are shown")
+            (True, True, True, True, True)
+            ( any (interrupted `isInfixOf`) (init ls), status `isInfixOf` last ls, has "DHT ", has "LAN "
             , has (if fst size < 30 then "F3, My Identity" else "Your fingerprint:"))
         z <- assertEq (show size ++ ": the last row is one row wide") True
             (displayWidth (last ls) == snd size)

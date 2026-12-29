@@ -14,6 +14,7 @@ import Data.Char (isDigit)
 import Data.IORef (modifyIORef', readIORef, writeIORef)
 import Data.List (isInfixOf, isPrefixOf, nub, tails)
 import qualified Data.Map.Strict as Map
+import qualified Data.Set as Set
 import System.Directory (createDirectoryIfMissing, doesFileExist, removeFile)
 import System.FilePath ((</>))
 import System.IO
@@ -25,6 +26,9 @@ import Test.TUI.Sim.Util
 import Test.Util (assertEq, getProjectTmpDir, strToBS)
 import UmbraVox.App.Cover (Cover(..), Timer(..), WayOn(..), armTimer, newCover, timedOut)
 import UmbraVox.App.LockPrefs
+import UmbraVox.App.Switches (loadSwitches)
+import UmbraVox.App.TitleChats (noteArrival, noteChatRead, setTitleWanted, unreadChats)
+import UmbraVox.App.TitleSign
 import UmbraVox.App.Options (Options(..), currentOptions, parseConfigText, setOptions)
 import UmbraVox.App.Screensaver
 import UmbraVox.App.SecretField (secretText)
@@ -39,6 +43,7 @@ import UmbraVox.Protocol.Handshake (genIdentity, handshakeInitiator, handshakeRe
 import UmbraVox.TUI.Actions.Session (addRequestSession, addSessionFor, sendCurrentMessage)
 import UmbraVox.TUI.Dialog (SettingsTab(..), settingsTabs)
 import UmbraVox.TUI.LockPrefs (toggleDeleteFree)
+import UmbraVox.TUI.TitleTick (markRead, titleTick)
 import UmbraVox.TUI.Input (eventLoop, handleEvent, pasteSource, readPasteWith)
 import UmbraVox.TUI.PassphraseChange (openChangePassphrase)
 import UmbraVox.TUI.Render (render)
@@ -61,6 +66,7 @@ runTests = do
         , testButtons, testResetWaits, testSaverPure, testSaverScreen, testPlainLooks, testArrived
         , testMinutes, testTimerPure, testTimerErases, testTimerInLoop, testTimerDefaultOff
         , testPrefsScreen, testSignLook, testHeldRequest, testDeleteFree, testNoConfig
+        , testTitlePure, testTitleClient, testTitleSetting, testTitleKey, testListStar
         , testWarningSurvivesCover, testUnfinishedSequences, testEndlessPaste, testClipboardCleared ]
 
 peerName, secretWords, draft :: String
@@ -568,7 +574,12 @@ testArrived = do
             let wait n = do
                     ok <- readIORef (cfgArrived (asConfig bob))
                     if ok || n <= (0 :: Int) then pure ok else pause 50 >> wait (n - 1)
-            assertEq "a received message is noted" True =<< wait 200
+            a <- assertEq "a received message is noted" True =<< wait 200
+            let marked n = do
+                    ok <- not . Set.null . tsUnread <$> readIORef (cfgTitle (asConfig bob))
+                    if ok || n <= (0 :: Int) then pure ok else pause 50 >> marked (n - 1)
+            b <- assertEq "and marked for the window title" True =<< marked 200
+            pure (a && b)
         _ -> assertEq "handshake over the loopback pair" True False
 
 testMinutes :: IO Bool
@@ -865,3 +876,96 @@ testClipboardCleared = do
     b <- after "unused" False lockApp
     c <- after "timed" True timed
     pure (and [a, b, c])
+
+testTitlePure :: IO Bool
+testTitlePure = do
+    let new = arrivedIn (Left 1) (arrivedIn (Left 2) initialTitle)
+        (on, first) = titleStep False new
+        (_, same) = titleStep False on
+        (_, covered) = titleStep True on
+        (_, off) = titleStep False on { tsWanted = False }
+        (_, one) = titleStep False (readChat (Left 1) on)
+        (_, both) = titleStep False (readChat (Left 2) (readChat (Left 1) on))
+    a <- assertEq "on once; off when covered or switched off; on until every chat is read"
+        [signOn, "", signOff, signOff, "", signOff] [first, same, covered, off, one, both]
+    b <- assertEq "no bell" False ('\a' `elem` (signOn ++ signOff))
+    pure (a && b)
+
+-- | A message arrived in the one chat: the sign, nothing else; the cover
+-- takes it out, reading the chat too, and leaving the program as well.
+testTitleClient :: IO Bool
+testTitleClient = withCovered "title" $ \st _ -> do
+    let cfg = asConfig st
+        tick = written (titleTick st)
+    sid <- maybe 0 fst . Map.lookupMin <$> readIORef (cfgSessions cfg)
+    noteArrival cfg sid
+    a <- assertEq "the sign, without name or text" signOn =<< tick
+    writeIORef (asRunning st) False
+    out <- written (eventLoop st)
+    b <- assertEq "leaving the program restores the title" True (signOff `isInfixOf` out)
+    _ <- tick
+    handleEvent st KeyCtrlL
+    markRead st
+    c <- assertEq "nothing while covered" signOff =<< tick
+    pure (a && b && c)
+
+testTitleSetting :: IO Bool
+testTitleSetting = withCovered "title-setting" $ \st _ -> do
+    let cfg = asConfig st
+    sid <- maybe 0 fst . Map.lookupMin <$> readIORef (cfgSessions cfg)
+    noteArrival cfg sid
+    markRead st
+    a <- assertEq "a read chat: no sign" "" =<< written (titleTick st)
+    runRuntimeCommand st CmdOpenSettings
+    handleEvent st (KeyChar 't')
+    noteArrival cfg sid
+    b <- assertEq "switched off: no sign" "" =<< written (titleTick st)
+    writeIORef (cfgTitle cfg) initialTitle
+    _ <- loadSwitches cfg
+    c <- assertEq "kept in the store" False . tsWanted =<< readIORef (cfgTitle cfg)
+    handleEvent st (KeyChar 'n')
+    d <- assertEq "Settings leads to the Connection page" "connection" =<< dialogId st
+    pure (a && b && c && d)
+  where
+    dialogId st = readIORef (asDialogMode st) >>= \m -> pure $ case m of
+        Just (DlgModal md) -> mdId md
+        _ -> ""
+
+-- | The star beside a chat with a new message, with the title sign switched
+-- off too; gone once the chat is read, and nothing of it while covered.
+testListStar :: IO Bool
+testListStar = withCovered "list-star" $ \st _ -> do
+    let cfg = asConfig st
+        starred = (" * " `isInfixOf`) <$> (writeIORef (asLastRenderToken st) Nothing >> screen st)
+    sid <- maybe 0 fst . Map.lookupMin <$> readIORef (cfgSessions cfg)
+    setTitleWanted cfg False
+    before <- starred
+    noteArrival cfg sid
+    arrived <- starred
+    handleEvent st KeyCtrlL
+    covered <- starred
+    unread <- unreadChats cfg [sid]
+    noteChatRead cfg sid
+    gone <- unreadChats cfg [sid]
+    assertEq "before, new message, covered; unread, then read" (False, True, False, [sid], [])
+        (before, arrived, covered, unread, gone)
+
+-- | A key taken by the event loop reads the chat in view.
+testTitleKey :: IO Bool
+testTitleKey = withCovered "title-key" $ \st _ -> do
+    let cfg = asConfig st
+        unread = Set.size . tsUnread <$> readIORef (cfgTitle cfg)
+        readNow n = do
+            left <- unread
+            if left == 0 || n <= (0 :: Int) then pure left else pause 50 >> readNow (n - 1)
+    sid <- maybe 0 fst . Map.lookupMin <$> readIORef (cfgSessions cfg)
+    noteArrival cfg sid
+    before <- unread
+    seen <- newEmptyMVar
+    looping st $ \send -> do
+        send "x"
+        left <- readNow 200
+        _ <- forkIO (putMVar seen left)
+        pure ()
+    after <- takeMVar seen
+    assertEq "unread before the key, read after it" (1, 0) (before, after)

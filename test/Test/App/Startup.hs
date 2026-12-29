@@ -324,7 +324,7 @@ testRestoredOfflineSessionsFailClosedOnSend = withDB "umbravox-startup-restored-
     ok2 <- assertEq "restored sessions remain offline" True (all (== Offline) onlineStates)
     ok3 <- assertEq "restored send leaves input intact" "after-restart" buf
     ok4 <- assertEq "restored send reports reconnect required"
-        "Session offline: reconnect first" statusMsg
+        "Not connected: F4, Reconnect Contacts" statusMsg
     ok5 <- assertEq "restored send does not mutate history"
         ["You: hello", "Alice: world"] aliceHist
     ok6 <- assertEq "restored send does not persist phantom outbound message"

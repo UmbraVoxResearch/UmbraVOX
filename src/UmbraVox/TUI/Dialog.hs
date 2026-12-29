@@ -34,6 +34,7 @@ module UmbraVox.TUI.Dialog
     , lockedPromptLines
     ) where
 
+import UmbraVox.App.TitleSign (TitleState(..))
 import UmbraVox.Edit.Highlight
 import UmbraVox.Edit.Picker
 import UmbraVox.App.SessionTrust (sessionShownName)
@@ -968,7 +969,8 @@ settingsFullTab :: SettingsCtx -> SettingsTab -> IO [String]
 settingsFullTab ctx tab =
     let tf True = "ON"; tf False = "OFF"
     in case tab of
-        TabSimple ->
+        TabSimple -> do
+            title <- tsWanted <$> readIORef (cfgTitle (sctxAppConfig ctx))
             pure $
                 [ " Simple"
                 , "   1. Listen port:    " ++ show (sctxPort ctx)
@@ -977,6 +979,8 @@ settingsFullTab ctx tab =
                 , "   5. Rich text:     [" ++ tf (sctxRichText ctx) ++ "]"
                 , "   c. Privacy:       [" ++ sctxModeLabel ctx ++ "]"
                 , "   h. Highlight:     [" ++ sctxHighlight ctx ++ "]"
+                , "   t. New message sign in window title: [" ++ tf title ++ "]"
+                , "   n. Connection and helping others"
                 ]
         TabDiscovery -> settingsDiscoveryTab ctx
         TabStorage ->

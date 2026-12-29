@@ -17,6 +17,7 @@ import Data.Maybe (isNothing)
 import Data.Word (Word64)
 
 import UmbraVox.App.Delivery (unheard)
+import UmbraVox.App.KeepSession (redialling)
 import UmbraVox.Identity.Pin (Fingerprint(..))
 import UmbraVox.Identity.Store
     ( ContactState(..), StoredContact(..), identityStoreContacts, lookupContact )
@@ -52,8 +53,9 @@ sessionBlock cfg sid si = do
     offline <- readIORef (cfgOffline cfg)
     pending <- peerPending cfg sid
     waiting <- rowWaits cfg (sid, si)
+    redial <- redialling cfg sid
     let waits = if waiting then Just waitingForApp else Nothing
-    pure (statusBlock status offline pending <|> waits)
+    pure (statusBlock status offline pending redial <|> waits)
 
 -- | Whether the row's chat has a text without a confirmation for 30 seconds
 -- at @now@ (L22-23): only a live chat that takes text, so never before
@@ -76,12 +78,13 @@ rowWaits cfg (sid, si) = do
     pure (status /= Local && unconfirmed')
 
 -- | The notes are local, so they take text in every state but locked.
-statusBlock :: ContactStatus -> Bool -> Bool -> Maybe String
-statusBlock status offline pending
+statusBlock :: ContactStatus -> Bool -> Bool -> Bool -> Maybe String
+statusBlock status offline pending redial
     | status == Local = Nothing
     | offline = Just "You are offline"
     | pending = Just "Request pending: not accepted yet"
-    | status == Offline = Just "Session offline: reconnect first"
+    | status == Offline && redial = Just "Reconnecting: you can send once it is back"
+    | status == Offline = Just "Not connected: F4, Reconnect Contacts"
     | otherwise = Nothing
 
 -- | Acceptance is two-sided (L22-21): what is said until their notice came.

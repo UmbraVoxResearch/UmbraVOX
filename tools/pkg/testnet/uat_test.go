@@ -73,7 +73,8 @@ func TestUATTextsMatchSource(t *testing.T) {
 		"src/UmbraVox/TUI/Contacts/NewConversation.hs": {"No accepted contacts yet."},
 		"src/UmbraVox/App/Types.hs":                    {`-> "delivery unknown"`, `-> "delivered"`, `-> "sent"`},
 		"src/UmbraVox/App/Delivery.hs":                 {"[Some messages may not have arrived."},
-		"src/UmbraVox/TUI/Composer.hs":                 {"Session offline: reconnect first"},
+		"src/UmbraVox/TUI/Composer.hs": {
+			"Reconnecting: you can send once it is back", "Not connected: F4, Reconnect Contacts"},
 	} {
 		src := source(t, file)
 		for _, s := range texts {

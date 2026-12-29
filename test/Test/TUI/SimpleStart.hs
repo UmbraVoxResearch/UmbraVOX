@@ -21,13 +21,14 @@ import Test.Util (assertEq, withLoopback)
 import UmbraVox.App.Invite (invitationLink)
 import UmbraVox.App.OwnRelay (CodeResult(..))
 import UmbraVox.App.RelayHealth
-import UmbraVox.App.RelayPick (forbidRelay)
+import UmbraVox.App.RelayPick (DrawnRelay(..), Failing(..), RelayState(..), forbidRelay)
 import UmbraVox.App.Shutdown (releaseSecrets, stopRelayRuntime)
+import UmbraVox.App.Startup (nudgeRelayRuntime)
 import UmbraVox.Identity.Bootstrap (Entry(..))
 import UmbraVox.Identity.EntryCode
 import UmbraVox.Identity.Store
     ( ContactState(..), StoredContact(..), identityStoreCards, identityStoreChangeRelays
-    , identityStoreContacts )
+    , identityStoreContacts, identityStoreRelays )
 import UmbraVox.Network.DHT.Transport (DHTNodeIdentity(..), genNodeIdentity)
 import UmbraVox.Network.LiveRelay.Protocol (RelayEntry(..))
 import UmbraVox.Network.LiveRelay.Server
@@ -45,7 +46,8 @@ runTests = do
     putStrLn "[simple-start] empty main screen, invite, one paste field"
     and <$> sequence
         [ testHome, testHomeMouse, testNoHelper, testInvite, testSeveral, testPasteNothingLost, testPreview
-        , testTwoApps, testDoublePress, testList, testCodes, testCodeUnreached, testHealth, testLockClears ]
+        , testTwoApps, testDoublePress, testList, testCodes
+        , testCodeUnreached, testCodesAllDead, testHealth, testLockClears ]
 
 -- | A state at 80x24 with a store of its own.
 fresh :: String -> IO Peer
@@ -347,6 +349,21 @@ testCodes = do
     mapM_ (stopRelayRuntime . asConfig) [st]
     pure (and checks)
 
+-- | As if the helper in use had been drawn, and failing, for six minutes
+-- longer; nothing while it has not failed yet.
+sixMinutesOn :: AppConfig -> IO ()
+sixMinutesOn cfg = readIORef (cfgIdentityStore cfg) >>= mapM_ (\store -> do
+    now <- floor <$> getPOSIXTime
+    drawn <- rsDrawn <$> identityStoreRelays store
+    case drawn >>= drFailing of
+        Just f | flSince f + 300 > now -> do
+            _ <- identityStoreChangeRelays store (\s -> s { rsDrawn = older <$> rsDrawn s })
+            nudgeRelayRuntime cfg
+        _ -> pure ())
+  where
+    older d = d { drDrawn = drDrawn d - 360, drUntil = drUntil d - 360
+                , drFailing = (\f -> f { flSince = flSince f - 360 }) <$> drFailing d }
+
 -- | A code whose only helper does not answer.
 testCodeUnreached :: IO Bool
 testCodeUnreached = do
@@ -361,6 +378,36 @@ testCodeUnreached = do
         runRuntimeCommand st CmdConnection
         page <- bodyOf st
         c <- assertEq "the Connection page waits for that helper" True ("does not answer" `isInfixOf` page)
+        pure (a && b && c)
+
+-- | Codes with three helpers of which none answers: in three networks, and in
+-- one, of which the app keeps two.
+-- The app gives each of them five minutes; the clock is moved on here.
+testCodesAllDead :: IO Bool
+testCodesAllDead = (&&)
+    <$> codesAllDead "three networks" 3 ["11.1.0.11", "11.2.0.12", "11.3.0.13"]
+    <*> codesAllDead "one network" 2 ["11.1.0.11", "11.1.0.12", "11.1.0.13"]
+
+codesAllDead :: String -> Int -> [String] -> IO Bool
+codesAllDead name tried hosts = do
+    st <- pSt <$> fresh ("simple-all-dead-" ++ show tried)
+    -- The test machine has no network, and then no failure counts.
+    writeIORef (cfgNetworkAssumed (asConfig st)) True
+    now <- floor <$> getPOSIXTime
+    let bytes :: Int -> BS.ByteString
+        bytes n = BS.replicate 32 (fromIntegral n)
+        dead (host, n) = EntryRelay (Entry host 7855 (bytes n) "") (bytes (40 + n))
+        code = EntryCode (bytes 6) 1 (fromIntegral (now :: Int)) (fromIntegral (now + 86400))
+            (map dead (zip hosts [11 ..]))
+    link <- signEntryCode (bytes 6) code >>= maybe (ioError (userError "entry code")) pure . (>>= entryCodeLink)
+    keys st [KeyDown, KeyEnter, KeyPaste link]
+    a <- assertEq (name ++ ": taken") "code-taken" =<< viewId st
+    flip finally (stopRelayRuntime (asConfig st)) $ do
+        b <- assertEq (name ++ ": none can be reached: said") True
+            =<< waitFor patience (sixMinutesOn (asConfig st)
+                >> (unwords (take 1 unreachedLines) `isInfixOf`) <$> bodyOf st)
+        health <- readIORef (cfgRelayHealth (asConfig st))
+        c <- assertEq (name ++ ": tried") tried (length (filter (isFailing health) (map bytes [11 .. 13])))
         pure (a && b && c)
 
 -- | "None" only after every one of them failed.

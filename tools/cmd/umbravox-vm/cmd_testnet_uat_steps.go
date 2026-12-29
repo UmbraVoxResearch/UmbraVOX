@@ -361,7 +361,15 @@ func (r *tnRun) secondBehindNAT(entries string, fps map[string]string) bool {
 	both := map[string]string{"b2": fp, "c1": fps["c1"]}
 	card, ok := r.shareCard("c1")
 	return ok && r.sendRequest("b2", "c1", card, both) && r.acceptRequest("b2", "c1", both) &&
-		r.shareRelays("b2", "c1") && r.restartApp("c1", "") && r.relayChat("b2", "c1", fps["c1"], "fast")
+		r.shareRelays("b2", "c1") && r.restartApp("c1", "") && r.secondChat(both)
+}
+
+// secondChat is the chat of b2 and c1 through the relay.  c1's chat with b1
+// has come back as well and is the one shown, so c1 opens the other first.
+func (r *tnRun) secondChat(fps map[string]string) bool {
+	return r.relayConnect("b2", "c1", fps["c1"], "fast") &&
+		r.step("fast: c1 opens its chat with b2", openChat(r.terms["c1"], fps["b2"])) &&
+		r.exchange("fast: ", "fast ", "b2", "c1", r.terms["c1"])
 }
 
 // otherFolder (UAT-32, USER-GUIDE section 14): the data folder is copied,

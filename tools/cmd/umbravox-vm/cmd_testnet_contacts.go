@@ -324,7 +324,11 @@ func openChat(t *testnet.Term, fp string) error {
 	if err := t.WaitModal("New Conversation", shortOf(fp), 15*time.Second); err != nil {
 		return err
 	}
-	return t.Press("New Conversation", "Chat 1")
+	n, ok := testnet.ConversationNumber(t.Screen.Text(), shortOf(fp))
+	if !ok {
+		return fmt.Errorf("no numbered row with %s in New Conversation", shortOf(fp))
+	}
+	return t.Press("New Conversation", "Chat "+n)
 }
 
 // connectAndChat: from restarts (no session is left), opens its chat with

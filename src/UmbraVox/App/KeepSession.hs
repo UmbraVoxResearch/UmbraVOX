@@ -23,6 +23,7 @@ module UmbraVox.App.KeepSession
     , sessionLost
     , keepOffline
     , isKept
+    , redialling
       -- * The thread
     , startKeeper
     , stopKeeper
@@ -192,6 +193,11 @@ keepOffline cfg = mapM_ (sessionLost cfg)
 -- | Whether the keeper already has this ended session.
 isKept :: AppConfig -> SessionId -> IO Bool
 isKept cfg sid = Map.member sid . kbGone <$> readIORef (cfgKeep cfg)
+
+-- | Whether a new dial is planned for this row.  'isKept' stays true after
+-- the plan has stopped.
+redialling :: AppConfig -> SessionId -> IO Bool
+redialling cfg sid = any ((== sid) . plRow) . Map.elems . kbPlans <$> readIORef (cfgKeep cfg)
 
 takeOver :: AppConfig -> SessionId -> ByteString -> IO Bool
 takeOver cfg sid fp = do

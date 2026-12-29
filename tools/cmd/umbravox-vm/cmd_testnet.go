@@ -1744,16 +1744,16 @@ func tnJourneyManual(r *tnRun) bool {
 // run, so no session is left) and must be connected through a relay; then
 // text goes both ways.
 func (r *tnRun) relayChat(from, to, fp, tag string) bool {
+	return r.relayConnect(from, to, fp, tag) && r.exchange(tag+": ", tag+" ", from, to, r.terms[to])
+}
+
+// relayConnect is the part of relayChat before the texts.
+func (r *tnRun) relayConnect(from, to, fp, tag string) bool {
 	if tag == "fast" && !r.restartApp(from, "") {
 		return false
 	}
-	tf, tt := r.terms[from], r.terms[to]
-	if !r.step(tag+": "+from+" opens its chat with "+to, openChat(tf, fp)) {
-		return false
-	}
+	tf := r.terms[from]
 	// The direct attempt at the address in c1's card times out first.
-	if !r.step(tag+": "+from+" is connected to "+to+" through the relay", tf.WaitText("via relay", 180*time.Second)) {
-		return false
-	}
-	return r.exchange(tag+": ", tag+" ", from, to, tt)
+	return r.step(tag+": "+from+" opens its chat with "+to, openChat(tf, fp)) &&
+		r.step(tag+": "+from+" is connected to "+to+" through the relay", tf.WaitText("via relay", 180*time.Second))
 }

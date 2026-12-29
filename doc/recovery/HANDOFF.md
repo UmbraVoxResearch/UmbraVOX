@@ -1,380 +1,179 @@
 # Handoff: current state and how to continue
 
-For whoever continues the work. Every commit that changes the state (a result, a decision, a finding, a job
-started or finished) updates sections 2 and 3. This page is a map, not evidence. The full history up to
-2026-12-25 is in [the attic](../../attic/doc/recovery/HANDOFF-2026-12-25.md).
+For whoever continues the work, starting from a fresh clone. Every commit that changes the state (a result, a decision,
+a finding, a job started or finished) updates sections 2 to 4. This page is a map, not evidence. Earlier states:
+[2026-12-29](../../attic/doc/recovery/HANDOFF-2026-12-29.md) (every result since the last candidate, in detail) and
+[2026-12-25](../../attic/doc/recovery/HANDOFF-2026-12-25.md).
 
-Last updated: 2026-12-29.
+Last updated: 2026-12-29. **Development is paused by the owner on this date.** Discussions and decisions go on; new
+decisions are recorded in [OWNER-DECISIONS.md](OWNER-DECISIONS.md) and section 4. Application work starts again when the owner says so.
 
-## 0. Read first
+## 0. Start from a clean clone
 
-1. [AGENTS.md](../../AGENTS.md): build rules.
-2. [SECURE-MVP.md](../SECURE-MVP.md), [FINISH-PRODUCTION-MVP.md](FINISH-PRODUCTION-MVP.md) and
-   [OWNER-DECISIONS.md](OWNER-DECISIONS.md): what is approved.
-3. [AGENT-PIPELINE.md](AGENT-PIPELINE.md): how the work is run.
-4. [UAT-REGISTER.md](UAT-REGISTER.md): what has to be shown before the release.
-5. Sections 2 and 3 below.
+1. `git clone git@github.com:UmbraVoxResearch/UmbraVOX.git`, work in that one directory on `main`: no worktrees, no branches.
+2. The host needs qemu with KVM, bash, Go 1.26, qemu-img, genext2fs, tar and curl. Nothing is compiled on the host but the
+   Go tool behind `./uv`, and nothing is written outside the directory (scratch in `build/test-tmp/`).
+3. `./uv vm build-image` once: about 60 minutes and 82 GB free. It downloads the builder and makes the development VM.
+4. `./uv build` makes the packages in `dist/`; `bash scripts/dev/run-suites.sh simple-start` shows that tests run.
+5. Read, in this order: [AGENTS.md](../../AGENTS.md) (binding rules), [OWNER-DECISIONS.md](OWNER-DECISIONS.md),
+   [SIMPLE-START.md](SIMPLE-START.md) (what is being built, section 7 has the order), [AGENT-PIPELINE.md](AGENT-PIPELINE.md)
+   (how), [UAT-REGISTER.md](UAT-REGISTER.md) (what must be shown before the release), then sections 1 to 5 here.
+
+Files under `build/` named in older records are local to the computer of that time. Nothing in them is needed to continue.
 
 ## 1. Lines not to cross
 
-- Owner decisions are the owner's: never change one. New questions until the release candidate: several expert
-  agents review, the lead decides, records them apart from the owner's (L22-xx) and reports them (D22-37).
-- The independent review (AT-12, WP-15, MVP-11, charter stage 5) cannot be
-  done by an AI.
-- Fail closed: a skip, crash, timeout or missing input is never a pass;
-  never relax a gate, raise the F* per-module bound (3600 s) or change the
-  RTS options to pass.
-- A wrapper's exit code is not a result: read
-  `build/vm-output/vm-exec.log` and `vm-exec-status`. Report every check as
-  passed, failed (with its lines) or not run. Never write "verified" for
-  something that was not run.
-- No production crypto from the Haskell references (they are oracles;
-  `./uv check mvp-reachability` enforces it). T09: one AES-GCM code path, no
-  AES-NI/cpuid/AVX.
-- Never hand-edit generated or extracted C: fix CryptoGen or the F* source
-  and regenerate.
-- Commits: identity `cyanitol <gitnoreply@cyanitol.com>`, prefix
-  feat/fix/proof/test/docs/infra/chore, no Co-Authored-By, explicit paths
-  only (check `git diff --cached --name-only` before committing), security
-  fixes carry Finding/Vulnerability/Fix/Verified. Push to `main` with the
-  repository's deploy key, then confirm `git rev-parse HEAD origin/main`.
-- Nothing is written outside the project directory (scratch in
-  `build/test-tmp/`).
+- Owner decisions are the owner's: never change one. Usability questions go to the owner with a table (what it is, for,
+  against) and a recommendation; other technical ones are reviewed by experts, decided by the lead, recorded as L22-xx (next: L22-41)
+  and reported.
+- The independent review (AT-12, WP-15, MVP-11, charter stage 5) cannot be done by an AI. Signing, tagging and publishing
+  are the owner's.
+- Fail closed: a skip, crash, timeout or missing input is never a pass. Never relax a gate, raise the F* bound (3600 s) or
+  change the RTS options to pass. Report every check as passed, failed or not run.
+- A wrapper's exit code is not a result: read `build/vm-output/vm-exec.log` and `vm-exec-status`.
+- No production crypto from the Haskell references. One AES-GCM code path, no AES-NI, cpuid or AVX. Generated and
+  extracted C is never edited by hand. F* specifications change only with the owner's approval and an expert review.
+- Commits: identity `cyanitol <gitnoreply@cyanitol.com>`, prefix feat/fix/proof/test/docs/infra/chore, no attribution line, explicit
+  paths, the staged list checked in a separate step, security fixes with Finding/Vulnerability/Fix/Verified. Push to `main`, then
+  compare `git rev-parse HEAD` with `git ls-remote origin main`. Never commit while `./uv build` runs.
+- Nobody's provider, address, name or passphrase goes into the repository. Other people's processes and files on a shared
+  computer are left alone.
 
 ## 2. State
 
-- **Finish line (D22-46):** a release candidate with all features built, all checks and installed-program tests passed,
-  the agent usability run done, the reviewer packages prepared and everything pushed. Signing and publishing are
-  the owner's.
-- **One checkout (D25-37, 2026-12-26):** all work is done in the project directory on `main`, without worktrees. The
-  former ones are gone; their records are in `build/worktree-records/` (local) and the lab image in `build/vm/testnet-image/`.
-- **All work goes to `main`.** `main` can be ahead of its last full gate run. **Last fully gated commit: 36d8bcdc**
-  (2026-12-25 14:57: test, strict, check, sbom).
-- **Results on 7f4af713** (package `57cfd5fc...e1a6`, the same digest from three checkouts): `uat` 338, `journeys` 128,
-  `nearby` 159, `manifest` 92, `dht` 155, `uat-relay` 130, `manual` 98, `lan` 49 steps and the Debian check passed. `nat`
-  failed one of 174 steps through a fault of the app (the status line kept waiting after an acceptance); `uat-crash` and
-  `uat-power` stopped at an outdated text of the test.
-- **That fault is fixed in d1303679** (9 affected suites, strict build and Go tests passed; `nat` 190, `uat-power` 99 and
-  `uat-crash` 89 passed with it).
-- The full `./uv verify` passed on the candidate 36d8bcdc (56 of 56 modules).
-- The UX contract has 174 points (UAT-REGISTER.md, section REV-D1): 168 covered, 3 not applicable, 3 for people.
-- **Agent usability run, session 1 (mouse first): not passed** (2026-12-25 02:30 to 04:29; SUS 42.5). Critical: the chat
-  border said "direct" on a relayed chat (not redrawn; cured by c0fbb599); no warning about an impostor (partly a
-  limit of the lab; the request part is L22-22); the notice for a small window offers no Help. Major: no names, no
-  advice after Lock or for an unreachable contact, nothing said when a message is not confirmed. Decisions L22-23 to
-  L22-25. Records: `build/test-tmp/keep/study-run1/` (local, not in the repository). Good: the wrong
-  safety number was noticed, and every warning before a risky step was understood.
-- **Names fix committed:** contacts are shown by name in the list, titles, messages and status texts; Rename is stored;
-  equal names and names like a fingerprint also show the short fingerprint. Affected suites and the strict gate passed;
-  on the installed package of c0fbb599 `journeys` (128 steps) and `nat` (190 steps) passed.
-- **L22-22 committed:** a card request carries the sender's display name (payload UVDN), shown quoted and as not checked;
-  only the name on the screen at Accept is stored. On 13456ba1: 28 affected
-  suites, complexity, Go tests, `journeys` (128) and `nearby` (159) passed.
-- **Open: one unexplained strict failure on 13456ba1** (2026-12-25 05:48): suite `card-reach`, "the holder finds the
-  addresses and the relay" and "a record of relays alone is found" got RecordBadSignature. The complete strict run
-  passed when repeated, and the suite alone passed 30 of 30. The cause is not proven. The weakness it pointed to is
-  fixed (threat A111): a lookup judged only the closest node's value; now the newest that opens is used (`lookup-newest`).
-  The suite now also says when a publication was not handed over, so a repeat would name its reason.
-  **Likely cause, found 2026-12-27:** the test looked 0.3 s after publishing; under load the new record had not arrived and
-  the one before it, the forged one, was still the newest. The same wait failed again in the strict run on 2089cbc8 (load
-  over 20 on 5 cores). The suite now looks until the record is there, for at most ten seconds; it and `erase` passed
-  five times each after the correction.
-- **`card-reach` failed once more, another check (strict, 2026-12-26):** "a forged record gives nothing" found something.
-  The test did not say what. Since A111 a lookup uses the newest genuine record, so while a node still holds the owner's
-  record, finding the owner's own addresses is right; the old test counted that as a failure. It now requires that the
-  forgery was stored and that the result is nothing or exactly the owner's addresses, and prints it.
-- **Findings of session 1 fixed** (L22-23 to L22-25 and smaller faults): notice after 30 s without a confirmation, texts
-  for the empty pane, own name instead of the self-only safety number, short help in a small window, clearer texts;
-  the views Show QR and Text went blank at the next tick (a real fault, fixed). On 6b0374fb: 47 suites, complexity, strict,
-  Go tests and, installed, `uat` (338) and `journeys` (128) passed. The empty module
-  `Network/Transport/Blockchain.hs` and the comments about chains and doc/spec/ are gone.
-- **Lookup fix (A111) on `main` as 692a76e7:** 26 suites, complexity, strict and Go tests passed. On the
-  installed package (`05495a54...a1d8`, same digest from two checkouts) `nearby` 159, `nat` 190, `uat-relay` 130,
-  `uat-crash` 89, `uat-power` 99, `manual` 98, `lan` 49, `manifest` 92 and `dht` 155 steps passed. The strict build
-  passed twice on it. `./uv dist reproducible` passed; `./uv release secure-mvp` ended BLOCKED with
-  its six standing items only.
-- **Usability session 2 (keyboard only), 08:16 to 09:14 on 692a76e7:** 23 task steps done without help, one failed (C2, a
-  contact who is offline), no critical finding, SUS 60 (session 1: 42.5), every safety question answered right. The
-  participant is an AI agent and had project notes in its context. Major: the advice for an unreachable contact hidden
-  behind Private Notes; contacts seem gone after unlocking; the focus is hard to see; a filled dot after a contact left.
-  Records: `build/test-tmp/keep/study-run2/` (local). The fixes
-  (L22-27) are committed: 89 affected suites and complexity passed; `hardening-recovery` failed once (SQLite error 5): the
-  test closed the database while the receiver finished its write. The test now waits for the receiver; the app closes that
-  database only when message saving, which is not in the MVP, is switched off. The filled dot after Jo left was the lab's
-  cut network, no fault.
-- On 0a754c51 (fixes of session 2) the strict build, complexity and Go tests passed.
-- **Usability session 3 (short, mouse and keyboard), 10:40 to 10:54 on 0a754c51:** all tasks that had failed or confused
-  before were done without help, every question answered right, SUS 55. It showed a real safety fault, there since the mark
-  exists: a chat with an unverified contact lost `[?]` and `[UNVERIFIED]` when the connection ended. Fixed after it (suite
-  `ux-contract`, testOfflineMark). Also noted: a lock ends chats and notes without a question. That is intended (a lock
-  must be quick); the help now says it. Records: `build/test-tmp/keep/study-run3/` (local).
-- **Release candidate: 36d8bcdc** (package `7fb803d8...dbd3`). Every check passed on it: full gates, `./uv verify`,
-  `oracle-assurance` (with the accepted deviations), the second clean build, Debian and all 11 scenarios; the table is in
-  UAT-REGISTER.md. `./uv release secure-mvp` is BLOCKED by its six standing items. An earlier build of the same program,
-  03616730, differs only in three files that carry the commit and the date. Commits after 36d8bcdc that change only
-  documents do not change the candidate; a package built from them has another digest.
-- **Documentation revision 2026-12-25:** public documents rewritten, old documents moved to `attic/`. Leftovers of the
-  removed blockchain design (legal notice, MC/DC targets, package description) were cleaned afterwards.
+**Finish line (D22-46):** a release candidate with all features built, every check and installed-program test passed, the
+reviewer packages prepared, everything pushed.
 
-- **Open: a full `./uv test` ended without a result** (2026-12-27, tree of part 9b): the VM stopped in the fifth shard
-  (`tui-tools`, at or just after suite `composer`), without a shutdown in its console and without a status file. QEMU itself
-  ended cleanly, which with `-no-reboot` can also mean a guest reset. The cause is not known. It counted as a failed run.
-- **`tui-redraw`, "ten keys under 1 s", measured load, not the app** (2026-12-27): 1.15 s once in a full run, 0.24 to
-  0.28 s in six runs alone and in its group. The limit stays; the best of at most three tries counts now. A loop that
-  waits for its 250 ms tick needs over 2 s every time and still fails.
+**Last fully gated commit: 36d8bcdc** (2026-12-25). It is older than the simple start. `main` has had parts of the checks since:
 
-- **`hardening-tcp`, "tui runtime fallback", failed once in a strict run** (2026-12-27): the second app never connected. Not
-  reproduced in six runs, four of them under load, so the cause is not proven. The test gave the listener a fixed 50 ms;
-  it now waits until the port listens and prints the last status when the connection fails.
-- **Three more races of tests corrected** (2026-12-27, read from the code, not reproduced on purpose): `bootstrap-effect`
-  "discovery starts with the listed node" read the routing table, which a node that does not answer leaves at once; it now
-  reads what the service was started with. `hardening-tcp` "the request waits ... goes when it leaves" closed the
-  requester's sessions before the requester had recorded one. "notice lost" gave two stores and two answers a fixed
-  1.5 s. All fixed waits of `hardening-tcp` for something that must happen now wait for it, with a limit. After it:
-  `hardening-tcp` 5 of 5, `bootstrap-effect` 14 of 14.
-- **Look at the load of the computer before reading a timing failure:** other projects run on it (load 10 on 5 cores during
-  that run).
-- **Open: `self-announce` failed twice in one strict run** of an unfinished tree of the interface round (2026-12-25,
-  "setting off: known to the node...", "setting on: listed at its own address..."); the final strict run passed. That
-  code was not changed; it looks timing-dependent, not proven.
+| Check | Last passed on | State now |
+|---|---|---|
+| Affected suites, six fast checks, Go tests | every commit | passed on the present commit; the package build is **not run** on it (section 3) |
+| Full `./uv test` (13 shards), strict profile | the code of f9cc3c49 (2026-12-29) | **not run** since |
+| Full `./uv verify` | 36d8bcdc | not run; `Spec.PQRatchet`, `Spec.PQRatchetKAT`, `Spec.DoubleRatchet` passed on their own on facdae6e |
+| Lab, 15 scenarios | f9cc3c49 to a73effcd, on different commits | `uat-relay` passed on 03cd0d37; `nat` and `two-helpers`: section 3; the others not run since |
+| Lab `all-servers-gone` (8 to 9 hours) | **never completed** | stopped on purpose twice, without a failure so far |
+| `./uv vm distro`, `oracle-assurance`, `./uv dist reproducible`, `./uv release secure-mvp` | 36d8bcdc | not run |
+| Real terminals, a real Tor, real routers, a phone's camera | never | not run |
 
-- **Feature review and new decisions (2026-12-28):** D25-86 to D25-92; [review](FEATURE-REVIEW-2026-12-28.md), [comparison](../COMPARISON.md) with
-  15 messengers, [design of the continuous post-quantum renewal](PQ-RATCHET.md) (its steps Q0 and Q1 can start at any time; the
-  rest after the first trial version). New order of the steps: [SIMPLE-START.md](SIMPLE-START.md) section 7.
-- **The guest VM died three times (2026-12-28)** after about 20 minutes of a full `./uv test`, in shard `tui-tools`, without a
-  status and without a failed check; `./uv` counted the runs as failed. The computer had a load of 22 to 34 and the guest logged
-  stalls. Not explained; the fourth run (42 minutes) passed.
-- **Privacy fault fixed (2026-12-28, threat model, last two rows):** the initiator's first chat key was its identity key, readable
-  in the clear frame header. Found by the agent that drafted Q1. Ten suites around it, build and fast checks passed; the full
-  `./uv test` passed together with C2. The same commit corrects a race in suite `keep-session` ("both dialled"), which failed once.
-- **Quantum renewal, step Q1:** an independent check program in Go is drafted in `build/test-tmp/pq/q1/` (local, not compiled). It
-  showed several wrong rules in the design, now corrected in PQ-RATCHET.md.
+**The plan's steps** ([SIMPLE-START.md](SIMPLE-START.md) section 7):
 
-## 3. Next, in order
-
-0. **In progress since 2026-12-25: the interface round (D25-01 to D25-85, L22-28 to L22-31)**, after the owner's own test on the
-   old build 544894a6. One coding agent at a time, in this order: drawing, drag, scrolling, dialog titles (**done, on
-   `main`**); selection by letter, word and line, copy, cut and paste, links (**done, on `main`**: `./uv test`, strict
-   profile, build and the fast checks pass; lab scenarios and a real terminal follow at the end of the round); emoji
-   picker, highlighting, Remove Contact, Reconnect, wording (**done, on `main`**: strict profile, build, fast checks and
-   Go tests passed; `./uv test` failed once in `tui-redraw`, "fifty waiting wheel events", and passed when repeated: the
-   test wrote its events while the loop already read them; they now wait in the pipe before it starts);
-   passphrases and dialogs: first start and unlock as dialogs, weak ones after y/N, Change passphrase, Show in every
-   field, "relay" as the one word, Reconnect on the contact's page and for all (D25-25 to D25-31, D25-38 to D25-43;
-   **done, on `main`** as d71dee7f: build, `./uv test`, strict profile and the fast checks passed on that commit. The first
-   build of the run was refused because the commit was made while it packaged; repeated on the clean tree it passed:
-   **never commit while `./uv build` runs**; a pseudo-terminal check in the VM showed the terminal restored on every way
-   out; the lab harness is adapted but no scenario has run on it); **now**: the covered screen with erase and emergency
-   delete, in three parts: 9a cover and full lock (**done, on `main`**: `./uv test`, strict profile, build, fast checks and
-   Go tests passed; `./uv test` and strict ran before a last change that puts the usual crash handler back when the
-   screen closes; build and complexity ran after it), 9b looks and time with the cover's buttons (D25-45) and the shared
-   wait at Reset identity (**on `main`**: strict profile and build passed on the same program code, the fast checks on the
-   committed code; the last full `./uv test` had two failures, both races of the tests, corrected (section 2);
-   the full `./uv test` passed on ca4f3b14, 13 of 13 shards; strict profile and build run again
-   with 9c), 9c delete everything (**on `main`**: suites `erase`, `cover`, `lock-workflow`, the fast checks and the Go tests
-   passed on this code; `./uv build`, the full `./uv test` (13 of 13 shards) and the strict profile passed on 9b90b98b;
-   **open: no lab scenario has run**); **in progress**: cards for one person (P10): 10a the stored
-   card list, payload version 10 (**on `main`**, no screen and no reader yet: 16 suites, complexity, format, lint, license and
-   MVP reachability passed; `./uv build` passed on fe861da3; after it a used card got its own state after a reset, D25-54:
-   suites `cards`, `identity-store`, `lock-workflow`, the fast checks, the full `./uv test` and the strict profile passed on
-   5f125dd4; `./uv build` runs again with 10b), 10b (**on `main`**: 30 affected suites, the fast checks, the Go tests `./uv build` and the full `./uv test` (2089cbc8) passed; **the strict profile
-   failed** in two tests, `erase` and `card-reach`, both races of the tests under high load, corrected; **open: the strict
-   profile again, lab scenarios**; the limit of 8 waiting requests per card holds for the general card
-   too), 10c one use (built 2026-12-27: the acceptance and
-  the used card are one store write; suite `card-once`), then 10d the screens (replaced by the simple start, see below); in 10b every reader of the
-   card token uses the list of live cards (at most 8, also when the clock was set back). Both were reviewed (local:
-   `build/test-tmp/interface-round/review-design.md`, `review-security.md`; threat rows from A112;
-   settled in L22-29, work order parts P9 and P10 in `ui-round.md` in the same place). The
-   architecture is decided (D25-21, D25-22; reviews `review-arch-structure.md`, `review-arch-security.md` in the same
-   place); the core stays in Haskell, with a trial on Windows and Android right
-   after the MVP (D25-23).
-   Doubled notes were only in the old build (fixed in 0a75c19f). Afterwards a full adversarial review of the whole
-   round (everything since 36d8bcdc: lock and delete, passphrases, dialogs, input, clipboard and links, cards, store
-   format) and a full UI/UX review of every screen and task, with the fixes of both (D25-51, D25-52), the
-   latter also in real terminals under Xvfb with xdotool and on the bare Linux console, in a test image of its own, not yet written (D25-53), then a new candidate and all its checks;
-   36d8bcdc stays the last fully checked commit until then.
-1. Nothing is left to build or test for the candidate. Any change of the program makes a new one: then every check in the
-   table of UAT-REGISTER.md runs again on one commit.
-2. For the owner: scan a QR code with a phone; look over L22-08 to L22-27; the outside reviews; at least three starting
-   nodes in different networks; an independent build on another machine with the same digest (UAT-32); the builder seed;
-   sign and publish. Before the full release: the study with people.
-
-How the rest runs (owner, 2026-12-27): the full `./uv test` and the strict profile run once for 10c and 10d together (each
-part still gets its affected suites and the fast checks); the adversarial review of the finished parts starts now, read
-only, the cards are reviewed after 10d; a second agent drafts the terminal test image, the new lab steps and the
-documentation in `build/test-tmp/interface-round/prep/`, never in the tree; the lab scenarios run before the new
-candidate, not only on it. The computer is shared: other people's processes and files are left alone.
-
-**Adversarial review, first half (2026-12-27, read at 37d13bd0, nothing fixed yet):** no critical finding, five major ones, each
-checked in the code by the lead: a copied message carries hidden control characters; Ctrl+L discards an open "Contact
-Identity Changed" warning; an unfinished escape sequence (Alt+[) stops the timed erase; a second running copy writes an old
-passphrase or a deleted identity back; passphrases outside Latin letters are cut to one byte per character (older than this
-round). Fixed as part R (2026-12-29); list in `build/test-tmp/interface-round/ui-round.md`, reports in `adv/` beside it (local).
-
-**Now: the simple start (D25-64 to D25-85; approved and authorized by the owner, 2026-12-27).** Plan
-[SIMPLE-START.md](SIMPLE-START.md), relays [TWO-RELAYS.md](TWO-RELAYS.md) (section 0 wins), work order of the first version
-[STEP-1.md](STEP-1.md). It replaces 10d and moves the candidate. State of its parts:
-
-| Part | State |
+| Step | State |
 |---|---|
-| A1, A2, A3 relay protocol 2; parking and joining moved to `App/` | **on `main`**: build without warnings, the full `./uv test` (13 of 13 shards) and the fast checks passed; five rules broken on purpose were each noticed; **strict profile and lab have not run**. Relays of the former protocol cannot be reached, and the app does not say why |
-| B1 entry code, choice of the own relay, store payload 11 | **on `main`** with C1: build without warnings, 34 affected suites and the fast checks passed, five rules broken on purpose were each noticed; the full `./uv test` passed with A1 to A3 on top; **strict profile and lab have not run**. |
-| C1 card version 3, decision to accept at once | **on `main`**; wired in with C2 |
-| D reconnecting | **on `main`**: the full `./uv test` passed (13 of 13 shards); after it one fix of the review (the keys of a dropped row are zeroed when it moves into the new one), then 10 affected suites, build and fast checks again. Not tested: coming back through a relay; strict profile and lab. Open for the owner: whether chats come back by themselves after going offline and online again (now: no) |
-| F server guide, service file, lab scenarios | **on `main`**: [RUN-A-HELPER.md](../RUN-A-HELPER.md), the unit file in the package, option `relay_helpers`, and the first lab runs of the simple start: `helper` (44 steps), `address-change` (42) and `one-helper` (44) passed, so the way in by code and invitation, and coming back through a helper after its restart, a pause of four minutes and a change of network, work between machines behind NATs. Afterwards one function of the scenarios was split for the complexity gate; the scenarios were not run again. The harness had to follow the new screens (first start, F4 menu, `[1 helper]`); **the older scenarios have not run with it**. The guide's commands ran on Debian 13.8 with a reboot; not tried: Debian 12, `ufw` (not in the image), `scp` and `nc` from another computer. 14 suites, Go tests, build and fast checks passed. Not tested: an app that receives names from `relay_helpers`. The three hand trials for the owner's own lines are in `build/test-tmp/step1/f/trials.md` (local) |
-| B2 the own relay | **on `main`**: build without warnings, the full `./uv test` (13 of 13 shards) and the fast checks passed; eight rules broken on purpose were each noticed. The review corrected two faults before the commit: relays could send lists of helpers unasked, and an inviter's relay could steer the choice of the own relay. **Strict profile and lab have not run.** No test drives a relay that sends two answers over a connection; adding a card starts the relay runtime since C2 |
-| C2 invitations | **on `main`**: a one-person card without "Ask me first" is accepted at once; a used card notes that somebody else tried it; the app tries until the other is online; a contact's newer card updates where to reach them. Build without warnings, the full `./uv test` (13 of 13 shards) and the fast checks passed; every rule broken on purpose was noticed, one only after its test was made stronger. **Strict profile and lab have not run.** Not tested: a card's relay dialled beside one set by the user; that a contact's relay in the local network is no longer dialled; the limit of three deliveries and the growing pauses in the running app. Open for the owner's trial: the warning that another identity answers opens again at the next silent try after it was closed (its status line shows once) |
-| Removal of the relay for contacts and the relay offers | **on `main`**: `relay_for_contacts` in a configuration file is ignored with one notice (the command switch is gone); an offer in a former presence record still decodes. Build without warnings, the suites around it and the fast checks passed; the full `./uv test` ran with E. For step 2 (helping): the app must again leave its own helper out of the choice (`envOwnKeys`, `takeCode`'s key list; both are kept and empty now) |
-| E screens | **on `main`**: the first start on one screen, Invite someone, the paste field, the Connection page, the list of invitations, the "Not verified yet" line. Build without warnings and the fast checks passed. The full `./uv test`: 12 of 13 shards passed, `tui-tools` failed on one line (a terminal's answer, `ui-followups`); the likely cause is a pause of the busy guest longer than the 0.3 s the app waits for the next character. The app now reads on what has already arrived, the test waits for the first answer instead of a fixed time, and after that change all 38 suites of the shard, `ux-contract`, `start-flow` and `simple-start` passed, each in its own process, with build and fast checks; the full `./uv test` was not repeated. Seven rules broken on purpose were each noticed. **Strict profile, lab and a real terminal have not run.** Not tested: "Your helper does not answer yet", "Invite directly", "Name my own helper", "Waiting for ... to be online" after Connect, the start screen in the test with two apps |
-| G a code's first helper never answers | **on `main`** (L22-32): another helper of the code follows after 5 minutes, at most three times in a row. 27 affected suites, build without warnings and the fast checks passed; every rule broken on purpose was noticed; **the full `./uv test`, strict profile and lab have not run**. `cfgNetworkAssumed` is set by a test only (its machine has only loopback). Not tested: "None of the helpers in this code can be reached" with several dead helpers, and a helper name that does not resolve is never counted as tried |
+| 1 simple start with one relay | built; the owner has not tried it yet |
+| 2 everybody helps ([STEP-2.md](STEP-2.md)) | parts A to F built; G (opening the router's port) waits for a trial on real routers ([LINE-TRIALS.md](LINE-TRIALS.md)) |
+| 3 SOCKS5 proxy, continuous post-quantum renewal ([PQ-RATCHET.md](PQ-RATCHET.md)) | built (Q1 to Q4, Q6); Q5, Q7, Q8 open |
+| 4 two relays in a row ([TWO-RELAYS.md](TWO-RELAYS.md)) | built. Left out: refusing a target that failed three times, PUBLISH through two relays |
+| 5 always-on delay, "More privacy" | **drafted, not compiled**: [step-5/](step-5/README.md) |
+| 6 remaining screens | title sign, star in the list, texts of an interrupted chat are in; the rest in section 4 |
 
-A card now needs a relay or an advertised address; before, one with neither could work through the DHT. An
-app that knows no relay and has no address cannot make a card: the app says so.
+## 3. Results of the present commit
 
-The drafts are local, in `build/test-tmp/step1/{e,f}/` with a `wiring.md` each; if they are missing, STEP-1.md is
-enough to write them again. E, F, G and R are in: R1 to R11 fixed (L22-33, L22-34, threat rows A129 to A132); on this tree the six fast checks, `./uv build`, the full `./uv test` (13 of 13 shards) and the strict profile passed (2026-12-29). **Next:** the owner tries the first version. The drafts were written
-before A1 to A3 and D went in, so compare their base files first.
+The commit of 2026-12-29 that wrote this page ("feat(tui): sign of a new message"):
 
-**Lab on f9cc3c49 and after (2026-12-29).** Passed on f9cc3c49: `manual` 98 steps, `lan` 49, `journeys` 128, `nat` 190, `nearby`
-159, `dht` 155, `manifest` 92, `uat-crash` 89, `uat-power` 99. Six failed. One fault of the program: `umbravox relay --entry-code` was
-refused while the relay runs, because of the lock of L22-34; it now takes no lock (`relayLocks`). The rest were outdated checks: the
-two lock files in `at-10`, and in `uat` and `uat-relay` the state of a chat that comes back by itself. With the corrections passed:
-`helper` 44, `address-change` 42, `one-helper` 44, `at-10` 11, `uat-relay` 132, `./uv build`, suites `entry-code`, `instance-lock` and
-`relay-runtime`, the fast checks but complexity (one Go function of the lab, since split). `uat` passed 193 of 194 steps and stopped at the
-prompt of the covered screen, another outdated text, corrected. On a73effcd it then found a fault of the program: the list "Your
-Contacts" after an unlock went on saying "not connected" and covered the chat of a contact who had come back; it now follows
-and closes when nobody is missing (`refreshReconnect`). **`uat` passed all 361 steps** with that and part A of step 2 in the tree, and
-the six fast checks passed: every one of the 15 scenarios has passed since f9cc3c49, on different commits. The package for the
-owner's trial is a73effcd, kept in `build/trial/` (local).
+| Check | Result |
+|---|---|
+| Suites `app-startup`, `composer`, `simple-start`, `tui-screens`, `relay-pick`, `own-relay` | passed on the committed code |
+| Suites `cover`, `tui-redraw` | passed before the last change (`App/PasteField.hs`) |
+| `keep-session`, `ux-contract`, `tui-delivery`, `tui-actions`, `tui-input`, `tui-render`, `card-live`, `relay-pick`, `reach-mode` and five `tui-sim-*` suites | passed earlier the same day, before the last corrections of tests and `App/PasteField.hs` |
+| Six fast checks, Go tests | passed on the committed code; three document files changed after them |
+| `./uv build` (the package) | **not finished:** stopped on purpose on a very busy computer. The program and the tests compiled without warnings for the suites. Run it first when work starts again |
+| Lab `two-helpers`, `nat` | **not run yet on it.** On 03cd0d37 both went through two relays and then failed in the harness (95 passed, 2 failed; 189 passed, 1 failed): a counter looked where no packet of a client behind NAT passes, and `c1` had another chat open than the one written to. Both corrected |
 
-**Step 2 (everybody helps): work order [STEP-2.md](STEP-2.md)**, written after an expert review (local: `build/test-tmp/step2/review.md`).
-Part A (own relay and standby, better list) is **on `main`**: build without warnings, 16 affected suites, the six fast checks and `uat`
-passed. The store payload is version 12; 11 is read. Not tested: the switch to the standby between machines (on one computer both
-relays are in one network, so there is none), claimed addresses, asking the standby, the notice to open chats: all for the lab of part
-F. Not run on it: the full `./uv test`, the strict profile. Part B (REACH and
-limits: `Network/DialBack.hs`, `Network/LiveRelay/{Reach,Spend}.hs`) and D25-94 (open chats come back after Offline, `keepOffline`) are
-**on `main`**: build without warnings, 11 affected suites and the six fast checks passed. Parts C (child process: `App/HelperProcess.hs`,
-`Runtime/{HelperChild,HelperFrames}.hs`) and D (when, whether, question, Connection page: `App/{Helping,HelpRules,HelpControl,NetworkId}.hs`,
-`TUI/HelpScreen.hs`, `Identity/{HelpStore,RelayCode}.hs`) are **on `main`**: build without warnings, 13 affected suites and the six fast
-checks passed. The store payload is version 13; 12 is read. Not run on them: the full `./uv test`, the strict profile, the lab, and the
-child under the package's own loader (`selfCommand`), which part F shows. Limits: Linux with an IPv4 gateway only; headless mode does
-not help; no proxy setting yet (`enProxy`, step 3). The question says "in Settings" but the switch is on F4, Connection: add an entry
-in Settings that opens it (step 6). Several restarts within an hour can use up the 3 reach checks an hour, and the page then says
-"cannot be reached" for a while.
-Part E (helpers know helpers: `Runtime/HelperProve.hs`; L22-36, L22-37 in `App/{HelpRules,RelayPick}.hs`) is **on `main`**: build
-without warnings, 8 affected suites, the six fast checks and the Go tests passed. A helper learns of new relays to name only at its
-next start. Part F: `./uv vm testnet all-servers-gone` (one server; 8 to 9 hours) is written and has **never been completed**: a run on
-3f9af1be was stopped on purpose after about 30 minutes, without a failure so far (it had shown that the helper starts from the
-installed package), because the fixes below replaced the code under test. It runs after step 3 and the renewal are in.
+Fixed on the way: an entry code with three helpers of one network, of which two are kept, never said that none can be reached.
 
-**Fixes of the step 2 code review are on `main`** (threat model A133 to A140): build without warnings, 16 affected suites and the six
-fast checks passed. The relay section of payload 13 has one byte more per run (`rnDays`): a store written by a build between
-691a58a8 and 3f9af1be may be refused (that format was never given out); 12 and older are read. Not run on them: the full `./uv test`,
-the strict profile, the lab. Then G (router opening).
+## 4. Next, in order
 
-**Step 3 (SOCKS5 proxy: `Network/ProxyState.hs`, `App/Proxy.hs`, `TUI/ProxyScreen.hs`) and the post-quantum renewal
-([PQ-RATCHET.md](PQ-RATCHET.md), Q1 to Q4) are on `main`**: build without warnings, 44 affected suites, the six fast checks and
-`scripts/dev/pq-cross-check.sh` (run it with `./uv exec -- bash scripts/dev/pq-cross-check.sh`) passed. The handshake was version 5 at that commit, the
-frame header 44 bytes; older programs are refused. The unused resend of an old session's encrypted queue is removed. Not run on
-them: the full `./uv test`, the strict profile, the lab, a real Tor. No test of the proxy screens, of a DHT node behind a proxy
-or of a slow proxy (limits of 5 to 10 s start after the dial).
-**F* specifications of the renewal (approved by the owner 2026-12-29):** `Spec.PQRatchet` and `Spec.PQRatchetKAT` added,
-`Spec.DoubleRatchet` changed, `Spec.SessionState` header corrected (it has never described the program's stored format,
-TODO.txt). The three modules passed the F* gate, run on their own (the complete `./uv verify` was not run). The recorded values
-in `Spec.PQRatchetKAT` are written by `fstar-eval --write-pq-kat`; its drift test passes and runs only by hand
-(`go test ./cmd/fstar-eval` in `tools/`) and in the hosted workflow, in no `./uv` gate.
+**Decided on 2026-12-29:** joining the steady traffic within limits (D25-105), a stalled renewal after the MVP (D25-106), no hidden
+online status (D25-107), with the conditions of L22-40. Background: [MODIFIED-APP-REVIEW.md](MODIFIED-APP-REVIEW.md).
 
-**Hardening after the expert review (2026-12-29):** `freshRandomBytes` for healing and handshake ephemeral secrets; the
-handshake's confirmation HMAC has its own key; the handshake is version 6 (version 5 is refused plainly). Also fixed, found by
-reading: an exception at the wrong moment of a reseed could put a zeroed key back into the generator (no test shows it). Still on
-the ordinary draw, for a later decision: ephemerals of the relay, Noise and stealth layers, the bridge ratchet
-(`Crypto/Signal/Compat.hs`) and group sender keys. Passed: 17 affected suites, 11 of them again after the version change, and
-the fast checks. Not run: the full `./uv test`, the strict profile, the lab. The trial `all-servers-gone` of 859159c3 was stopped
-on purpose after 49 passed steps; it runs again once step 4 is in.
+**Open questions to the owner.** Do not build either before an answer.
 
-**Step 4, two relays in a row ([TWO-RELAYS.md](TWO-RELAYS.md)), is built** (2026-12-29): 33 runs of affected suites and the fast checks
-passed. Relay protocol version 3: all lab nodes and testers need the same build. Fixed on the way: switching Relay-only on while a
-direct connection was still sending its first frame showed "[Peer disconnected]" instead of the reason (it failed in 1 of 5 to 20
-runs of `reach-mode` under load; 151 repeats passed after the fix). Not run on it: the lab scenarios `two-helpers`, `nat`,
-`uat-relay`, `all-servers-gone`; the full `./uv test`; the strict profile.
+| Question | Choices | For and against |
+|---|---|---|
+| **A flood of messages** from an accepted contact | **Slow down, then hold** (recommended by the reviewer and the lead): a burst at once, then a few frames a second; at the limit our app asks the sender's app to hold and goes on reading. An honest app keeps its texts and says "NAME's app says it takes no more messages for now. Yours are waiting." Texts under way are taken up to a margin (about 64); beyond it the chat closes and stays held, also across reconnects, until Show more, End Chat or Block | nothing is lost with an honest app, the connection and the steady pace go on; one more control message; Show more tells the sender that the user acted |
+| | **Keep the newest lines**, with a note (in the draft) | simple, tells the sender nothing; unread older lines can disappear |
+| **The pace of "More privacy"** | measure first; one frame each 5 s is 8.6 MB a day one way for a chat and 34 MB counted at each helper, each 10 s half | |
 
-**Go tests of the tools:** no `./uv` command runs them, and two had been failing unnoticed (a lab text, an option name). Run
-`go test ./...` in `tools/` before every commit that touches `tools/`, a text the lab waits for, or the user guide.
+Never stop reading a connection to slow a sender: our own keepalive would then end it after 45 s, confirmations and renewal pieces
+behind the texts would be held up, and texts under way would end as "delivery unknown".
 
-**Next:** those lab scenarios; step 6 small items; step 5 (dummy traffic); Q5 to Q8 of PQ-RATCHET.md.
+**Work, in this order:**
 
-Open of A1 to A3: no test times the 3 s bound on Lock and Quit; a relay names no helpers unless `relay_helpers` is set.
+0. `bash scripts/dev/fast-checks.sh --build`, then `bash scripts/dev/lab.sh two-helpers nat`; write the results into section 3.
+1. **Faults a contact with a modified app can use now** (review P1 to P4, checked in the code; the fixes are part of the step 5
+   draft, because its one writer for each chat removes the first):
+   P1 a contact that sends and never reads makes the next Enter freeze the whole program; P2 one thread for every ping; P3
+   nothing limits what an accepted contact makes us hold; P4 repeated notices rewrite the store each time. **Do this first.**
+   P6 (a relay notice may name an address in the local network): see the draft's notes.
+2. **Step 5** from [step-5/](step-5/README.md): merge the draft, compile, suites (`pacing`, `tui-delivery`, `tui-send-failure`, `tui-actions`,
+   `contacts-manage`, `keep-session`, `reach-mode`), review, commit. Then the screen "More privacy" (D25-73), and measure. Say "steady" only of a
+   direction that was measured.
+3. **Rest of step 6:** "End Chat" (D25-103); "Ask me first" off for several people with 10 people and 7 days (D25-67, D25-102);
+   messages that wait until the contact is back; nearby and hotspot without the Internet; a connection layer that states
+   speed, message size and limits (D25-90); removal of settings and screens the simple start replaced (Add Contact, Share My Card);
+   help. A first-start line that the identity lives in one file, two message types reserved for a later mailbox
+   ([feature review](FEATURE-REVIEW-2026-12-28.md)).
+4. **Renewal:** Q5 (heal, size and mutation tests), Q7 (two silent hours, frame sizes at the relay), Q8 (adversarial review).
+5. **Reviews with fixes (D25-51 to D25-53):** adversarial review of everything since 36d8bcdc; UI/UX review of every screen and
+   task, also in real terminals (Xvfb with xdotool) and on the bare console, in a test image not yet written.
+6. `all-servers-gone`, once steps 5 and 6 are in.
+7. **Candidate:** `bash scripts/agent-pipeline/gates.sh`, every lab scenario, `./uv vm distro`, `./uv verify`, `./uv check oracle-assurance`,
+   `./uv dist reproducible`, `./uv release secure-mvp`, all on one commit; a full build from a clean clone; the table of UAT-REGISTER.md.
 
-**Checks of 13df76ef (10c):** `./uv build` and 12 of 13 shards of the full `./uv test` passed; `security` failed because suite `fuzz` went
-over its 600 s. It was slow, not stuck: ML-KEM took 418 s against 208 s in an earlier run, at load 14 to 24, with the code
-unchanged. The suite now has 1800 s and its shard 2700 s; no test was reduced. **Not run on it:** the shard again, the strict profile
-(it failed on 2089cbc8 in two tests, since corrected), the lab.
-Open of 10c: show "used" and "tried again"; cancelling a card closes its waiting requests (D25-57) and calls
-`nudgeRelayRuntime`; the address learned from the DHT is not refreshed while no card is live though a used one is kept; a request
-sent again by the same person may count as "somebody else tried" (check).
+**For the owner:** try the first version; scan a QR code with a phone; the trials of LINE-TRIALS.md; run the first helper
+([RUN-A-HELPER.md](../RUN-A-HELPER.md)); look over L22-08 onward; an independent build with the same digest (UAT-32); a new builder seed;
+the outside reviews; approve, sign, publish; a study with people. Suggested condition for the release: three helpers under
+different operators.
 
-Known small faults are in [TODO.txt](../TODO.txt).
+**After the MVP:** trial on Android and Windows (D25-23), moving run-time code out of `UmbraVox.TUI`, offline delivery with history and
+export, introductions, restarting a chat whose renewal is stalled (D25-106), a phone app with Bluetooth, groups, files ([POST-MVP.md](POST-MVP.md)).
 
-## 4. Recipes
+**Known and open, small:** [TODO.txt](../TODO.txt), and: the page can say "cannot be reached" for up to half an hour after several
+restarts; helpers come back 10 to 60 minutes after a restart; a helper takes a changed list only at its next start; the
+headless program does not help; Lock and Quit's bound of 3 s is not timed by a test; `Spec.SessionState` never described the
+stored format; the ordinary random draw is still used for ephemerals of the relay, Noise and stealth layers, the bridge
+ratchet and group sender keys; the helper's child process has no sandbox (A133). **Unexplained:** the guest VM died four times during a full
+`./uv test`, in shard `tui-tools`, under high load; each counted as a failed run.
 
-Set the size of the guest for every command, for example
-`UMBRAVOX_VM_MEM_MB=8192 UMBRAVOX_VM_CORES=2 ./uv build`. The commands are in [TESTING.md](../TESTING.md).
+## 5. Recipes
 
-**Several suites in one VM job:** `./uv exec -- bash scripts/dev/suites.sh SUITE ...` (names in `test/Main.hs`).
+| Task | Command (from the repository root) |
+|---|---|
+| Suites (names in `test/Main.hs`) | `bash scripts/dev/run-suites.sh SUITE ...` |
+| Six quick checks; with a build | `bash scripts/dev/fast-checks.sh`; `... --build` |
+| Go tools: format, vet, tests | `bash scripts/dev/go-tests.sh`. No `./uv` command runs them: before every commit that touches `tools/`, a text the lab waits for, or the user guide |
+| Lab scenarios on the package of HEAD | `bash scripts/dev/lab.sh two-helpers nat` (commit first; about 30 to 60 minutes for each) |
+| Full gates | `bash scripts/agent-pipeline/gates.sh`; verdict in `build/test-tmp/goose/gates-result.txt` |
+| Any command in the VM | `./uv exec -- "one quoted string"`; output for the host goes to `/output/` = `build/vm-output/` |
 
-**The F\* gate on named modules** (the gate's own runner; F* stops at the
-first failing declaration of a module):
+One VM job at a time: `./uv` also locks the checkout for the checks. The size of the guest is set with `UMBRAVOX_VM_MEM_MB` and
+`UMBRAVOX_VM_CORES`. Do not change the tree while a job copies it.
+
+**The F\* gate on named modules** (F* stops at the first failing declaration of a module):
 
 ```bash
 cd /work/umbravox && cabal run -v0 fstar-verify -- Spec.X Impl.Y > /output/fgate.log 2>&1
 # full F* log of a module: test/evidence/formal-proofs/fstar/_output/fstar-verify-<Mod_Name>.log
 ```
 
-**After changing an F\* module that an extraction hashes:**
+**After changing an F\* module that an extraction hashes:** `./uv exec -- bash scripts/fstar-extract.sh`, then `... --check`; copy
+`csrc/extracted/MANIFEST.txt` back (only the source hash changes when the C is identical); `./uv check extracted-drift`.
+`./uv check assurance` compares commit times: run it again after committing a crypto change.
 
-1. Run `./uv exec -- bash scripts/fstar-extract.sh` and `... --check`.
-2. Copy `csrc/extracted/MANIFEST.txt` back. Only the source hash changes
-   when the C is identical.
-3. Run `./uv check extracted-drift`.
+**The renewal against its independent check program:** `./uv exec -- bash scripts/dev/pq-cross-check.sh`. The recorded values of
+`Spec.PQRatchetKAT` are written by `fstar-eval --write-pq-kat`.
 
-**A full build that shows every warning**: `cabal build all --enable-tests
---builddir=dist-newstyle/<fresh>`, then remove that directory (an
-incremental build shows only the recompiled modules).
+## 6. Pitfalls
 
-**Host-side checks** (allowed on the host: the Go tool and its tests).
-Build the probe with `GOTOOLCHAIN=local GOPROXY=off GOFLAGS=` and the
-module and build caches under `build/go/`, then run `<probe> check lint |
-license | format | provenance | assurance | workflows | mvp-reachability`.
-`assurance` compares commit times: a commit that touches crypto sources
-must also touch `doc/assurance-matrix.md`. It cannot see an uncommitted
-change: 36deb106 passed `./uv check` on the tree before its commit and was
-red on this gate once committed (found 2026-12-19 by the batch's full
-gates). After committing a crypto change, run `check assurance` again on
-the committed tree.
-
-## 5. Pitfalls
-
-- `cabal build -v0` hides warnings: never use it as warning evidence.
-- A failed `cabal build all --enable-tests` keeps the previous
-  `umbravox-test` binary, and `cabal list-bin` still finds it: suites run
-  after a failed build test the old code (2026-12-17: hardening-tcp
-  "12/12 passed" on the old binary, while the new test made it 13). Read
-  `FG build rc=0` before any suite line; `scripts/dev/suites-then-fgate.sh`
-  now stops when the build fails.
-- Stopping a VM job with `kill` on `umbravox-vm` leaves its QEMU running
-  (orphaned, still holding the build cache): find it by the source-disk
-  name, which carries the job's PID, and stop it too. A second job started
-  meanwhile is refused by the checkout lock ("another stateful command
-  holds this checkout lock") and writes `done.txt` at once: read the
-  wrapper log, not only `done.txt`.
-- A race that a tracing `hPutStrLn stderr` hides (unbuffered stderr slows
-  every event): keep trace lines in memory and print them on failure.
-- A suite that times out beside a second VM may pass alone; record both,
-  and treat the full run as the result. The owner wants the full run alone.
-- `$!` of `timeout cmd &` is the `timeout` process, and `$!` of a shell
-  *function* run with `&` is a subshell, whose child is the wrapper, not
-  the program. Find the program by `readlink /proc/<pid>/exe`. A probe
-  that looked at the `timeout` process reported the strict node dumpable
-  (2026-12-15).
-- A host deadline that ends a VM is "not run" for the suites it cut off,
-  never a pass; report how far the run got.
+- Lines at most 120 characters, also in tests; complexity at most 8 for Haskell and Go; any GHC warning fails the build.
+- A complexity failure can be a compile failure: read its log.
+- After a failed test build the former `umbravox-test` still exists: read the build line before any suite line.
+- `cabal build -v0` hides warnings.
+- The test VM has no network but loopback. The app then does not count a failed try against a helper; a test that needs it sets
+  `cfgNetworkAssumed`. The app gives each helper of a code five minutes; tests move the clock.
+- Tests wait for an event with a limit, never a fixed time. Look at the load of the computer before reading a timing failure.
+- Clients behind a NAT of the lab sit in their own network namespace: count their packets at the NAT's outside
+  (`testnet.OutsidePort`). Chats come back by themselves, so a scenario must open the chat it writes in.
+- Stopping `umbravox-vm` with `kill` leaves its QEMU running; find it by the overlay path of this checkout.
+- A host deadline that ends a VM is "not run" for what it cut off, never a pass.

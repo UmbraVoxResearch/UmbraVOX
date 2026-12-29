@@ -16,7 +16,7 @@ import (
 const (
 	uatResetPrompt = "Reset identity: enter the passphrase"
 	uatResetBox    = "Reset Identity"
-	uatOffline     = "Session offline: reconnect first"
+	uatOffline     = "Reconnecting: you can send once it is back"
 )
 
 func (r *tnRun) uatReset(fps map[string]string) bool {

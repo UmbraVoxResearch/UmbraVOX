@@ -158,7 +158,7 @@ func (r *tnRun) ruleCounts(chain string) ([]int, error) {
 
 func dialled(counts []int, s1, s3 bool) error {
 	if len(counts) != 2 || (counts[0] > 0) != s1 || (counts[1] > 0) != s3 {
-		return fmt.Errorf("dials to s1, s3: %v, expected %t, %t", counts, s1, s3)
+		return fmt.Errorf("dials to the first and the second: %v, expected %t, %t", counts, s1, s3)
 	}
 	return nil
 }

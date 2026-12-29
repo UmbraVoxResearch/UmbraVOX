@@ -322,6 +322,16 @@ func dialogScreen(title string, rows []string) string {
 
 var testFP = "0000:1111:2222:3333:4444:5555:6666:7777:8888:9999:aaaa:bbbb:cccc:dddd:eeee:ffff"
 
+func TestConversationNumber(t *testing.T) {
+	screen := dialogScreen("New Conversation", []string{
+		" Your accepted contacts:", "", " 1. nx1i6lc4 c8869735 verified, connected", " 2. leisure d633dad5 unverified"})
+	for fp, want := range map[string]string{"c8869735": "1", "d633dad5": "2", "d322abc7": ""} {
+		if n, ok := ConversationNumber(screen, fp); n != want || ok != (want != "") {
+			t.Errorf("%s: row %q, %v", fp, n, ok)
+		}
+	}
+}
+
 func TestModalBodyAndFingerprint(t *testing.T) {
 	screen := dialogScreen("Verify Contact", []string{
 		" Their fingerprint:", "   " + testFP[:39], "   " + testFP[40:],

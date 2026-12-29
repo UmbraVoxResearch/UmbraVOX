@@ -547,6 +547,15 @@ above the message box, also after the connection has ended.
 - F2, **Toggle Rich Text** switches text formatting. The buttons below the box
   insert bold, italic, colour, links and emoji.
 
+**A new message** shows as `*` in the title of the terminal window: no name, no
+text, no number. In the list of chats the same `*` stands in the row of the chat
+it is in. Both go away once you have opened that chat and pressed a key
+or clicked. It never shows while the screen is covered or locked, and there is
+no bell. Switch the one in the title off in F2, **Settings**, **t** (on by default). Some terminals
+ignore it, among them the Linux text console; inside tmux it shows only if tmux
+passes titles on (`set-titles on`). If the program is killed, the `*` may stay
+until something else sets the title.
+
 ## 9. Privacy screens
 
 **Privacy and Connectivity** (F5) shows and changes the settings: **1**
@@ -555,6 +564,9 @@ discovery, **l** Find Nearby, **p** path, **r** waiting requests, **k** your
 card, **o** offline, **g** Network Diagnostics, **x** Lock screen.
 
 These stay after a restart, except offline and nearby requests.
+
+**Helping others:** F2, **Settings**, **n** opens the **Connection** page, where
+you can change whether this computer helps others connect.
 
 **Network Diagnostics** (F5, **g**, or F2) shows the state of Internet
 discovery and Find Nearby, whether a port is open, the number of relays and
@@ -850,7 +862,8 @@ firewall or provider may keep records of their own.
 | "Weak: ..." when you choose a passphrase | It can be guessed from a copy of the store file. Choose **No** and type a longer one, or let the app make one. |
 | "WARNING: the passphrase in the passphrase file is weak" | Change it in the app (F2, Settings, Security, **p**) and then in the file. |
 | "No conversation: press Ctrl+N" | Choose a conversation first. |
-| "Session offline: reconnect first" | If the chat says "[Reconnecting...]" or "[Waiting for ...]", wait. If it says "[You are offline]", go online (F5, then **o**). Else open it again (F4, Reconnect Contacts). |
+| "Reconnecting: you can send once it is back" | The app is dialling again by itself. Wait; your text stays in the box. |
+| "Not connected: F4, Reconnect Contacts" | The app is not dialling this chat. Open it again (F4, Reconnect Contacts). |
 | "Request pending: not accepted yet" | They have not accepted you. Wait or send again. |
 | "Not confirmed yet by their app. They may be offline." and a half dot | Nothing came back for 30 seconds after your message. Wait, or ask them another way. You can keep writing. |
 | "... cannot be reached" (in the empty chat pane, or as a box with **Try again**) | Try again when they are online. Their app may be closed or fully locked, or their address or identity changed. A new card from the same identity offers **Update addresses**; if it does not, check with them by voice or in person. |

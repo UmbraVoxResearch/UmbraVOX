@@ -62,9 +62,10 @@ func tnTwoHelpers(r *tnRun) {
 
 func relayChain(client string) string { return "relays" + client }
 
-// countRelayDials counts the connections client opens to r1 and to r2.
-func (r *tnRun) countRelayDials(client string) bool {
-	script, err := testnet.CounterScript(relayChain(client), client,
+// countRelayDials counts the connections that leave client's NAT to r1 and to
+// r2: what the relays see.  Each NAT has one client.
+func (r *tnRun) countRelayDials(client, lan string) bool {
+	script, err := testnet.CounterScript(relayChain(client), testnet.OutsidePort(lan),
 		testnet.RuleDial(tnClientAddr["r1"]), testnet.RuleDial(tnClientAddr["r2"]))
 	return r.step("the script that counts "+client+"'s relays", err) &&
 		r.expectCtl(r.net, "count the relays "+client+" connects to", script, 0, 30*time.Second)
@@ -87,6 +88,6 @@ func (r *tnRun) startEachWithOwnRelay() bool {
 		return false
 	}
 	second, ok := r.relayEntryOf("r2")
-	return ok && r.natsSeparate() && r.countRelayDials("b1") && r.countRelayDials("c1") &&
+	return ok && r.natsSeparate() && r.countRelayDials("b1", "b") && r.countRelayDials("c1", "c") &&
 		r.startWithRelay(first, "b1") && r.startWithRelay(second, "c1")
 }

@@ -39,6 +39,7 @@ module UmbraVox.App.Switches
     , relaysKey
     , pathKey
     , socksProxyKey
+    , titleSignKey
     , pathModeName
     , parsePathModeName
     , storePathMode
@@ -68,6 +69,7 @@ import qualified Data.ByteString.Char8 as C8
 
 import UmbraVox.App.Options (Options(..), currentOptions)
 import UmbraVox.App.Relays (hasRelay)
+import UmbraVox.App.TitleChats (setTitleWanted)
 import UmbraVox.App.Config (AppConfig(..), PathMode(..), RequestPolicy(..))
 import UmbraVox.Identity.Store (IdentityStore, identityStoreSetSettings, identityStoreSetting)
 import UmbraVox.Network.LiveRelay.Protocol (RelayEntry, parseRelayEntry, renderRelayEntry)
@@ -91,6 +93,10 @@ findableKey = "dht_findable"
 -- | The SOCKS5 proxy as @host:port@; empty for none.
 socksProxyKey :: String
 socksProxyKey = "socks_proxy"
+
+-- | The sign of a new message in the window title; on unless stored off.
+titleSignKey :: String
+titleSignKey = "title_sign"
 
 -- | The stored name of the request policy.
 requestPolicyName :: RequestPolicy -> String
@@ -135,6 +141,7 @@ loadSwitchesFrom cfg store = do
     d <- setting dhtKey >>= \v -> onOffSetting v (writeIORef (cfgWantDHT cfg)) dhtKey
     l <- setting lanKey >>= \v -> onOffSetting v (writeIORef (cfgWantLAN cfg)) lanKey
     f <- setting findableKey >>= \v -> onOffSetting v (writeIORef (cfgFindable cfg)) findableKey
+    ts <- setting titleSignKey >>= \v -> onOffSetting v (setTitleWanted cfg) titleSignKey
     -- The path setting; a value this version cannot read keeps the
     -- default (direct first: relays only as backup).
     path <- setting pathKey
@@ -152,7 +159,7 @@ loadSwitchesFrom cfg store = do
                 "Relay-only without a relay: nothing connects until you add one (Settings > Discovery > 7)"
             | otherwise = Nothing
         notices = [ n | Just n <- [nP, relayNotice, relayOnlyNotice, proxyNotice] ]
-    pure ( p ++ d ++ l ++ f ++ pl ++ rl ++ xl
+    pure ( p ++ d ++ l ++ f ++ ts ++ pl ++ rl ++ xl
          , if null notices then Nothing else Just (intercalate "; " notices) )
 
 -- | The socks_proxy option, when set, is for this run (applied at start);
@@ -351,7 +358,7 @@ settingCodes k
     | k == relayOnlyKey = onOffCodes
     | k == legacyReachKey =
         [ ("penumbra", 1), ("dusk", 2), ("twilight", 3), ("daylight", 4), ("glare", 5) ]
-    | k == dhtKey || k == lanKey || k == findableKey = onOffCodes
+    | k `elem` [dhtKey, lanKey, findableKey, titleSignKey] = onOffCodes
     | k == pathKey = [(pathModeName DirectFirst, 0), (pathModeName DirectOnly, 1)]
     | otherwise = []
   where

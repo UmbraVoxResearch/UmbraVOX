@@ -25,6 +25,7 @@ import UmbraVox.App.Config (AppConfig(..))
 import UmbraVox.App.KnockKeys (isBlockedFingerprint)
 import UmbraVox.App.OwnRelay (CodeResult(..), takeEntryText)
 import UmbraVox.App.RelayHealth (CodeReach(..), codeReach)
+import UmbraVox.App.RelayPick (KnownRelay(..), RelayState(..))
 import UmbraVox.Identity.Card
 import UmbraVox.Identity.CardAddress (HostClass(..), classifyHost)
 import UmbraVox.Identity.Link (cleanPastedLink)
@@ -33,12 +34,12 @@ import UmbraVox.Identity.EntryCode
     (EntryCode(..), EntryRelay(..), Pasted(..), entryCodeFromText, readPasted)
 import UmbraVox.Identity.Pin (Fingerprint, InvEndpoint(..))
 import UmbraVox.Identity.Store
-    (identityStoreContacts, identityStoreFingerprint, lookupContact, storedAccepted)
+    (identityStoreContacts, identityStoreFingerprint, identityStoreRelays, lookupContact, storedAccepted)
 
 data FieldResult
     = FieldNew !ContactCard !String     -- ^ an invitation to connect with one press
     | FieldPreview !String              -- ^ a contact's, or with local addresses: the full preview
-    | FieldCode !CodeResult ![ByteString]  -- ^ with the keys the code named
+    | FieldCode !CodeResult ![ByteString]  -- ^ with the keys of the code that were kept
     | FieldProblem ![String]
 
 entryCodeSentence :: String
@@ -85,7 +86,11 @@ readField :: AppConfig -> String -> IO FieldResult
 readField cfg raw = case readPasted raw of
     Right (PastedEntryCode link) -> do
         keys <- either (const []) (map (enKey . erEntry) . ecRelays) <$> entryCodeFromText link
-        flip FieldCode keys <$> takeEntryText cfg link
+        result <- takeEntryText cfg link
+        -- A helper that was not kept (at most two of one network) is never tried.
+        kept <- readIORef (cfgIdentityStore cfg)
+            >>= maybe (pure []) (fmap (map krKey . rsKnown) . identityStoreRelays)
+        pure (FieldCode result (filter (`elem` kept) keys))
     Right (PastedInvitation link) -> readInvitation cfg link
     Left _ -> pure unreadable
 

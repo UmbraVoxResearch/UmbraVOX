@@ -54,6 +54,7 @@ import UmbraVox.Protocol.ControlPayload
     , isKeepAlivePing, isKeepAlivePong, keepAlivePongPayload )
 import GHC.Clock (getMonotonicTimeNSec)
 import UmbraVox.App.Delivery
+import UmbraVox.App.TitleChats (noteArrival)
 import UmbraVox.App.KeepSession (isKept, noteHeard, noteSession, sessionLost)
 import UmbraVox.App.Startup (acceptPersistentContact, adoptContactName, nudgeRelayRuntime)
 import qualified UmbraVox.Chat.Contacts as Contacts
@@ -936,6 +937,7 @@ receivedLine :: AppConfig -> SessionId -> String -> IORef [HistoryEntry] -> Hist
 receivedLine cfg sid peerName histRef line content bytes = do
     atomicModifyIORef' histRef (\es -> (line : es, ()))
     writeIORef (cfgArrived cfg) True
+    noteArrival cfg sid
     logEvent cfg "message.recv"
         [ ("session_id", show sid)
         , ("peer", peerName)
