@@ -154,8 +154,8 @@ helpingEnded :: AppConfig -> Bool -> IO String
 helpingEnded cfg helped = do
     private <- readIORef (cfgRelayOnly cfg)
     if not (private && helped) then pure "" else do
-        readIORef (cfgHelp cfg) >>= mapM_ (\control -> hcAnswer control HelpOff)
-        pure "; helping others off"
+        saved <- readIORef (cfgHelp cfg) >>= maybe (pure True) (\control -> hcAnswer control HelpOff)
+        pure ("; helping others off" ++ if saved then "" else " now, but this could not be saved")
 
 -- | What a change left running, as (words before the change, words after
 -- it).  Relay-only turns the DHT and LAN off; any other change names first
@@ -309,7 +309,6 @@ goOffline st = do
     -- The flag first: every dial, join and registration checks it.
     writeIORef (cfgOffline cfg) True
     _ <- abortDirectDials cfg
-    readIORef (cfgHelp cfg) >>= mapM_ hcEnd
     stopRunningDHT st
     clearLookupCache (cfgLookupCache cfg)
     stopPresenceSync st
@@ -321,6 +320,8 @@ goOffline st = do
     keepOffline cfg (map fst taken)
     closeTaken "Session closed: offline" taken
     _ <- closeAllRequests cfg
+    -- Last: ending it may take some seconds, and nothing else waits for it.
+    readIORef (cfgHelp cfg) >>= mapM_ hcEnd
     logEvent cfg "settings.offline" [("closed", show (length taken))]
     status st ("Offline: " ++ show (length taken)
         ++ " session(s) closed until you are online; no listener, no connection, no relay; DHT and LAN paused")

@@ -202,8 +202,10 @@ Every limit closes or refuses; none is advisory.
 | REACH per source / in all | 1 at once, 3 an hour / 4 at once, 30 a minute | `rlReach` |
 | REACH deadline | 5 s | `rlReachDeadlineUs` |
 | a learnt helper stays listed | 75 min | `rlHelperEntrySeconds` |
+| helpers listed by REACH, one network (IPv4 /16, IPv6 /32) | 2 | `networkMax` |
+| messages of a parked connection | 30 at once, 30 a minute, then closed | `rlControlPace` |
 
-**A helper on a home line** (`homeRelayLimits`; starting values, to be measured; no program uses them yet).
+**A helper on a home line** (`homeRelayLimits`; starting values, to be measured).
 What is not named is as above.
 
 | Limit | Home | Field |
@@ -213,13 +215,16 @@ What is not named is as above.
 | circuits, all | 32 | `rlCircuitsTotal` |
 | DATA per circuit | 32 MiB | `rlCircuitBytes` |
 | pace per circuit, both ways | 16 KiB/s, burst 256 KiB | `rlCircuitPace` |
-| pace, all circuits, outgoing | 128 KiB/s, burst 256 KiB | `rlTotalPace` |
-| DATA a day, in and out; of one source | 1 GiB; 100 MiB | `rlDayBytes` |
+| pace, all bytes in and out (what is passed on: half) | 256 KiB/s, burst 512 KiB | `rlTotalPace` |
+| all bytes a day, in and out; of one source | 1 GiB; 100 MiB | `rlDayBytes` |
+| new connections of one source | 60 at once, 30 a minute | `rlHandshakePace` |
+| one source (IPv4 address, IPv6 /48) | a quarter of the parked places and of the circuits | `rlHomeRules` |
 | PUBLISH | refused | `rlPublishPerSource`, `rlPublishTotal` |
 
-From 80 % of a day's bytes no new park or join is taken (for the source, or for all); at 100 % circuits end
-and none is opened until the next day. A day is 86400 s of the process's monotonic clock; the counts are in
-memory only. Only DATA is counted and paced.
+From 80 % of a day's bytes no new park or join is taken (for the source, or for all); from 90 % of the total
+no DATA is passed on and no connection is taken: the rest is for the messages of parked connections. At 100 %
+everything ends until the next day. A day is 86400 s of the process's monotonic clock; the counts are in
+memory only. Every byte is counted, the handshake included.
 
 The client key is not counted or kept (a client makes a fresh one each time). A source that cannot be told
 apart is one source, "unknown". Two sources can still use up the total; others are refused and try again.

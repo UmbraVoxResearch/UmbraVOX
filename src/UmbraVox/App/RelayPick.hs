@@ -134,6 +134,7 @@ type Address = (String, Word16)
 data Run = Run
     { rnSince :: !Word64
     , rnLast  :: !Word64
+    , rnDays  :: !Int  -- ^ of the standby: days with a failed try since it last answered
     } deriving stock (Eq, Show)
 
 -- | How the pair does.
@@ -308,13 +309,27 @@ hearAnswer :: Word64 -> ByteString -> [(RelaySource, Heard)] -> RelayState -> Re
 hearAnswer now teller hints st0 = fst (foldl one (dropStale now st0, maxNewPerAnswer) hints)
   where
     one (st, left) (src, h)
-        | knows (hdKey h) st = (hearRelay now src h st, left)
+        | knows (hdKey h) st = (hearKnown now teller src h st, left)
         | left <= 0 || toldBy st >= maxTellerRelays = (st, left)
         | otherwise =
             let new = hearTold now teller src h st
             in (new, if knows (hdKey h) new then left - 1 else left)
     toldBy st = length (filter ((== teller) . krTeller) (rsKnown st))
     knows key = any ((== key) . krKey) . rsKnown
+
+-- | A known relay named in an answer.  Only the relay that first named it
+-- may move it as any source does; another address told by anyone else is
+-- only claimed, and does not count as hearing of the relay.
+hearKnown :: Word64 -> ByteString -> RelaySource -> Heard -> RelayState -> RelayState
+hearKnown now teller src h st
+    | any asBefore (rsKnown st) || not (heardValid src h) = hearRelay now src h st
+    | otherwise = st { rsKnown = map claim (rsKnown st) }
+  where
+    address = (hdHost h, hdPort h)
+    asBefore k = krKey k == hdKey h && (krTeller k == teller || (krHost k, krPort k) == address)
+    claim k
+        | krKey k /= hdKey h || entered k = k
+        | otherwise = claimed address k { krSources = sort (nub (src : krSources k)) }
 
 hearTold :: Word64 -> ByteString -> RelaySource -> Heard -> RelayState -> RelayState
 hearTold = hearWith False
@@ -453,7 +468,10 @@ holdCode c st
     newer old = hcSigner old == hcSigner c && hcSequence old > hcSequence c
 
 relayReached :: Word64 -> ByteString -> RelayState -> RelayState
-relayReached now key st = st
+relayReached now key = reached now key . notAhead now
+
+reached :: Word64 -> ByteString -> RelayState -> RelayState
+reached now key st = st
     { rsKnown = [ if krKey k == key then k { krLast = max now (krLast k), krProved = True } else k
                 | k <- rsKnown st ]
     , rsDrawn = fmap (\d -> if drKey d == key then answered d else d) (rsDrawn st)
@@ -481,8 +499,9 @@ unansweredDraws d
 
 -- | A try failed while this computer had a network.
 relayFailed :: Word64 -> ByteString -> RelayState -> RelayState
-relayFailed now key st = st { rsDrawn = fmap note (rsDrawn st), rsWatch = watchFailed now key st }
+relayFailed now key st0 = st { rsDrawn = fmap note (rsDrawn st), rsWatch = watchFailed now key st }
   where
+    st = notAhead now st0
     note d
         | drKey d == key = d { drFailing = Just (failedAgain now (drFailing d)) }
         | otherwise = d
@@ -494,7 +513,7 @@ watchFailed now key st
         let run = extendRun now (waOwn w)
             due = isJust (rsStandby st) && now >= rnSince run + standbyAfter
         in w { waOwn = Just run, waBack = Nothing, waAway = waAway w || due }
-    | rsStandby st == Just key = w { waSpare = Just (extendRun now (waSpare w)) }
+    | rsStandby st == Just key = w { waSpare = Just (extendSpare now (waSpare w)) }
     | otherwise = w
   where
     w = rsWatch st
@@ -502,7 +521,52 @@ watchFailed now key st
 extendRun :: Word64 -> Maybe Run -> Run
 extendRun now (Just r)
     | now <= rnLast r + runGap = if now >= rnLast r + runGrain then r { rnLast = now } else r
-extendRun now _ = Run now now
+extendRun now _ = Run now now 0
+
+-- | The standby's run also counts the days with a failed try.
+extendSpare :: Word64 -> Maybe Run -> Run
+extendSpare now Nothing = Run now now 1
+extendSpare now (Just r)
+    | now > rnLast r + runGap = Run now now days
+    | newDay || now >= rnLast r + runGrain = r { rnLast = now, rnDays = days }
+    | otherwise = r
+  where
+    newDay = now `div` day > rnLast r `div` day
+    days = min 255 (rnDays r + (if newDay then 1 else 0))
+
+-- | A stored time later than now counts as now: the clock was ahead, or was
+-- set back.
+notAhead :: Word64 -> RelayState -> RelayState
+notAhead now st = st
+    { rsDrawn = drawnNotAhead now <$> rsDrawn st
+    , rsDraws = map (min now) (rsDraws st)
+    , rsWatch = watchNotAhead now (rsWatch st) }
+
+-- | The life keeps its length, which 'unansweredDraws' reads.
+drawnNotAhead :: Word64 -> DrawnRelay -> DrawnRelay
+drawnNotAhead now d = d
+    { drDrawn = drawn, drUntil = drUntil d - (drDrawn d - drawn)
+    , drFailing = failingNotAhead now <$> drFailing d }
+  where
+    drawn = min now (drDrawn d)
+
+failingNotAhead :: Word64 -> Failing -> Failing
+failingNotAhead now f = f { flSince = since, flLastDay = max (since `div` day) (min (now `div` day) (flLastDay f)) }
+  where
+    since = min now (flSince f)
+
+watchNotAhead :: Word64 -> Watch -> Watch
+watchNotAhead now w = w { waOwn = back <$> waOwn w, waSpare = back <$> waSpare w, waBack = min now <$> waBack w }
+  where
+    back r = r { rnSince = min now (rnSince r), rnLast = min now (rnLast r) }
+
+-- | A standby that failed on this many days without an answer is replaced.
+standbyDeadDays :: Int
+standbyDeadDays = 3
+
+deadStandby :: RelayState -> [ByteString]
+deadStandby st =
+    [ s | Just s <- [rsStandby st], maybe False ((>= standbyDeadDays) . rnDays) (waSpare (rsWatch st)) ]
 
 -- | Back to the drawn relay once it has answered long enough.
 settle :: Word64 -> RelayState -> RelayState
@@ -600,7 +664,7 @@ decide env dice st0 = case filter (\k -> entered k && usable env st k) (rsKnown 
     [] -> pairUp env dice st (maybe (draw env dice FirstDraw Nothing st) (reconsider env dice st) (drawnOf st))
     own -> Decision st { rsStandby = Nothing, rsWatch = noWatch } (Chosen own) Nothing
   where
-    st = settle (envNow env) st0
+    st = settle (envNow env) (notAhead (envNow env) st0)
 
 -- | Keep the standby, or take another one, beside what was decided.
 pairUp :: Env -> Dice -> RelayState -> Decision -> Decision
@@ -608,7 +672,8 @@ pairUp env dice before d = d { dcState = fresh { rsStandby = standby, rsWatch = 
   where
     fresh = dcState d
     own = drawnOf fresh
-    avoid = if dcDrew d `elem` [Just BothAway, Just StandbyTakesOver] then pairKeys before else []
+    avoid = deadStandby fresh
+        ++ (if dcDrew d `elem` [Just BothAway, Just StandbyTakesOver] then pairKeys before else [])
     standby = own >>= \(_, k) -> standbyFor env dice avoid fresh k
     watch
         | fmap (drKey . fst) own /= fmap drKey (rsDrawn before) = noWatch

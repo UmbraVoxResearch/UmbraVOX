@@ -23,10 +23,13 @@ module UmbraVox.App.HelpRules
     , noteWorks
     , noteAddress
     , noteAsked
+    , notAhead
+    , chooseAddress
     , Facts(..)
     , Action(..)
     , decide
     , listingRelays
+    , ownListing
     , maxListingRelays
     , checkingRelays
     , checkEntry
@@ -153,6 +156,23 @@ noteAddress tag now address = onNet tag now (\n -> n { hnWorks = fmap moved (hnW
 noteAsked :: Word64 -> HelpState -> HelpState
 noteAsked now s = s { hpAsked = dayOf now }
 
+-- | A stored day later than today counts as today: the clock was ahead.
+notAhead :: Word64 -> HelpState -> HelpState
+notAhead now s = s { hpDay = back (hpDay s), hpAsked = back (hpAsked s), hpNets = map net (hpNets s) }
+  where
+    back = min (dayOf now)
+    net n = n { hnUsed = back (hnUsed n), hnTried = back (hnTried n) }
+
+-- | The address to take from what the relays of one round reported: only a
+-- public one; where they differ, one that two of them gave.  'Nothing' keeps
+-- the address known before.
+chooseAddress :: [ByteString] -> Maybe ByteString
+chooseAddress found = case nub usable of
+    [one] -> Just one
+    _ -> find (\a -> length (filter (== a) usable) >= 2) usable
+  where
+    usable = filter publicAddress found
+
 data Facts = Facts
     { faNow        :: !Word64
     , faUptime     :: !Double  -- ^ seconds since the app started
@@ -221,12 +241,19 @@ maxListingRelays = 3
 -- else fits, the own pair is used: otherwise a network that begins with one
 -- server never lists a helper.
 listingRelays :: [ByteString] -> [ByteString] -> RelayState -> [KnownRelay]
-listingRelays never avoid st = take maxListingRelays (sortOn krFirst (if null outside then own else outside))
+listingRelays never avoid st =
+    take maxListingRelays (sortOn krFirst (if null outside then ownListing never st else outside))
   where
-    fit = [ k | k <- rsKnown st, krKey k `notElem` (never ++ rsForbidden st)
-              , any (`notElem` [FromContact, FromUser]) (krSources k) ]
-    outside = filter (\k -> krKey k `notElem` (avoid ++ pairKeys st)) fit
-    own = filter ((`elem` pairKeys st) . krKey) fit
+    outside = filter (\k -> krKey k `notElem` (avoid ++ pairKeys st)) (listable never st)
+
+-- | Those of the own pair, also used when no other one answers.
+ownListing :: [ByteString] -> RelayState -> [KnownRelay]
+ownListing never st = filter ((`elem` pairKeys st) . krKey) (listable never st)
+
+listable :: [ByteString] -> RelayState -> [KnownRelay]
+listable never st =
+    [ k | k <- rsKnown st, krKey k `notElem` (never ++ rsForbidden st)
+        , any (`notElem` [FromContact, FromUser]) (krSources k) ]
 
 -- | Neither excluded, forbidden nor one of the own pair.
 unbarred :: [ByteString] -> RelayState -> KnownRelay -> Bool

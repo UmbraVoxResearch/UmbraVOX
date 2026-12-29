@@ -44,7 +44,11 @@ sample = RelayState
         [("11.2.0.1", 7855)]
     , KnownRelay "relay.example.org" 443 (key 3) (key 0) [FromUser] 11 21 (key 0) False [] ]
     (Just (DrawnRelay (key 1) 30 40 (Just (Failing 35 2 1)))) [30, 20, 10] [key 9] [FromEntryCode] [key 4] True
-    [HeldCode (key 4) 5 6] (Just (key 3)) (Watch (Just (Run 1 2)) (Just (Run 3 4)) True (Just 5))
+    [HeldCode (key 4) 5 6] (Just (key 3)) (Watch (Just (Run 1 2 0)) (Just (Run 3 4 2)) True (Just 5))
+
+-- | 'sample' as version 12 holds it.
+withoutDays :: RelayState
+withoutDays = sample { rsWatch = (rsWatch sample) { waSpare = Just (Run 3 4 0) } }
 
 -- | 'sample' as version 11 holds it.
 former :: RelayState
@@ -81,7 +85,7 @@ testPayload identity = do
     v12 <- encodeStorePayloadV12 identity [] Nothing Map.empty [] BS.empty [] sample emptyBootstrap
         >>= maybe (ioError (userError "v12")) pure
     new <- decodeStorePayloadV11 v12
-    c <- assertEq "version 12 round trip" (12, Just sample) (BS.head v12, fmap (\(_, _, r) -> r) new)
+    c <- assertEq "version 12 is still read" (12, Just withoutDays) (BS.head v12, fmap (\(_, _, r) -> r) new)
     v11 <- encodeStorePayloadV11 identity [] Nothing Map.empty [] BS.empty [] sample emptyBootstrap
         >>= maybe (ioError (userError "v11")) pure
     got <- decodeStorePayloadV11 v11

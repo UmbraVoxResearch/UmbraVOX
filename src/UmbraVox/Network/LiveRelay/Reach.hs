@@ -31,6 +31,7 @@ import Data.List (delete, isPrefixOf, nubBy, transpose)
 import qualified Data.Map.Strict as Map
 import Data.Word (Word16, Word64, Word8)
 
+import UmbraVox.App.RelayPick (RelayNet, relayNetwork)
 import UmbraVox.Identity.HostClass (RawClass(..), classifyRaw)
 import UmbraVox.Network.DHT.NodeExchange (randomSample)
 import UmbraVox.Network.DialBack
@@ -41,9 +42,10 @@ import UmbraVox.Network.LiveRelay.Protocol
 data Share = FromReach | FromRelay
     deriving stock (Eq, Ord, Show)
 
--- | Most entries of one 'Share'.
-shareMax :: Int
+-- | Most entries of one 'Share', and of one network among those from REACH.
+shareMax, networkMax :: Int
 shareMax = 24
+networkMax = 2
 
 -- | Checks made (time, source) and under way (source).
 data Checks = Checks ![(Word64, ByteString)] ![ByteString]
@@ -95,17 +97,32 @@ checkReach
 checkReach reach bounds us now source peer key port = do
     rule <- readIORef (rcRule reach)
     let target = mfilter (\a -> userPortOk (fromIntegral port) && rule a) (unmapAddress <$> peer)
-    proved <- provedWithin us (maybe (pure False) dial target)
+    table <- readMVar (rcListed reach)
+    let renews = maybe False (\addr -> listedAt at addr key table) target
+    proved <- provedWithin us (maybe (pure False) (dial renews) target)
     pure (if proved then target else Nothing)
   where
     at = floor now :: Word64
-    dial addr = bracket admit release $ \admitted ->
+    dial renews addr = bracket (admit renews) release $ \admitted ->
         if admitted
             then relayProves (RelayEntry (rawHost addr) (fromIntegral port) key)
             else pure False
-    admit = atomicModifyIORef' (rcChecks reach) (admitCheck bounds at source)
+    admit renews = atomicModifyIORef' (rcChecks reach)
+        (admitCheck (if renews then bounds else newcomerBounds bounds) at source)
     release admitted = when admitted $ atomicModifyIORef' (rcChecks reach)
         (\(Checks past running) -> (Checks past (delete source running), ()))
+
+-- | Whether REACH lists this key at this address already.
+listedAt :: Word64 -> ByteString -> ByteString -> Map.Map (Share, ByteString) (Double, HelperEntry) -> Bool
+listedAt now addr key table = maybe False here (Map.lookup (FromReach, key) table)
+  where
+    here (until_, entry) = until_ > fromIntegral now && heAddress entry == addr
+
+-- | A quarter of the checks at once and per minute is left to those who renew.
+newcomerBounds :: CheckBounds -> CheckBounds
+newcomerBounds b = b { cbAtOnce = most (cbAtOnce b), cbInAll = most (cbInAll b) }
+  where
+    most n = n - n `div` 4
 
 admitCheck :: CheckBounds -> Word64 -> ByteString -> Checks -> (Checks, Bool)
 admitCheck bounds now source (Checks past running)
@@ -116,15 +133,33 @@ admitCheck bounds now source (Checks past running)
     keep = max (cbSourceSeconds bounds) (cbInAllSeconds bounds)
     recent = filter (\(t, _) -> now < t + keep) past
 
--- | List a helper until @until@.  Ended entries go; when the share is full, a
--- random one of the same share goes.
+-- | List a helper until @until@.  Ended entries go.  From REACH one network
+-- has at most 'networkMax' entries, and a full share loses one of the network
+-- with most; a full share of the other kind loses any of its entries.
 listHelper :: Reach -> Share -> Double -> Double -> HelperEntry -> IO ()
 listHelper reach share now until_ entry = modifyMVar_ (rcListed reach) $ \table -> do
     let name = (share, heRelayKey entry)
         live = Map.filter ((> now) . fst) table
-        others = [ k | k <- Map.keys live, fst k == share, k /= name ]
-    gone <- if length others >= shareMax then randomSample 1 others else pure []
+        others = [ (k, entryNetwork e) | (k, (_, e)) <- Map.toList live, fst k == share, k /= name ]
+    gone <- randomSample 1 (evictable share (entryNetwork entry) others)
     pure (Map.insert name (until_, entry) (foldr Map.delete live gone))
+
+-- | The network of an entry: an IPv4 \/16, an IPv6 \/32.
+entryNetwork :: HelperEntry -> RelayNet
+entryNetwork = relayNetwork (const Nothing) . rawHost . heAddress
+
+-- | Of @others@ (name, network), those one of which goes for a new entry of
+-- network @new@; none when there is room.
+evictable :: Share -> RelayNet -> [(k, RelayNet)] -> [k]
+evictable share new others
+    | share == FromReach && length same >= networkMax = same
+    | length others < shareMax = []
+    | share == FromReach = [ k | (k, net) <- others, count net == most ]
+    | otherwise = map fst others
+  where
+    same = [ k | (k, net) <- others, net == new ]
+    count net = length (filter ((== net) . snd) others)
+    most = maximum (map (count . snd) others)
 
 -- | Take a helper off the list before its end.
 unlistHelper :: Reach -> Share -> ByteString -> IO ()

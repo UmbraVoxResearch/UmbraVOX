@@ -3,7 +3,8 @@
 -- as @relay --child@), how it ends, and the app's side against false children.
 module Test.App.HelperChild (runTests, holdHelper) where
 
-import Control.Concurrent (threadDelay)
+import Control.Concurrent (forkIO, threadDelay)
+import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (IOException, finally, try)
 import Control.Monad (void, when)
 import Data.Bits (xor)
@@ -15,7 +16,7 @@ import Data.List (isInfixOf, isPrefixOf)
 import Data.Maybe (isJust)
 import Foreign.Ptr (castPtr)
 import System.Directory
-    ( createDirectoryIfMissing, doesFileExist, getPermissions, listDirectory, removePathForcibly
+    ( createDirectoryIfMissing, doesFileExist, findExecutable, getPermissions, listDirectory, removePathForcibly
     , setOwnerExecutable, setPermissions )
 import System.Environment (getExecutablePath)
 import System.FilePath ((</>))
@@ -29,7 +30,6 @@ import Test.Network.RelayParkUtil
 import Test.Util (assertEq, getProjectTmpDir, hexEncode)
 import UmbraVox.App.HelperProcess
 import UmbraVox.App.OpenLink (openAddress)
-import UmbraVox.App.OwnRelay (ownRelayKeys)
 import UmbraVox.BuildProfile (mvpStrictProfile)
 import UmbraVox.Network.DHT.Transport (DHTNodeIdentity(..), genNodeIdentity)
 import UmbraVox.Network.LiveRelay.Protocol
@@ -42,7 +42,8 @@ runTests = do
     putStrLn "[helper-child] the helper as a process of the app"
     and <$> sequence
         [ testSettingsFrame, testChildFrames, testLoader, testChild, testInput, testFullOutput
-        , testAppKilled, testEnds, testStableRuns, testOtherVersion, testGarbageFromChild ]
+        , testAppKilled, testEnds, testStableRuns, testOtherVersion, testGarbageFromChild
+        , testIgnoresEnd, testStoppedChild, testStopWhileEnding, testHalfList ]
 
 ------------------------------------------------------------------------
 -- Frames
@@ -130,7 +131,7 @@ testChild = do
         startHelper h (settingsFor ident 19790)
         up <- waitState h (HelperRunning 0)
         a <- assertEq "it listens with the key it was given" True up
-        own <- elem (niPublic ident) <$> ownRelayKeys
+        own <- elem (niPublic ident) <$> helperKeys
         b <- assertEq "its key is one of the app's own" True own
         pid <- maybe "none" show <$> helperPid h
         c <- assertInside pid ident
@@ -372,3 +373,88 @@ testGarbageFromChild = do
     long <- ends "printf '\\377\\377'"
     junk <- ends "printf '\\000\\003\\001\\231x'"
     assertEq "a long or unknown frame ends the child" (True, True) (long, junk)
+
+------------------------------------------------------------------------
+-- Children that do not end
+------------------------------------------------------------------------
+
+-- | Whether 'stopHelper' comes back and the process is gone; one that is not
+-- is killed, so that the test ends.
+stops :: Helper -> String -> IO Bool
+stops h pid = do
+    done <- newEmptyMVar
+    _ <- forkIO (stopHelper h >> putMVar done ())
+    back <- isJust <$> timeout (30 * 1000000) (takeMVar done)
+    gone <- goneSoon pid
+    when (not gone) $ killHard pid
+    pure (back && gone)
+
+pidOf :: Helper -> IO String
+pidOf h = maybe "none" show <$> helperPid h
+
+saysReady :: String
+saysReady = "printf '\\000\\002\\001\\201'; "
+
+forEver :: String
+forEver = "while :; do sleep 1; done"
+
+testIgnoresEnd :: IO Bool
+testIgnoresEnd = do
+    s <- anySettings
+    scripted ("trap '' TERM; " ++ saysReady ++ forEver) (pure 0) $ \h _ _ -> do
+        startHelper h s
+        up <- waitState h (HelperRunning 0)
+        ok <- pidOf h >>= stops h
+        assertEq "a child that ignores its end and SIGTERM is killed" (True, True) (up, ok)
+
+testStoppedChild :: IO Bool
+testStoppedChild = do
+    s <- anySettings
+    scripted (saysReady ++ "while read -r x; do :; done") (pure 0) $ \h _ _ -> do
+        startHelper h s
+        up <- waitState h (HelperRunning 0)
+        pid <- pidOf h
+        callProcess "kill" ["-STOP", pid]
+        ok <- stops h pid
+        assertEq "a stopped child is killed" (True, True) (up, ok)
+
+-- | The child says a bad frame, so its end has begun when it sees the end of
+-- its input; then comes the stop.
+testStopWhileEnding :: IO Bool
+testStopWhileEnding = do
+    s <- anySettings
+    marker <- (</> "helper-child-ending") <$> getProjectTmpDir
+    removePathForcibly marker
+    let script = "trap '' TERM; printf '\\377\\377'; while read -r x; do :; done; : > "
+            ++ show marker ++ "; " ++ forEver
+    scripted script (pure 0) $ \h _ _ -> do
+        startHelper h s
+        ending <- waitFor (doesFileExist marker)
+        ok <- pidOf h >>= stops h
+        assertEq "a stop while its end is under way still kills it" (True, True) (ending, ok)
+
+-- | Each start gets a part of the list.
+testHalfList :: IO Bool
+testHalfList = do
+    low <- halfOf (pure 0) [1 .. 5 :: Int]
+    high <- halfOf (pure 0.99) [1 .. 5 :: Int]
+    none <- halfOf (pure 0) ([] :: [Int])
+    one <- halfOf (pure 0.5) [7 :: Int]
+    many <- halfOf (pure 0.5) [1 .. 40 :: Int]
+    a <- assertEq "half, at least one, at most 16, by chance" ([1, 2], [5, 4], [], [7], 16)
+        (low, high, none, one, length many)
+    s <- anySettings
+    sent <- (</> "helper-child-settings") <$> getProjectTmpDir
+    removePathForcibly sent
+    let entry n = HelperEntry (BS.pack [8, 8, 8, n]) 7855 (BS.replicate 32 n) Nothing
+        given = either (const Nothing) (Just . length . hsRelays) . decodeSettings . payload
+        arrived = doesFileExist sent >>= \there ->
+            if there then isJust . given <$> BS.readFile sent else pure False
+    -- The child has no PATH.
+    cat <- maybe (ioError (userError "no cat")) pure =<< findExecutable "cat"
+    scripted (cat ++ " > " ++ show sent) (pure 0) $ \h _ _ -> do
+        startHelper h s { hsRelays = map entry [1 .. 16] }
+        whole <- waitFor arrived
+        count <- if whole then given <$> BS.readFile sent else pure Nothing
+        b <- assertEq "the child gets half of the list" (Just 8) count
+        pure (a && b)

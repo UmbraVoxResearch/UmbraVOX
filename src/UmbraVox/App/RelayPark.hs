@@ -22,6 +22,7 @@ module UmbraVox.App.RelayPark
       -- * Saying that the relays changed
     , tellChanged
       -- * Asking for other relays
+    , askStandbyAt
     , askHelpersHourly
     , takeAnswer
       -- * The ids of the last two lists
@@ -420,21 +421,41 @@ askBoth w park = do
 -- | The standby is not waited at: a short connection under decoys asks it,
 -- unless it is this worker's relay.
 askStandby :: Worker -> IO ()
-askStandby w = standbyRelay cfg >>= mapM_ ask . mfilter ((/= reKey (wkRelay w)) . reKey)
+askStandby w = standbyRelay cfg >>= mapM_ (askStandbyAt cfg) . mfilter ((/= reKey (wkRelay w)) . reKey)
   where
     cfg = pxConfig (wkContext w)
-    ask relay = do
-        fresh <- genNodeIdentity
-        ids <- mapM (const (randomBytes 32)) [1 .. paddedSlotCount 0]
-        mask $ \restore -> restore (openPark relay (niSecret fresh, niPublic fresh) ids) >>= \case
-            Left e -> logEvent cfg "relay.standby.failed" [("reason", show e)]
-            Right park -> restore (void (timeout standbyAskUs (runPark park defaultParkTiming (answers relay park))))
+
+-- | Ask the standby once, and note whether it answered.
+askStandbyAt :: AppConfig -> RelayEntry -> IO ()
+askStandbyAt cfg relay = do
+    fresh <- genNodeIdentity
+    ids <- mapM (const (randomBytes 32)) [1 .. paddedSlotCount 0]
+    answered <- newIORef False
+    mask $ \restore -> restore (openPark relay (niSecret fresh, niPublic fresh) ids) >>= \case
+        Left e -> do
+            logEvent cfg "relay.standby.failed" [("reason", show e)]
+            standbyFailed cfg relay e
+        Right park -> do
+            ended <- restore (timeout standbyAskUs (runPark park defaultParkTiming (answers answered park)))
                 `finally` stopPark park
-    answers relay park = ParkEvents
-        { peParked = void (askHelpers park)
+            got <- readIORef answered
+            unless got $ standbyFailed cfg relay (fromMaybe (RelayUnreachable "no answer") ended)
+  where
+    answers answered park = ParkEvents
+        { peParked = do
+            writeIORef answered True
+            noteRelayReached cfg (reKey relay)
+            void (askHelpers park)
         , peIncoming = \_ _ -> pure ()
         , peHelpers = \entries -> noteHelpers cfg relay entries >> stopPark park
         }
+
+-- | A refusal is an answer; a full relay is none.
+standbyFailed :: AppConfig -> RelayEntry -> RelayError -> IO ()
+standbyFailed cfg relay e
+    | e == RelayRefusedWith RefuseQuota = noteRelayFailed cfg (reKey relay) (RelayUnreachable "relay full")
+    | countsAsFailure e = noteRelayFailed cfg (reKey relay) e
+    | otherwise = noteRelayReached cfg (reKey relay)
 
 standbyAskUs :: Int
 standbyAskUs = 30 * 1000000

@@ -6,6 +6,12 @@ Interface round (2026-12-25; UNRELEASED)
 - Helpers tell each other about helpers, after checking that each is what it
   says. When your helper has failed for 3 hours, the second one takes its
   place and a new second one is chosen.
+- Fixes from a review of helping. The app never names its own helper to
+  anybody. Off, Quit and Delete everything work although the helper hangs or the
+  disk is full. A second helper that does not answer on 3 days is replaced. A
+  wrong clock no longer stops the change to the second helper. A helper on a
+  home line counts all its traffic, and no single address can fill it. The app
+  does not help on networks it cannot tell apart.
 - A helper's entry code can be printed while the helper runs.
 - The app keeps a second helper from another network and changes over when the
   first has not answered for about 3 minutes. Cards name both.

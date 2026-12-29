@@ -19,13 +19,15 @@ module UmbraVox.App.HelperProcess
     , helperPid
     , helperKeys
     , noteHelperKey
+    , storedHelperKeys
+    , halfOf
     , selfCommand
     , loaderPrefix
     ) where
 
 import Control.Concurrent (ThreadId, forkIOWithUnmask, killThread, threadDelay)
 import Control.Concurrent.MVar (MVar, modifyMVar_, newEmptyMVar, newMVar, putMVar, takeMVar)
-import Control.Exception (IOException, bracket, evaluate, finally, mask_, try)
+import Control.Exception (IOException, bracket, evaluate, finally, mask_, try, uninterruptibleMask_)
 import Control.Monad (unless, void)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
@@ -39,9 +41,15 @@ import System.FilePath (takeFileName)
 import System.IO (Handle, IOMode(..), hClose, hFlush, hGetContents, hSetEncoding, withBinaryFile, withFile)
 import System.IO.Unsafe (unsafePerformIO)
 import System.Process
+#ifndef mingw32_HOST_OS
+import System.Posix.Signals (sigKILL, signalProcess)
+#endif
 
+import UmbraVox.App.HelpRules (HelpNet(..), HelpState(..), NetKey(..))
 import UmbraVox.Crypto.Random (randomBytes)
+import UmbraVox.Identity.Store (IdentityStore, identityStoreHelp)
 import UmbraVox.Network.DHT.Transport (DHTNodeIdentity(..), mkNodeIdentity)
+import UmbraVox.Network.LiveRelay.Protocol (helpersMax)
 import UmbraVox.Runtime.HelperFrames
 
 -- | How the child is started, and time and chance.
@@ -122,6 +130,27 @@ noteHelperKey :: ByteString -> IO ()
 noteHelperKey secret = mkNodeIdentity secret >>= mapM_ (\ident ->
     atomicModifyIORef' helperKeysRef (\keys -> (nub (niPublic ident : keys), ())))
 
+-- | 'helperKeys' with the keys the open store holds, so that they count as
+-- this app's own before any helper was started.
+storedHelperKeys :: IdentityStore -> IO [ByteString]
+storedHelperKeys store = do
+    state <- identityStoreHelp store
+    mapM_ noteHelperKey [ nkSecret k | Just k <- map hnWorks (hpNets state) ]
+    helperKeys
+
+-- | A random half: at least one of a list that has any, at most 'helpersMax'.
+halfOf :: IO Double -> [a] -> IO [a]
+halfOf random entries = some (min helpersMax (max 1 (length entries `div` 2))) entries
+  where
+    some :: Int -> [b] -> IO [b]
+    some n xs
+        | n <= 0 || null xs = pure []
+        | otherwise = do
+            r <- random
+            let at = max 0 (min (length xs - 1) (floor (r * fromIntegral (length xs))))
+                (before, rest) = splitAt at xs
+            (take 1 rest ++) <$> some (n - 1) (before ++ drop 1 rest)
+
 -- | Start, or start again with other settings.  Nothing once off.
 startHelper :: Helper -> HelperSettings -> IO ()
 startHelper h s = modifyMVar_ (hpThread h) $ \old -> do
@@ -193,27 +222,47 @@ spawn h = do
         getPid ph >>= writeIORef (hpPid h)
         pure (input, output, ph)
 
--- | Close its input, which ends it; terminate it if that does not.
+-- | Close its input, which ends it; then ask it to end, then kill it.  Every
+-- wait has a bound and nothing interrupts it, so that a child that does not
+-- end neither holds the app nor outlives a stop.
 dismiss :: Helper -> (Handle, Handle, ProcessHandle) -> IO ()
-dismiss h (input, output, ph) = do
-    void (try (hClose input) :: IO (Either IOException ()))
-    gone <- exitedWithin 100
-    unless gone (terminateProcess ph)
-    _ <- waitForProcess ph
-    void (try (hClose output) :: IO (Either IOException ()))
+dismiss h (input, output, ph) = uninterruptibleMask_ $ do
+    quietly (hClose input)
+    gone <- exitedWithin ph 100   -- 5 s
+    unless gone $ do
+        quietly (terminateProcess ph)
+        asked <- exitedWithin ph 40   -- 2 s
+        unless asked $ do
+            quietly (killHard ph)
+            void (exitedWithin ph 40)
+    quietly (hClose output)
     writeIORef (hpPid h) Nothing
-  where
-    -- Polled: 'waitForProcess' cannot be given up.
-    exitedWithin :: Int -> IO Bool
-    exitedWithin n = getProcessExitCode ph >>= \case
-        Just _ -> pure True
-        Nothing
-            | n <= 0 -> pure False
-            | otherwise -> threadDelay 50000 >> exitedWithin (n - 1)
+
+quietly :: IO () -> IO ()
+quietly act = void (try act :: IO (Either IOException ()))
+
+-- | Polled: 'waitForProcess' cannot be given up.
+exitedWithin :: ProcessHandle -> Int -> IO Bool
+exitedWithin ph n = getProcessExitCode ph >>= \case
+    Just _ -> pure True
+    Nothing
+        | n <= 0 -> pure False
+        | otherwise -> threadDelay 50000 >> exitedWithin ph (n - 1)
+
+-- | 'getPid' has nothing once the process was reaped, so no other process
+-- is signalled.
+killHard :: ProcessHandle -> IO ()
+#ifndef mingw32_HOST_OS
+killHard ph = getPid ph >>= mapM_ (signalProcess sigKILL)
+#else
+killHard = terminateProcess
+#endif
 
 converse :: Helper -> HelperSettings -> (Handle, Handle, ProcessHandle) -> IO RunEnd
 converse h s (input, output, _) = do
-    BS.hPut input (encodeSettings s)
+    -- Anew at each start: what a helper leaves out says little.
+    relays <- halfOf (heRandom (hpEnv h)) (hsRelays s)
+    BS.hPut input (encodeSettings s { hsRelays = relays })
     hFlush input
     hear h output
 

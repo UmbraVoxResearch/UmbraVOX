@@ -21,18 +21,21 @@ import Test.Util (assertEq, getProjectTmpDir, strToBS, withLoopback)
 import UmbraVox.App.OwnRelay
 import UmbraVox.App.Config (BootstrapRun(..))
 import UmbraVox.App.OwnRelayRules
-import UmbraVox.App.RelayPark (askHelpersHourly, takeAnswer, tellChanged)
+import UmbraVox.App.HelpRules (HelpNet(..), HelpState(..), NetKey(..))
+import UmbraVox.App.RelayPark (askHelpersHourly, askStandbyAt, takeAnswer, tellChanged)
 import UmbraVox.App.RelayPick
 import UmbraVox.App.Relays (namedRelays, pairRelays, usableRelaysWith)
 import UmbraVox.App.Shutdown (stopRelayRuntime)
 import UmbraVox.App.Startup (addPersistentContact)
+import UmbraVox.Crypto.Random (randomBytes)
 import UmbraVox.Crypto.SecureBytes (fromByteString)
 import UmbraVox.Identity.Bootstrap (Entry(..))
 import UmbraVox.Identity.EntryCode
 import UmbraVox.Identity.Pin (identityFingerprint)
 import UmbraVox.Identity.Store
-    (ContactState(..), StoredContact(..), createIdentityStore, identityStoreChangeRelays, identityStoreRelays)
-import UmbraVox.Network.DHT.Transport (DHTNodeIdentity(..), genNodeIdentity)
+    ( ContactState(..), StoredContact(..), createIdentityStore, identityStoreChangeHelp, identityStoreChangeRelays
+    , identityStoreRelays )
+import UmbraVox.Network.DHT.Transport (DHTNodeIdentity(..), genNodeIdentity, mkNodeIdentity)
 import UmbraVox.Network.LiveRelay.Client (RelayError(..))
 import UmbraVox.Network.LiveRelay.Protocol
 import UmbraVox.Network.LiveRelay.Server
@@ -50,7 +53,8 @@ runTests = withLoopback $ do
         , testCodeResults, testDrawnKept, testFailureNeedsNetwork, testNames, testUserSetting
         , testDeadReplaced, testCardOnlyNotes, testRelayOnlyNotContacts, testEntryCodeParks
         , testOneAnswer, testTellerStanding, testSilentGivesWay, testOwnKeyNeverDrawn, testBothNamed
-        , testNoNetworkNoSwitch, testToldOnce ]
+        , testNoNetworkNoSwitch, testToldOnce
+        , testStoredOwnKey, testStandbyNoted ]
 
 t0 :: Word64
 t0 = 1800000000
@@ -531,7 +535,7 @@ testNoNetworkNoSwitch = withClient "no-switch" $ \st -> do
     refreshOwnRelayWith (probe True [] asked) cfg
     now <- floor <$> getPOSIXTime
     readIORef (cfgIdentityStore cfg) >>= mapM_ (\store -> identityStoreChangeRelays store
-        (\s -> s { rsWatch = noWatch { waOwn = Just (Run (now - 200) now) } }))
+        (\s -> s { rsWatch = noWatch { waOwn = Just (Run (now - 200) now 0) } }))
     own <- maybe zeroKey drKey . rsDrawn <$> stateOf st
     let away = waAway . rsWatch <$> stateOf st
     noteRelayFailedWith (probe False [] asked) cfg own lost
@@ -548,3 +552,53 @@ testToldOnce = do
     count <- newIORef (0 :: Int)
     mapM_ (\now -> tellChanged told now (modifyIORef' count (+ 1))) [[1], [1, 2], [1, 2], [3, 2]]
     assertEq "told once per change" 2 =<< readIORef count
+
+-- | The helper's key is only in the store, as at a start before the helper
+-- was looked at, and the relay is already known as another's.
+testStoredOwnKey :: IO Bool
+testStoredOwnKey = withClient "own-stored" $ \st -> do
+    let cfg = asConfig st
+    secret <- randomBytes 32
+    public <- mkNodeIdentity secret >>= maybe (ioError (userError "key")) (pure . niPublic)
+    seed st "11.1.0.1" 1
+    asked <- newIORef []
+    refreshOwnRelayWith (probe True [] asked) cfg
+    store <- readIORef (cfgIdentityStore cfg) >>= maybe (ioError (userError "no store")) pure
+    now <- floor <$> getPOSIXTime
+    let working = NetKey secret 30000 (BS.pack [12, 1, 0, 1])
+        ownKnown = elem public . map krKey . rsKnown <$> stateOf st
+    _ <- identityStoreChangeRelays store (hearRelay now FromRelay (Heard "12.1.0.1" 7855 public (key 0)))
+    _ <- identityStoreChangeHelp store (\s -> s { hpNets = [HelpNet (key 5) 0 0 (Just working)] })
+    named <- map (reKey . fst) <$> namedRelays cfg
+    a <- assertEq "it is named to nobody at once" [key 1] named
+    refreshOwnRelayWith (probe True [] asked) cfg
+    standby <- rsStandby <$> stateOf st
+    stored <- ownKnown
+    b <- assertEq "nor the standby, and it is taken out" (Nothing, False) (standby, stored)
+    noteHelpers cfg publicTeller [HelperEntry (BS.pack [12, 1, 0, 1]) 7855 public Nothing]
+    c <- assertEq "nor noted again" False =<< ownKnown
+    pure (a && b && c)
+
+testStandbyNoted :: IO Bool
+testStandbyNoted = withClient "standby-noted" $ \st -> do
+    ident <- genNodeIdentity
+    count <- newIORef 0
+    let cfg = asConfig st
+        entry = RelayEntry "127.0.0.1" 19730 (niPublic ident)
+        spare = waSpare . rsWatch <$> stateOf st
+    writeIORef (cfgNetworkAssumed cfg) True
+    seed st "11.1.0.1" 1
+    asked <- newIORef []
+    refreshOwnRelayWith (probe True [] asked) cfg
+    now <- floor <$> getPOSIXTime
+    readIORef (cfgIdentityStore cfg) >>= mapM_ (\store -> identityStoreChangeRelays store
+        (\s -> (hearRelay now FromRelay (Heard "12.1.0.1" 7855 (niPublic ident) (key 0)) s)
+            { rsStandby = Just (niPublic ident) }))
+    -- Nothing listens yet.
+    askStandbyAt cfg entry
+    failed <- (/= Nothing) <$> spare
+    a <- assertEq "a standby that does not answer is noted" True failed
+    withCountedRelay ident 19730 [] count $ \_ _ -> do
+        askStandbyAt cfg entry
+        b <- assertEq "an answer clears it" Nothing =<< spare
+        pure (a && b)

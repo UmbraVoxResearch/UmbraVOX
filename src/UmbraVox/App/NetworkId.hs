@@ -1,9 +1,9 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- | Which network this computer is on, without asking anybody: the
--- hardware address of the default gateway (Linux, IPv4).  A point-to-point
--- link has none and is told apart by its interface name.  'Nothing' when
--- neither is known; nothing is helped then.  The result is only ever stored
--- as a keyed hash.
+-- hardware address of the default gateway (Linux, IPv4).  'Nothing' when
+-- that does not tell one network from another: a point-to-point link has
+-- none, and redundant routers use addresses fixed by their standard.
+-- Nothing is helped then.  The result is only ever stored as a keyed hash.
 module UmbraVox.App.NetworkId
     ( readNetworkFacts
     , networkFacts
@@ -12,7 +12,8 @@ module UmbraVox.App.NetworkId
 import Control.Exception (IOException, evaluate, try)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString.Char8 as C8
-import Data.List (intercalate, sortOn)
+import Data.Char (toLower)
+import Data.List (intercalate, isPrefixOf, sortOn)
 import Data.Maybe (listToMaybe, mapMaybe)
 import Numeric (readHex)
 
@@ -28,9 +29,13 @@ readTable path = either (\(_ :: IOException) -> "") id <$> try load
 networkFacts :: String -> String -> Maybe ByteString
 networkFacts routes arp = do
     (iface, gateway) <- defaultRoute routes
-    C8.pack <$> if gateway == "00000000"
-        then Just ("link:" ++ iface)
-        else ("gw:" ++) <$> (dotted gateway >>= hardwareAddress arp iface)
+    address <- if gateway == "00000000" then Nothing else dotted gateway >>= hardwareAddress arp iface
+    if shared (map toLower address) then Nothing else Just (C8.pack ("gw:" ++ address))
+
+-- | VRRP, HSRP and HSRP version 2: the same in every network that uses one.
+shared :: String -> Bool
+shared address = any (`isPrefixOf` address)
+    ["00:00:5e:00:01:", "00:00:5e:00:02:", "00:00:0c:07:ac:", "00:00:0c:9f:f"]
 
 -- | (interface, gateway) of the default route with the lowest metric.
 defaultRoute :: String -> Maybe (String, String)

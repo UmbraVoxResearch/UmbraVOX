@@ -39,6 +39,7 @@ import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word64)
 
 import UmbraVox.App.Config (AppConfig(..), BootstrapRun(..))
+import UmbraVox.App.HelperProcess (helperKeys, storedHelperKeys)
 import UmbraVox.App.RelayPick
     ( Address, DrawnRelay(..), KnownRelay(..), RelaySource(..), RelayState(..), Watch(..), pairKeys
     , servingKeys )
@@ -127,11 +128,13 @@ storedRelays which cfg = do
 storedRelaysFor :: (RelayState -> [ByteString]) -> Bool -> AppConfig -> IO [KnownRelay]
 storedRelaysFor which strict cfg = do
     named <- settingsNameRelay cfg
-    if named then pure [] else maybe [] (filter fits . inUse) <$> relayState cfg
+    -- This app's own helper is in no card or notice.
+    own <- readIORef (cfgIdentityStore cfg) >>= maybe helperKeys storedHelperKeys
+    if named then pure [] else maybe [] (filter fits . inUse own) <$> relayState cfg
   where
     fits k = not strict || any (/= FromContact) (krSources k)
-    inUse st =
-        let allowed = [ k | k <- rsKnown st, krKey k `notElem` rsForbidden st ]
+    inUse own st =
+        let allowed = [ k | k <- rsKnown st, krKey k `notElem` (own ++ rsForbidden st) ]
             entered = [ k | k <- allowed, FromUser `elem` krSources k ]
             drawn = [ k | key <- which st, k <- allowed, krKey k == key ]
         in if null entered then drawn else entered

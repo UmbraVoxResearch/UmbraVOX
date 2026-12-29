@@ -21,6 +21,7 @@ runTests = do
         , testUnansweredOthers, testPairNetworks, testStandbyNotContact, testStandbyServes, testBothAway
         , testTakeover, testTakeoverLimits
         , testTakeoverOfTwo, testNinthHelper, testTellerBound, testUnnamedGoes, testOlderPreferred, testClaim
+        , testToldAddress, testClockAhead, testDeadStandby
         ]
     let passed = length (filter id results)
     putStrLn $ "[RelayPick] " ++ show passed ++ "/" ++ show (length results) ++ " passed."
@@ -531,3 +532,42 @@ testClaim = do
     c <- assertEq "the claimed one, once the key was proved there" [("11.200.0.1", [])]
             (at' (claimProved t0 (key 1) ("11.200.0.1", 7855) wrong))
     pure (and [a, b, c])
+
+testToldAddress :: IO Bool
+testToldAddress = do
+    let st = answer t0 99 [1, 2] emptyRelayState
+        elsewhere = [ (FromRelay, heard "11.200.0.1" 1), (FromRelay, heard "11.201.0.1" 2) ]
+        other = hearAnswer (t0 + day) (key 98) elsewhere st
+        first = hearAnswer (t0 + day) (key 99) elsewhere st
+        at' s = [ (krHost k, length (krClaims k), krLast k) | k <- rsKnown s ]
+    a <- assertEq "another relay's word for an address is only a claim, and renews nothing"
+            [("11.1.0.1", 1, t0), ("11.2.0.1", 1, t0)] (at' other)
+    b <- assertEq "the relay that first named it moves it" ["11.200.0.1", "11.201.0.1"]
+            (map krHost (rsKnown first))
+    pure (a && b)
+
+testClockAhead :: IO Bool
+testClockAhead = do
+    let ahead = relayFailed (t0 + 8 * 3600) (key 1) paired
+        down = failingAt t0 [1] [0, 60 .. 300] ahead
+        late = dcState (at t0 paired { rsDraws = [t0 + 10 * day] })
+    a <- assertEq "a run from a clock that was ahead starts anew" True (waAway (rsWatch down))
+    b <- assertEq "a draw from then counts as made now" [t0] (rsDraws late)
+    c <- assertEq "it is storable" True (relayStateValid down)
+    pure (a && b && c)
+
+testDeadStandby :: IO Bool
+testDeadStandby = do
+    let now = t0 + 2 * day + 20
+        fails = failingAt t0 [2] [10, day + 10, 2 * day + 10]
+        after st = pairKeys (dcState (at now st))
+        two = dcState (at t0 (hear FromEntryCode [1, 2] emptyRelayState))
+        answered = failingAt t0 [2] [2 * day + 10]
+            (relayReached (t0 + day + 100) (key 2) (failingAt t0 [2] [10, day + 10] paired))
+    a <- assertEq "a standby that failed on 3 days is replaced" [key 1, key 3] (after (fails paired))
+    b <- assertEq "no draw is counted" [] (rsDraws (dcState (at now (fails paired))))
+    c <- assertEq "not after 2 days, nor with an answer in between" ([key 1, key 2], [key 1, key 2])
+            (after (failingAt t0 [2] [10, 20, day + 10] paired), after answered)
+    d <- assertEq "with no other relay it stays" [key 1, key 2] (after (fails two))
+    e <- assertEq "it is storable" True (relayStateValid (fails paired))
+    pure (and [a, b, c, d, e])

@@ -21,6 +21,10 @@
 -- it by shutting it down: a socket closed under its reader can have its
 -- descriptor number reused.  One table holds the open connections, and one
 -- sweeper thread ends those past their deadline or idle limit.
+--
+-- A relay with a day or a total pace limit counts and paces every byte of
+-- every connection, handshake included; it waits after reading, never before
+-- sending.
 module UmbraVox.Network.LiveRelay.Server
     ( RelayLimits(..)
     , defaultRelayLimits
@@ -55,7 +59,9 @@ import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as C8
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
+import Data.List (nub)
 import qualified Data.Map.Strict as Map
+import Data.Maybe (isJust)
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Word (Word16, Word64)
 import GHC.Clock (getMonotonicTime)
@@ -80,7 +86,8 @@ import UmbraVox.Network.LiveRelay.Spend
 import UmbraVox.Network.Noise (noiseHandshakeResponderWith)
 import UmbraVox.Network.Transport (TCPListener, accept, close, closeListener, listenOnBacklog)
 import UmbraVox.Network.TransportClass
-    (AnyTransport(..), anyClose, anyInfo, anyPeerAddress, anyRefuse, anyShutdown)
+    ( AnyTransport(..), TransportHandle(..), anyClose, anyInfo, anyLocalAddress, anyPeerAddress
+    , anyRecv, anyRefuse, anySend, anyShutdown )
 
 -- | Limits of one relay.  Every limit closes or refuses; none is advisory.
 data RelayLimits = RelayLimits
@@ -104,8 +111,16 @@ data RelayLimits = RelayLimits
     , rlParkedTotal         :: !Int  -- ^ parked connections
     , rlCircuitsTotal       :: !Int  -- ^ open circuits
     , rlCircuitPace         :: !(Maybe Pace)  -- ^ DATA of one circuit, both ways
-    , rlTotalPace           :: !(Maybe Pace)  -- ^ DATA sent in all circuits
-    , rlDayBytes            :: !DayBytes      -- ^ DATA a day, in and out
+    , rlTotalPace           :: !(Maybe Pace)  -- ^ all bytes of all connections, in and out
+    , rlDayBytes            :: !DayBytes      -- ^ all bytes a day, in and out
+    , rlControlPace         :: !Pace
+      -- ^ messages of one parked connection ('messagesAMinute'); over it: closed
+    , rlHandshakePace       :: !(Maybe Pace)
+      -- ^ new connections of one source ('messagesAMinute'); over it: refused
+    , rlHomeRules           :: !Bool
+      -- ^ IPv6 sources count by \/48; one source has at most a quarter of the
+      -- parked places and circuits; the last tenth of the day is kept for
+      -- connections already parked
     , rlSpareDescriptors    :: !Int
       -- ^ open files left for the rest of the process
     } deriving stock (Eq, Show)
@@ -138,8 +153,19 @@ defaultRelayLimits = RelayLimits
     , rlCircuitPace         = Nothing
     , rlTotalPace           = Nothing
     , rlDayBytes            = unlimitedDay
+    , rlControlPace         = messagesAMinute 30 30
+    , rlHandshakePace       = Nothing
+    , rlHomeRules           = False
     , rlSpareDescriptors    = spareDescriptors
     }
+
+-- | What one message or connection costs in a pace of 'messagesAMinute'.
+eventCost :: Int
+eventCost = 60
+
+-- | A pace of @burst@ events at once and then @rate@ a minute.
+messagesAMinute :: Int -> Int -> Pace
+messagesAMinute burst rate = Pace rate (burst * eventCost)
 
 -- | The limits of a helper on a home line: starting values, to be measured.
 homeRelayLimits :: RelayLimits
@@ -154,8 +180,12 @@ homeRelayLimits = defaultRelayLimits
     , rlParkedTotal         = 64
     , rlCircuitsTotal       = 32
     , rlCircuitPace         = Just (Pace (16 * 1024) (256 * 1024))
-    , rlTotalPace           = Just (Pace (128 * 1024) (256 * 1024))
+    -- In and out: what is passed on gets half, 128 KiB a second.
+    , rlTotalPace           = Just (Pace (256 * 1024) (512 * 1024))
     , rlDayBytes            = DayBytes (1024 * 1024 * 1024) (100 * 1024 * 1024)
+    -- A household behind one address may restart several apps at once.
+    , rlHandshakePace       = Just (messagesAMinute 60 30)
+    , rlHomeRules           = True
     -- The helper process has little else open; 256 is a common limit.
     , rlSpareDescriptors    = 64
     }
@@ -193,7 +223,7 @@ data Peer = Peer
     { prConn    :: !Conn
     , prChannel :: !Channel
     , prLink    :: !(Maybe Link)  -- ^ set on the acceptor handed to a joiner
-    , prSource  :: !ByteString    -- ^ keyed tag of the source address, for limits
+    , prSource  :: !ByteString    -- ^ keyed tag of 'sourceName', for limits
     }
 
 data RelayServer = RelayServer
@@ -220,6 +250,9 @@ data RelayServer = RelayServer
     , rsPace      :: !(IORef Bucket)       -- ^ the pace of all circuits
     , rsDay       :: !(IORef DayUse)
     , rsHelped    :: !(IORef (Word64, Int))  -- ^ (day, circuits opened in it)
+    , rsShakes    :: !(IORef (Map.Map ByteString Bucket))  -- ^ handshake pace by source
+    , rsParkedBy  :: !(TVar (Map.Map ByteString Int))  -- ^ parked connections by source
+    , rsCircuitsBy :: !(TVar (Map.Map ByteString Int))  -- ^ open circuits by source
     }
 
 -- | A relay.  @helpers@ lists the other relays HELPERS may name.
@@ -234,7 +267,7 @@ newRelayServer ident limits0 helpers = do
         <*> newTVarIO 0 <*> newTVarIO 0 <*> newTVarIO noPlaces <*> newTVarIO 0
         <*> newTVarIO Map.empty <*> newIORef (pure Nothing) <*> randomBytes 32
         <*> newReach <*> newIORef getMonotonicTime <*> newIORef Nothing <*> newIORef noDayUse
-        <*> newIORef (0, 0)
+        <*> newIORef (0, 0) <*> newIORef Map.empty <*> newTVarIO Map.empty <*> newTVarIO Map.empty
 
 -- | Say where this relay's DHT node is, asked at each publication; without
 -- one (the default) every publication is refused.
@@ -265,6 +298,74 @@ relayNow rs = readIORef (rsClock rs) >>= id
 
 sourceTag :: RelayServer -> String -> IO ByteString
 sourceTag rs = hmacSHA256 (rsTagSecret rs) . C8.pack
+
+-- | What a connection's source is counted under.
+sourceName :: RelayLimits -> String -> String
+sourceName lim
+    | rlHomeRules lim = publishSource
+    | otherwise = addressKey
+
+-- | Most of @total@ that one source may hold.
+sourceShare :: RelayLimits -> Int -> Int
+sourceShare lim total
+    | rlHomeRules lim = max 1 (total `div` 4)
+    | otherwise = maxBound
+
+underShare :: Int -> Map.Map ByteString Int -> ByteString -> Bool
+underShare most held src = Map.findWithDefault 0 src held < most
+
+holdOne, dropOne :: ByteString -> Map.Map ByteString Int -> Map.Map ByteString Int
+holdOne src = Map.insertWith (+) src 1
+dropOne = Map.update (\c -> if c <= 1 then Nothing else Just (c - 1))
+
+-- | The day's bytes open to new connections and DATA: under the home rules
+-- the last tenth is left out, for connections already parked.
+openDay :: RelayLimits -> DayBytes
+openDay lim
+    | rlHomeRules lim && dbAll day /= maxBound = day { dbAll = dbAll day - dbAll day `div` 10 }
+    | otherwise = day
+  where
+    day = rlDayBytes lim
+
+------------------------------------------------------------------------
+-- Counting and pacing every byte
+------------------------------------------------------------------------
+
+-- | A connection of a limited relay.
+data Metered = Metered
+    { mtRelay  :: !RelayServer
+    , mtSource :: !ByteString
+    , mtInner  :: !AnyTransport
+    }
+
+instance TransportHandle Metered where
+    thSend m bytes = charge m (BS.length bytes) >> anySend (mtInner m) bytes
+    thRecv m n = do
+        bytes <- anyRecv (mtInner m) n
+        owed <- charge m (BS.length bytes)
+        pause (mtRelay m) owed
+        pure bytes
+    thClose = anyClose . mtInner
+    thShutdown = anyShutdown . mtInner
+    thInfo = anyInfo . mtInner
+    thPeerAddress = anyPeerAddress . mtInner
+    thLocalAddress = anyLocalAddress . mtInner
+
+-- | Count @n@ bytes; the seconds the total pace asks to wait.
+charge :: Metered -> Int -> IO Double
+charge m n = do
+    let rs = mtRelay m
+        lim = rsLimits rs
+    now <- relayNow rs
+    atomicModifyIORef' (rsDay rs) (\d -> (fst (useBytes (rlDayBytes lim) now [mtSource m] n d), ()))
+    paced (rlTotalPace lim) (rsPace rs) now n
+
+metered :: RelayServer -> ByteString -> AnyTransport -> AnyTransport
+metered rs source t
+    | rlDayBytes lim /= unlimitedDay || isJust (rlTotalPace lim) = AnyTransport (Metered rs source t)
+    | otherwise = t
+  where
+    lim = rsLimits rs
 
 -- | Keep the places within the process's descriptors: raise the soft
 -- limit (at most to the hard limit and to what the places need), then
@@ -418,8 +519,36 @@ shutConn conn = void (try (cnShutdown conn) :: IO (Either SomeException ()))
 -- never logged.
 serveRelayConnection :: RelayServer -> AnyTransport -> IO ()
 serveRelayConnection rs t = do
-    let addr = addressKey (anyInfo t)
-        lim = rlPlaces (rsLimits rs)
+    let addr = sourceName (rsLimits rs) (anyInfo t)
+    source <- sourceTag rs addr
+    turnAway rs source >>= \case
+        Just why -> noteClose rs why >> anyRefuse t
+        Nothing -> placed rs addr source t
+
+-- | Why a new connection of @source@ is not taken, before any handshake.
+turnAway :: RelayServer -> ByteString -> IO (Maybe String)
+turnAway rs source = do
+    now <- relayNow rs
+    day <- dayState (openDay (rsLimits rs)) now source <$> readIORef (rsDay rs)
+    if day == Stopped then pure (Just "day spent") else do
+        room <- maybe (pure True) (handshakeRoom rs now source) (rlHandshakePace (rsLimits rs))
+        pure (if room then Nothing else Just "too many handshakes")
+
+handshakeRoom :: RelayServer -> Double -> ByteString -> Pace -> IO Bool
+handshakeRoom rs now source pace = atomicModifyIORef' (rsShakes rs) $ \held ->
+    let (bucket, wait) = takeBytes pace now eventCost (Map.findWithDefault Nothing source held)
+    in if wait > 0 then (held, False) else (Map.insert source bucket (forgetFull now held), True)
+
+-- | Sources silent for two minutes have their whole burst again: forget them
+-- once the table is large.
+forgetFull :: Double -> Map.Map ByteString Bucket -> Map.Map ByteString Bucket
+forgetFull now held
+    | Map.size held < 1024 = held
+    | otherwise = Map.filter (maybe False (\(_, at) -> now - at < 120)) held
+
+placed :: RelayServer -> String -> ByteString -> AnyTransport -> IO ()
+placed rs addr source t = do
+    let lim = rlPlaces (rsLimits rs)
     admitted <- atomically $ do
         m <- takePlace lim addr <$> readTVar (rsPlaces rs)
         maybe (pure False) (\ps -> writeTVar (rsPlaces rs) ps >> pure True) m
@@ -432,7 +561,7 @@ serveRelayConnection rs t = do
                     (place, ps) <- identifyPlace lim addr <$> readTVar (rsPlaces rs)
                     writeTVar (rsPlaces rs) ps
                     writeTVar placeVar place
-            admittedConnection rs t identified `finally` atomically (do
+            admittedConnection rs (metered rs source t) identified `finally` atomically (do
                 place <- readTVar placeVar
                 modifyTVar' (rsPlaces rs) (releasePlace addr place))
 
@@ -461,7 +590,7 @@ session rs conn t identified = do
         Nothing -> noteClose rs "handshake failed"
         Just (ns, key) -> do
             ch <- newChannel t ns
-            me <- Peer conn ch Nothing <$> sourceTag rs (addressKey (anyInfo t))
+            me <- Peer conn ch Nothing <$> sourceTag rs (sourceName (rsLimits rs) (anyInfo t))
             (recvFirstMsg ch >>= \case
                 Nothing -> noteClose rs "first message unreadable"
                 Just first -> dispatch rs me t key identified first)
@@ -489,8 +618,10 @@ serveReach rs me t key listMe port = do
     let lim = rsLimits rs
     setDeadline (prConn me) (rlReachDeadlineUs lim `div` 1000000 + rlFirstMessageSeconds lim)
     now <- relayNow rs
+    -- REACH counts an IPv6 source by its /48 at every relay.
+    source <- sourceTag rs (publishSource (anyInfo t))
     found <- checkReach (rsReach rs) (rlReach lim) (rlReachDeadlineUs lim) now
-        (prSource me) (anyPeerAddress t) key port
+        source (anyPeerAddress t) key port
     case found of
         Just addr | listMe -> listRelayHelper rs FromReach (HelperEntry addr port key Nothing)
         _ -> pure ()
@@ -527,15 +658,26 @@ publish rs ch info value = do
 serveParker :: RelayServer -> Peer -> IO () -> [ByteString] -> IO ()
 serveParker rs me identified ids = mask $ \restore -> do
     day <- dayOf rs (prSource me)
-    taken <- atomically $ do
-        n <- readTVar (rsParkers rs)
-        let room = day == Open && n < rlParkedTotal (rsLimits rs)
-        when room (writeTVar (rsParkers rs) (n + 1))
-        pure room
+    taken <- if day == Open then atomically (takeParked rs (prSource me)) else pure False
     if taken
-        then restore (parked rs me identified ids)
-            `finally` atomically (modifyTVar' (rsParkers rs) (subtract 1))
+        then restore (parked rs me identified ids) `finally` atomically (leaveParked rs (prSource me))
         else restore (refuse me RefuseQuota)
+
+takeParked :: RelayServer -> ByteString -> STM Bool
+takeParked rs source = do
+    let lim = rsLimits rs
+    n <- readTVar (rsParkers rs)
+    held <- readTVar (rsParkedBy rs)
+    let room = n < rlParkedTotal lim && underShare (sourceShare lim (rlParkedTotal lim)) held source
+    when room $ do
+        writeTVar (rsParkers rs) (n + 1)
+        writeTVar (rsParkedBy rs) (holdOne source held)
+    pure room
+
+leaveParked :: RelayServer -> ByteString -> STM ()
+leaveParked rs source = do
+    modifyTVar' (rsParkers rs) (subtract 1)
+    modifyTVar' (rsParkedBy rs) (dropOne source)
 
 parked :: RelayServer -> Peer -> IO () -> [ByteString] -> IO ()
 parked rs me identified ids = do
@@ -546,7 +688,7 @@ parked rs me identified ids = do
     writeIORef (cnIdle (prConn me)) (Just (silent, seen))
     identified
     (do sent <- applyPark rs parker ids
-        when sent (parkedLoop rs parker seen Nothing))
+        when sent (parkedLoop rs parker seen Nothing Nothing))
         `finally` atomically (unpark (rsMeeting rs) parker)
 
 -- | Replace the list, shut down what that leaves without an id, and confirm.
@@ -556,24 +698,37 @@ applyPark rs parker ids = do
     mapM_ (shutdownChannel . prChannel) displaced
     sendMsg (prChannel (parkerConnection parker)) Parked
 
--- | @helped@ is when HELPERS was last answered.
-parkedLoop :: RelayServer -> Parker Peer -> IORef Double -> Maybe Double -> IO ()
-parkedLoop rs parker seen helped = do
+-- | @helped@ is when HELPERS was last answered; @spent@ is the pace of this
+-- connection's messages.
+parkedLoop :: RelayServer -> Parker Peer -> IORef Double -> Maybe Double -> Bucket -> IO ()
+parkedLoop rs parker seen helped spent = do
     let me = parkerConnection parker
     m <- recvMsg (prChannel me)
     getMonotonicTime >>= writeIORef seen
     case m of
         Nothing -> pure ()
-        Just Ping -> do
-            sent <- sendMsg (prChannel me) Pong
-            when sent (parkedLoop rs parker seen helped)
-        Just (Park ids) -> do
-            sent <- applyPark rs parker ids
-            when sent (parkedLoop rs parker seen helped)
-        Just Helpers -> do
-            (sent, at) <- answerHelpers rs me helped
-            when sent (parkedLoop rs parker seen at)
-        Just _ -> refuse me RefuseProtocol
+        Just msg -> parkedRoom rs me spent >>= mapM_ (parkedMessage rs parker seen helped msg)
+
+-- | The pace after one more message; 'Nothing' when the connection is to be
+-- closed: too many messages, or the whole day is spent.
+parkedRoom :: RelayServer -> Peer -> Bucket -> IO (Maybe Bucket)
+parkedRoom rs me spent = do
+    now <- relayNow rs
+    day <- dayOf rs (prSource me)
+    let (after_, wait) = takeBytes (rlControlPace (rsLimits rs)) now eventCost spent
+    if wait > 0 then noteClose rs "too many messages" >> pure Nothing
+    else if day == Stopped then noteClose rs "day spent" >> pure Nothing
+    else pure (Just after_)
+
+parkedMessage :: RelayServer -> Parker Peer -> IORef Double -> Maybe Double -> RelayMsg -> Bucket -> IO ()
+parkedMessage rs parker seen helped msg spent = do
+    let me = parkerConnection parker
+        go at sent = when sent (parkedLoop rs parker seen at spent)
+    case msg of
+        Ping -> sendMsg (prChannel me) Pong >>= go helped
+        Park ids -> applyPark rs parker ids >>= go helped
+        Helpers -> answerHelpers rs me helped >>= \(sent, at) -> go at sent
+        _ -> refuse me RefuseProtocol
 
 -- | Answer HELPERS, or refuse it without closing when the last answer is too
 -- recent.
@@ -603,7 +758,9 @@ serveJoin :: RelayServer -> Peer -> IO () -> [ByteString] -> IO ()
 serveJoin rs me identified ids = do
     day <- dayOf rs (prSource me)
     open <- readTVarIO (rsCircuits rs)
-    if day /= Open || open >= rlCircuitsTotal (rsLimits rs)
+    held <- readTVarIO (rsCircuitsBy rs)
+    let most = rlCircuitsTotal (rsLimits rs)
+    if day /= Open || open >= most || not (underShare (sourceShare (rsLimits rs) most) held (prSource me))
         then refuse me RefuseQuota
         else joinParked rs me identified ids
 
@@ -661,21 +818,39 @@ serveAccept :: RelayServer -> Peer -> IO () -> ByteString -> IO ()
 serveAccept rs me identified token = mask $ \restore -> do
     day <- dayOf rs (prSource me)
     let most = if day == Stopped then 0 else rlCircuitsTotal (rsLimits rs)
-    claimed <- atomically (claimCircuit rs most token)
+    claimed <- atomically (claimCircuit rs most (prSource me) token)
     case claimed of
         Nothing -> restore (refuse me RefuseUnavailable)
         Just w ->
             restore (accepted rs me identified w) `finally` atomically (do
                 abandonJoin (rsMeeting rs) w
-                modifyTVar' (rsCircuits rs) (subtract 1))
+                modifyTVar' (rsCircuits rs) (subtract 1)
+                modifyTVar' (rsCircuitsBy rs) (\held -> foldr dropOne held (circuitSources (prSource me) w)))
 
--- | Claim the token and count the circuit, while fewer than @most@ are open.
-claimCircuit :: RelayServer -> Int -> ByteString -> STM (Maybe (Waiter Peer))
-claimCircuit rs most token = do
-    open <- readTVar (rsCircuits rs)
-    claimed <- if open < most then claimJoin (rsMeeting rs) token else pure Nothing
-    mapM_ (const (writeTVar (rsCircuits rs) (open + 1))) claimed
-    pure claimed
+-- | The sources a circuit counts for, each once.
+circuitSources :: ByteString -> Waiter Peer -> [ByteString]
+circuitSources acceptor w = nub [acceptor, prSource (waiterJoiner w)]
+
+-- | Claim the token and count the circuit, while fewer than @most@ are open
+-- and neither end's source holds its share; else the joiner waits on.
+claimCircuit :: RelayServer -> Int -> ByteString -> ByteString -> STM (Maybe (Waiter Peer))
+claimCircuit rs most acceptor token = claim `orElse` pure Nothing
+  where
+    claim = do
+        open <- readTVar (rsCircuits rs)
+        claimed <- if open < most then claimJoin (rsMeeting rs) token else pure Nothing
+        mapM_ (countCircuit rs open acceptor) claimed
+        pure claimed
+
+-- | 'retry' undoes the claim.
+countCircuit :: RelayServer -> Int -> ByteString -> Waiter Peer -> STM ()
+countCircuit rs open acceptor w = do
+    held <- readTVar (rsCircuitsBy rs)
+    let ends = circuitSources acceptor w
+        share = sourceShare (rsLimits rs) (rlCircuitsTotal (rsLimits rs))
+    unless (all (underShare share held) ends) retry
+    writeTVar (rsCircuits rs) (open + 1)
+    writeTVar (rsCircuitsBy rs) (foldr holdOne held ends)
 
 accepted :: RelayServer -> Peer -> IO () -> Waiter Peer -> IO ()
 accepted rs me identified w = do
@@ -711,26 +886,25 @@ forward rs link from to = pump `finally` shutdownChannel (prChannel to)
   where
     pump = recvMsg (prChannel from) >>= \case
         Just (Data bs) -> do
-            allowed <- admitData rs link [prSource from, prSource to] (BS.length bs)
+            allowed <- admitData rs link (prSource from) (prSource to) (BS.length bs)
             when allowed $ do
                 sent <- sendMsg (prChannel to) (Data bs)
                 when sent pump
         _ -> pure ()
 
--- | Count @n@ DATA bytes against the circuit and the day, then wait for the
--- pace; 'False' when nothing more may be sent.  No lock is held while it
--- waits, and a stopping relay ends the wait.
-admitData :: RelayServer -> Link -> [ByteString] -> Int -> IO Bool
-admitData rs link ends n = do
+-- | Count @n@ DATA bytes against the circuit, see that the day has room to
+-- send them on, then wait for the circuit's pace; 'False' when nothing more
+-- may be sent.  The day and the total pace count in 'Metered'.  No lock is
+-- held while it waits, and a stopping relay ends the wait.
+admitData :: RelayServer -> Link -> ByteString -> ByteString -> Int -> IO Bool
+admitData rs link from to n = do
     let lim = rsLimits rs
     inBudget <- spend link n
     now <- relayNow rs
-    inDay <- atomicModifyIORef' (rsDay rs) (useBytes (rlDayBytes lim) now ends n)
-    let allowed = inBudget && inDay
-    when allowed $ do
-        own <- paced (rlCircuitPace lim) (lkBucket link) now n
-        shared <- paced (rlTotalPace lim) (rsPace rs) now n
-        pause rs (max own shared)
+    day <- readIORef (rsDay rs)
+    let fits source more = snd (useBytes (openDay lim) now [source] more day)
+        allowed = inBudget && fits from 0 && fits to n
+    when allowed $ paced (rlCircuitPace lim) (lkBucket link) now n >>= pause rs
     pure allowed
 
 paced :: Maybe Pace -> IORef Bucket -> Double -> Int -> IO Double

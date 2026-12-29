@@ -19,11 +19,12 @@ module UmbraVox.App.Helping
 
 import Control.Concurrent (ThreadId, forkIO, forkIOWithUnmask, killThread, threadDelay)
 import Control.Concurrent.MVar (MVar, newEmptyMVar, newMVar, putMVar, readMVar, tryReadMVar, withMVar)
-import Control.Exception (SomeException, bracket, catch, finally, mask_)
+import Control.Exception (SomeException, bracket, catch, finally, mask_, throwIO, try)
 import Control.Monad (forever, mfilter, unless, void, when)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
+import Data.Either (isRight)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (isJust, listToMaybe)
 import Data.Time.Clock.POSIX (getPOSIXTime)
@@ -35,17 +36,17 @@ import UmbraVox.App.Config (AppConfig(..))
 import UmbraVox.App.HelpControl (HelpControl(..))
 import UmbraVox.App.HelpRules
     ( Action(..), Facts(..), HelpAnswer(..), HelpNet(..), HelpState(..), NetKey(..), Progress(..), checkingRelays
-    , dayOf, decide, emptyHelpState, helpingWanted, listingRelays, netOf, noteAddress, noteAsked, noteTried
-    , noteUse, noteWorks, portFor )
+    , chooseAddress, dayOf, decide, emptyHelpState, helpingWanted, listingRelays, netOf, notAhead, noteAddress
+    , noteAsked, noteTried, noteUse, noteWorks, ownListing, portFor )
 import UmbraVox.App.HelperProcess
     ( Helper, HelperEnv, HelperState(..), defaultHelperEnv, helperState, newHelper, noteHelperKey, startHelper
-    , stopHelper )
+    , stopHelper, storedHelperKeys )
 import UmbraVox.App.NetworkId (readNetworkFacts)
-import UmbraVox.App.OwnRelay (ownRelayKeys)
 import UmbraVox.App.OwnRelayRules (addressText)
 import UmbraVox.App.RelayPick (KnownRelay(..))
 import UmbraVox.App.Relays (publicAddressOf, settingsRelayKeys, usableRelays)
 import UmbraVox.App.RuntimeLog (logEvent)
+import UmbraVox.App.Switches (relayOnlyKey, settingText)
 import UmbraVox.App.Types (ContactStatus(..), SessionInfo(..))
 import UmbraVox.Crypto.Random (randomBytes)
 import qualified UmbraVox.Crypto.Generated.FFI.HKDF as HKDFFFI
@@ -54,11 +55,12 @@ import UmbraVox.Identity.Pin (InvRelay(..))
 import UmbraVox.Identity.RelayCode (signedRelayCode)
 import UmbraVox.Identity.Store
     ( IdentityStore, StoredContact(..), identityStoreChangeHelp, identityStoreContacts, identityStoreHelp
-    , identityStoreRelays )
+    , identityStoreRelays, identityStoreSetting )
 import UmbraVox.Network.BootstrapPeers (systemResolver)
 import UmbraVox.Network.DHT.Transport (DHTNodeIdentity(..), mkNodeIdentity)
 import UmbraVox.Network.LiveRelay.Client (RelayError, relayReach)
 import UmbraVox.Network.LiveRelay.Protocol (HelperEntry, RelayEntry(..))
+import UmbraVox.Network.LiveRelay.Reach (publicAddress)
 import UmbraVox.Network.LiveRelay.Server (homeRelayLimits)
 import UmbraVox.Runtime.HelperFrames (HelperSettings(..))
 
@@ -95,6 +97,12 @@ data Mem = Mem
     , mmUnreachable :: !Bool
     , mmNet         :: !(Maybe ByteString)
     , mmBegun       :: !Bool  -- ^ it has run: the wait after the app's start is over
+    , mmOffForRun   :: !Bool  -- ^ turned off, but that could not be saved
+    , mmTried       :: !(Maybe (ByteString, Word64))  -- ^ a check that could not be saved
+    , mmAsked       :: !Word64  -- ^ the day of a question that could not be saved, 0 none
+    , mmMissed      :: !Int     -- ^ ticks in a row without a network
+    , mmOwn         :: ![KnownRelay]  -- ^ the own pair, to fall back to
+    , mmSilent      :: !Bool    -- ^ no other relay answered in the last round
     }
 
 data Helping = Helping
@@ -121,7 +129,8 @@ newHelping env hooks cfg = do
     born <- enClock env
     r <- enRandom env
     helper <- newHelper (enHelper env)
-    mem <- newIORef (Mem emptyHelpState [] [] Nothing False (-1, born) Nothing False Nothing False)
+    mem <- newIORef (Mem emptyHelpState [] [] Nothing False (-1, born) Nothing False Nothing False
+        False Nothing 0 0 [] False)
     h <- Helping cfg env hooks helper mem <$> newMVar () <*> newIORef Nothing
         <*> pure born <*> pure (600 + r * 3000)  -- 10 to 60 minutes
     writeIORef (cfgHelp cfg) (Just (helpingControl h))
@@ -180,11 +189,10 @@ refresh h = do
             now <- enNow (hgEnv h)
             chatted <- chatConnected (hgConfig h)
             salt <- randomBytes 32
-            _ <- change h (salted salt . noteUse now chatted)
+            _ <- change h (salted salt . noteUse now chatted . notAhead now)
             state <- identityStoreHelp store
-            mapM_ noteHelperKey [ nkSecret k | Just k <- map hnWorks (hpNets state) ]
-            (relays, checks) <- relaysFor (hgConfig h) store
-            modifyMem h (\m -> m { mmState = state, mmRelays = relays, mmChecks = checks })
+            (relays, own, checks) <- relaysFor (hgConfig h) store
+            modifyMem h (\m -> m { mmState = state, mmRelays = relays, mmOwn = own, mmChecks = checks })
             pure state
   where
     salted salt s = if BS.null (hpSalt s) then s { hpSalt = salt } else s
@@ -196,26 +204,49 @@ chatConnected cfg = readIORef (cfgSessions cfg) >>= fmap or . mapM online . Map.
         Nothing -> pure False
         Just _ -> (== Online) <$> readIORef (siStatus si)
 
--- | The relays to be listed at, and those the helper may check.
-relaysFor :: AppConfig -> IdentityStore -> IO ([KnownRelay], [HelperEntry])
+-- | The relays to be listed at, those of the own pair among them, and those
+-- the helper may check.
+relaysFor :: AppConfig -> IdentityStore -> IO ([KnownRelay], [KnownRelay], [HelperEntry])
 relaysFor cfg store = do
     relays <- identityStoreRelays store
     contacts <- identityStoreContacts store
     present <- concat . Map.elems <$> readIORef (cfgContactRelays cfg)
     chosen <- settingsRelayKeys cfg
-    own <- ownRelayKeys
+    own <- storedHelperKeys store
     let never = own ++ chosen
         avoid = map irKey (concatMap scRelays contacts) ++ map reKey present
-    pure (listingRelays never avoid relays, checkingRelays (never ++ avoid) relays)
+    pure (listingRelays never avoid relays, ownListing never relays, checkingRelays (never ++ avoid) relays)
 
 -- | Ready to dial; a name is looked up only now.
 dialable :: AppConfig -> KnownRelay -> IO [RelayEntry]
 dialable cfg k = do
     let host = krHost k
     found <- if classifyHost host == Just NamedHost
-        then publicAddressOf systemResolver cfg host
+        then abandonable (publicAddressOf systemResolver cfg host)
         else pure (Just host)
     pure [ RelayEntry a (fromIntegral (krPort k)) (krKey k) | Just a <- [found] ]
+
+-- | Run @lookUp@ so that the caller can be ended while it waits: a name lookup
+-- cannot be interrupted, so it is left to finish on its own.
+abandonable :: IO a -> IO a
+abandonable lookUp = do
+    result <- newEmptyMVar
+    _ <- forkIO (try lookUp >>= putMVar result)
+    readMVar result >>= either (\(e :: SomeException) -> throwIO e) pure
+
+------------------------------------------------------------------------
+-- What could not be saved
+------------------------------------------------------------------------
+
+offFor :: Mem -> HelpState -> HelpState
+offFor mem s = if mmOffForRun mem then s { hpAnswer = HelpOff } else s
+
+-- | The state the rules see: what could not be saved holds for this run.
+heldBack :: Mem -> HelpState -> HelpState
+heldBack mem = offFor mem . tried . asked
+  where
+    tried s = maybe s (\(tag, at) -> noteTried tag at s) (mmTried mem)
+    asked s = s { hpAsked = max (mmAsked mem) (hpAsked s) }
 
 ------------------------------------------------------------------------
 -- The tick
@@ -228,6 +259,14 @@ networkTag h salt = do
   where
     info = BS.pack (map (fromIntegral . fromEnum) "UmbraVOX_HelpNetwork_v1")
 
+-- | A network is gone only when it was missing 3 ticks in a row, or another
+-- one is seen: the gateway's address is at times unknown for a moment.
+seenNetwork :: Maybe ByteString -> Mem -> (Mem, Maybe ByteString)
+seenNetwork found@(Just _) m = (m { mmNet = found, mmMissed = 0 }, found)
+seenNetwork Nothing m
+    | mmMissed m < 2 = (m { mmMissed = mmMissed m + 1 }, mmNet m)
+    | otherwise = (m { mmNet = Nothing }, Nothing)
+
 facts :: Helping -> HelpState -> IO Facts
 facts h state = do
     let env = hgEnv h
@@ -236,8 +275,8 @@ facts h state = do
     clock <- enClock env
     typed <- hkActivity (hgHooks h)
     modifyMem h (\m -> if fst (mmActivity m) == typed then m else m { mmActivity = (typed, clock) })
-    tag <- networkTag h (hpSalt state)
-    modifyMem h (\m -> m { mmNet = tag })
+    found <- networkTag h (hpSalt state)
+    tag <- atomicModifyIORef' (hgMem h) (seenNetwork found)
     mem <- readIORef (hgMem h)
     Facts now (clock - hgBorn h) (clock - snd (mmActivity mem))
         (if mmBegun mem then 0 else hgStartAfter h) (mmByHand mem)
@@ -246,20 +285,37 @@ facts h state = do
 
 helpingTick :: Helping -> IO ()
 helpingTick h = withMVar (hgLock h) $ \_ -> do
-    state <- refresh h
+    fresh <- refresh h
+    state <- (`heldBack` fresh) <$> readIORef (hgMem h)
     seen <- facts h state
     act h seen (decide state seen)
 
 act :: Helping -> Facts -> Action -> IO ()
 act h seen = \case
     Stop -> stopChild h
-    SwitchOff -> void (setTo h HelpOff)
+    SwitchOff -> switchOff h
     Check -> stopChild h >> mapM_ (startJob h . checkJob h) (faNet seen)
     Ask -> do
         stopChild h
         shown <- hkAsk (hgHooks h) (void . answer h)
-        when shown $ void (change h (noteAsked (faNow seen)))
+        when shown $ do
+            saved <- change h (noteAsked (faNow seen))
+            unless saved $ modifyMem h (\m -> m { mmAsked = dayOf (faNow seen) })
     Start key -> mapM_ (\tag -> keepRunning h tag key) (faNet seen)
+
+-- | More privacy is on.  The answer is written only when that setting is a
+-- stored one; given for one run, it only stops the helper.
+switchOff :: Helping -> IO ()
+switchOff h = storedRelayOnly h >>= \stored ->
+    if stored then void (setTo h HelpOff) else halt h
+
+storedRelayOnly :: Helping -> IO Bool
+storedRelayOnly h = openStore h >>= maybe (pure False) (\store ->
+    (== Just "on") . fmap (settingText relayOnlyKey) <$> identityStoreSetting store relayOnlyKey)
+
+-- | End any job and the child.
+halt :: Helping -> IO ()
+halt h = killJob h >> stopChild h
 
 stopChild :: Helping -> IO ()
 stopChild h = do
@@ -294,10 +350,14 @@ maybeList h tag key = do
             HelperRunning _ -> True
             _ -> False
         fresh = maybe False (\at -> clock - at < 1800) (mmListed mem)
-    when (listening && not fresh && idle && not (null (mmRelays mem))) $ do
+    when (listening && not fresh && idle && mmMissed mem == 0 && not (null (mmRelays mem))) $ do
         modifyMem h (\m -> m { mmListed = Just clock })
         let listMe = hpAnswer (mmState mem) == HelpEveryone
-        startJob h (listJob h tag key listMe (mmRelays mem))
+        startJob h (listJob h tag key listMe (map krKey (mmOwn mem)) (listAt mem))
+
+-- | The relays of one round.
+listAt :: Mem -> [KnownRelay]
+listAt m = mmRelays m ++ [ k | mmSilent m, k <- mmOwn m, krKey k `notElem` map krKey (mmRelays m) ]
 
 ------------------------------------------------------------------------
 -- Jobs
@@ -314,8 +374,13 @@ startJob h job = helpingIdle h >>= \idle -> when idle $ do
 killJob :: Helping -> IO ()
 killJob h = do
     job <- readIORef (hgJob h)
-    mapM_ (\(thread, done) -> killThread thread >> readMVar done) job
+    mapM_ endJob job
     writeIORef (hgJob h) Nothing
+  where
+    -- Waited for at most 3 s; a job that takes longer ends on its own.
+    endJob (thread, done) = do
+        _ <- forkIO (killThread thread)
+        void (timeout (3 * 1000000) (readMVar done))
 
 keysOf :: ByteString -> IO (Maybe (ByteString, ByteString))
 keysOf secret = fmap (\i -> (niSecret i, niPublic i)) <$> mkNodeIdentity secret
@@ -324,7 +389,7 @@ keysOf secret = fmap (\i -> (niSecret i, niPublic i)) <$> mkNodeIdentity secret
 -- of its own, not listed.  A failure is silent.
 checkJob :: Helping -> ByteString -> IO ()
 checkJob h tag = do
-    relays <- enRelays (hgEnv h) (hgConfig h)
+    relays <- abandonable (enRelays (hgEnv h) (hgConfig h))
     mapM_ (checkThrough h tag) (listToMaybe relays)
 
 checkThrough :: Helping -> ByteString -> RelayEntry -> IO ()
@@ -334,15 +399,21 @@ checkThrough h tag entry = do
     now <- enNow (hgEnv h)
     salt <- hpSalt . mmState <$> readIORef (hgMem h)
     same <- (== Just tag) <$> networkTag h salt
-    when same $ maybe (failed now) (worked now port) (maybe Nothing id found)
-  where
-    failed now = do
-        _ <- change h (noteTried tag now)
-        modifyMem h (\m -> m { mmByHand = False })
-    worked now port address = do
-        secret <- randomBytes 32
-        saved <- change h (noteWorks tag now (NetKey secret port address))
-        when saved $ noteHelperKey secret
+    when same $ maybe (checkFailed h tag now) (checkWorked h tag now port)
+        (mfilter publicAddress (maybe Nothing id found))
+
+checkFailed :: Helping -> ByteString -> Word64 -> IO ()
+checkFailed h tag now = do
+    saved <- change h (noteTried tag now)
+    modifyMem h (\m -> m { mmByHand = False, mmUnreachable = mmUnreachable m || not saved })
+    unless saved $ modifyMem h (\m -> m { mmTried = Just (tag, now) })
+
+checkWorked :: Helping -> ByteString -> Word64 -> Word16 -> ByteString -> IO ()
+checkWorked h tag now port address = do
+    secret <- randomBytes 32
+    saved <- change h (noteWorks tag now (NetKey secret port address))
+    if saved then noteHelperKey secret
+    else modifyMem h (\m -> m { mmByHand = False, mmTried = Just (tag, now) })
 
 probe :: Helping -> RelayEntry -> Word16 -> IO (Maybe ByteString)
 probe h entry port = do
@@ -360,16 +431,18 @@ probe h entry port = do
         HelperStarting -> threadDelay 100000 >> listens temporary
         _ -> pure False
 
-listJob :: Helping -> ByteString -> NetKey -> Bool -> [KnownRelay] -> IO ()
-listJob h tag key listMe known = keysOf (nkSecret key) >>= mapM_ (\keys -> do
+listJob :: Helping -> ByteString -> NetKey -> Bool -> [ByteString] -> [KnownRelay] -> IO ()
+listJob h tag key listMe pair known = keysOf (nkSecret key) >>= mapM_ (\keys -> do
     relays <- concat <$> mapM (dialable (hgConfig h)) known
-    answers <- mapM (\entry -> enReach (hgEnv h) entry keys listMe (nkPort key)) relays
-    let found = [ a | Right (Just a) <- answers ]
-        refused = [ () | Right Nothing <- answers ]
-    modifyMem h (\m -> m { mmUnreachable = null found && not (null refused) })
+    answers <- mapM (\entry -> (,) entry <$> enReach (hgEnv h) entry keys listMe (nkPort key)) relays
+    let found = [ a | (_, Right (Just a)) <- answers ]
+        refused = [ () | (_, Right Nothing) <- answers ]
+        others = any ((`notElem` pair) . krKey) known
+        answered = any (\(entry, r) -> reKey entry `notElem` pair && isRight r) answers
+    modifyMem h (\m -> m { mmUnreachable = null found && not (null refused), mmSilent = others && not answered })
     now <- enNow (hgEnv h)
-    mapM_ (\address -> unless (address == nkAddress key) (void (change h (noteAddress tag now address))))
-        (listToMaybe found))
+    mapM_ (\address -> void (change h (noteAddress tag now address)))
+        (mfilter (/= nkAddress key) (chooseAddress found)))
 
 ------------------------------------------------------------------------
 -- What the user does
@@ -381,20 +454,23 @@ endNow :: Helping -> IO ()
 endNow h = withMVar (hgLock h) $ \_ -> do
     killJob h
     stopHelper (hgHelper h)
-    modifyMem h (\m -> m { mmState = emptyHelpState, mmRelays = [], mmChecks = [], mmRunning = Nothing, mmByHand = False
-                         , mmListed = Nothing, mmUnreachable = False })
+    modifyMem h (\m -> m { mmState = emptyHelpState, mmRelays = [], mmOwn = [], mmChecks = [], mmRunning = Nothing
+                         , mmByHand = False, mmListed = Nothing, mmUnreachable = False, mmSilent = False })
 
 answer :: Helping -> HelpAnswer -> IO Bool
 answer h new = withMVar (hgLock h) $ \_ -> setTo h new
 
--- | Under 'hgLock'.
+-- | Under 'hgLock'.  Off stops first and then saves: it holds for this run
+-- also when it cannot be saved.
 setTo :: Helping -> HelpAnswer -> IO Bool
 setTo h new = do
+    let off = new == HelpOff
+    when off $ halt h
     saved <- change h (\s -> s { hpAnswer = new })
+    modifyMem h (\m -> m { mmOffForRun = not saved && (off || mmOffForRun m) })
     when saved $ do
-        killJob h
-        stopChild h
-        modifyMem h (\m -> m { mmByHand = new /= HelpOff, mmUnreachable = False })
+        unless off $ halt h
+        modifyMem h (\m -> m { mmByHand = not off, mmUnreachable = False })
     pure saved
 
 stateNow :: Helping -> IO HelpState
@@ -402,15 +478,17 @@ stateNow h = openStore h >>= maybe (mmState <$> readIORef (hgMem h)) identitySto
 
 view :: Helping -> IO (HelpAnswer, Progress)
 view h = do
-    state <- stateNow h
+    stored <- stateNow h
     child <- helperState (hgHelper h)
     mem <- readIORef (hgMem h)
+    private <- readIORef (cfgRelayOnly (hgConfig h))
+    let state = offFor mem stored
     offline <- readIORef (cfgOffline (hgConfig h))
     now <- enNow (hgEnv h)
     let net = mmNet mem >>= (`netOf` state)
         unreachable = mmUnreachable mem || maybe False (triedToday now) net
         progress
-            | not (helpingWanted state) || offline = ProgressOff
+            | not (helpingWanted state) || offline || private = ProgressOff
             | unreachable = Unreachable
             | otherwise = childProgress child
     pure (hpAnswer state, progress)
@@ -426,9 +504,10 @@ childProgress = \case
 
 entryCode :: Helping -> IO (Maybe String)
 entryCode h = do
-    state <- stateNow h
+    stored <- stateNow h
     mem <- readIORef (hgMem h)
-    let key = mfilter (const (hpAnswer state == HelpCode)) (mmNet mem >>= (`netOf` state) >>= hnWorks)
+    let state = offFor mem stored
+        key = mfilter (const (hpAnswer state == HelpCode)) (mmNet mem >>= (`netOf` state) >>= hnWorks)
     maybe (pure Nothing) codeFor key
   where
     codeFor k = keysOf (nkSecret k) >>= \case

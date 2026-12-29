@@ -81,7 +81,10 @@ unlessPrivate st act = readIORef (cfgRelayOnly (asConfig st)) >>= \private ->
 setAnswer :: AppState -> HelpControl -> HelpAnswer -> IO () -> IO ()
 setAnswer st control new next = do
     saved <- hcAnswer control new
-    if saved then next else setStatus st "Helping others needs a saved identity"
+    if saved then next else setStatus st (unsaved new)
+  where
+    unsaved HelpOff = "Helping others is off now, but this could not be saved"
+    unsaved _ = "Helping others needs a saved identity"
 
 openHelpAdvanced :: AppState -> IO () -> IO ()
 openHelpAdvanced st reopen = readIORef (cfgHelp (asConfig st)) >>= mapM_ (\control -> do

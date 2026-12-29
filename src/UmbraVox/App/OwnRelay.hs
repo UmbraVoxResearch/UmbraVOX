@@ -33,7 +33,7 @@ import Data.Word (Word64)
 import qualified Network.Socket as NS
 
 import UmbraVox.App.Config (AppConfig(..), BootstrapRun(..), PathMode(..))
-import UmbraVox.App.HelperProcess (helperKeys)
+import UmbraVox.App.HelperProcess (helperKeys, storedHelperKeys)
 import UmbraVox.App.OwnRelayRules
 import UmbraVox.App.RelayPick
 import UmbraVox.App.Relays (publicAddressOf, settingsNameRelay, settingsRelayKeys)
@@ -47,22 +47,25 @@ import UmbraVox.Identity.Store
     (IdentityStore, StoredContact(..), identityStoreChangeRelays, identityStoreContacts, identityStoreRelays)
 import UmbraVox.Network.BootstrapPeers (Resolver, systemResolver)
 import UmbraVox.Network.LiveRelay.Client (RelayError)
-import UmbraVox.Network.LiveRelay.Protocol (HelperEntry, RelayEntry(..))
+import UmbraVox.Network.LiveRelay.Protocol (HelperEntry(..), RelayEntry(..))
 
 -- | What the decisions ask of the computer.
 data Probe = Probe
     { prResolve    :: Resolver
     , prHasNetwork :: IO Bool
-    , prOwnKeys    :: IO [ByteString]  -- ^ 'ownRelayKeys'
+    , prOwnKeys    :: IO [ByteString]  -- ^ besides those of the store ('ownKeys')
     }
 
 systemProbe :: Probe
-systemProbe = Probe systemResolver systemHasNetwork ownRelayKeys
+systemProbe = Probe systemResolver systemHasNetwork helperKeys
 
--- | The relay keys of this app itself, which are never drawn.  The one place
--- that names them: those of the helpers it started.
-ownRelayKeys :: IO [ByteString]
-ownRelayKeys = helperKeys
+-- | The relay keys of this app itself, which are never drawn or named: those
+-- of the helpers it started and those the open store holds.
+ownRelayKeys :: AppConfig -> IO [ByteString]
+ownRelayKeys cfg = readIORef (cfgIdentityStore cfg) >>= maybe helperKeys storedHelperKeys
+
+ownKeys :: Probe -> IdentityStore -> IO [ByteString]
+ownKeys probe store = (++) <$> prOwnKeys probe <*> storedHelperKeys store
 
 -- | Whether there is a route to a public address.  A UDP connect sends
 -- nothing.  The addresses are documentation addresses.
@@ -80,12 +83,15 @@ nowSeconds = floor <$> getPOSIXTime
 withStore :: AppConfig -> (IdentityStore -> IO ()) -> IO ()
 withStore cfg act = readIORef (cfgIdentityStore cfg) >>= mapM_ act
 
--- | Apply @f@ and write, when the difference is worth it.
+-- | Apply @f@ and write, when the difference is worth it.  A relay that is
+-- this app itself is taken out with any change.
 change :: AppConfig -> IdentityStore -> (RelayState -> RelayState) -> IO Bool
 change cfg store f = do
+    own <- storedHelperKeys store
     old <- identityStoreRelays store
-    if not (worthSaving old (f old)) then pure True else
-        identityStoreChangeRelays store f >>= \case
+    let new s = foldr removeRelay (f s) own
+    if not (worthSaving old (new old)) then pure True else
+        identityStoreChangeRelays store new >>= \case
             Right () -> pure True
             Left e -> logEvent cfg "relay.state.not_saved" [("reason", show e)] >> pure False
 
@@ -112,7 +118,7 @@ refreshOwnRelayWith probe cfg = withStore cfg $ \store -> do
     dice <- newDice
     choose <- mayChoose cfg
     st <- identityStoreRelays store
-    own <- prOwnKeys probe
+    own <- ownKeys probe store
     first <- roundFor cfg (Round (Env now own (const Nothing)) dice hints choose) st
     -- Names are looked up only when a relay is about to be drawn or the
     -- standby changes.
@@ -186,9 +192,11 @@ noteHelpers :: AppConfig -> RelayEntry -> [HelperEntry] -> IO ()
 noteHelpers cfg teller entries = withStore cfg $ \store -> do
     now <- nowSeconds
     chosen <- settingsRelayKeys cfg
-    let hints st = helperHints (helperSource chosen st (reKey teller)) teller entries
-        note st = hearAnswer now (reKey teller) (answerOrder entries (hints st)) st
-    unless (null entries) $ () <$ change cfg store note
+    own <- storedHelperKeys store
+    let others = filter ((`notElem` own) . heRelayKey) entries
+        hints st = helperHints (helperSource chosen st (reKey teller)) teller others
+        note st = hearAnswer now (reKey teller) (answerOrder others (hints st)) st
+    unless (null others) $ () <$ change cfg store note
 
 noteRelayReached :: AppConfig -> ByteString -> IO ()
 noteRelayReached cfg key = withStore cfg $ \store -> do
@@ -217,7 +225,7 @@ noteRelayFailedWith probe cfg key e =
         failedNow probe cfg store key
         now <- nowSeconds
         st <- identityStoreRelays store
-        own <- prOwnKeys probe
+        own <- ownKeys probe store
         when (unansweredDue (Env now own (const Nothing)) st || away /= waAway (rsWatch st)) $
             readIORef (cfgRelayThread cfg) >>= mapM_ (\(_, nudge) -> void (tryPutMVar nudge ()))
 
@@ -238,7 +246,7 @@ takeEntryText cfg raw = entryCodeFromText raw >>= \case
         Nothing -> pure CodeNotSaved
         Just store -> do
             now <- nowSeconds
-            own <- ownRelayKeys
+            own <- ownRelayKeys cfg
             (result, _) <- takeCode now own code <$> identityStoreRelays store
             case result of
                 CodeTaken _ _ -> do

@@ -263,9 +263,19 @@ in Settings that opens it (step 6). Several restarts within an hour can use up t
 "cannot be reached" for a while.
 Part E (helpers know helpers: `Runtime/HelperProve.hs`; L22-36, L22-37 in `App/{HelpRules,RelayPick}.hs`) is **on `main`**: build
 without warnings, 8 affected suites, the six fast checks and the Go tests passed. A helper learns of new relays to name only at its
-next start. Part F: `./uv vm testnet all-servers-gone` (one server; 8 to 9 hours) is written and has **not been run yet**; it is
-the next lab job. Then G (router opening). Step 3: the proxy is drafted and reviewed, not compiled, local:
-`build/test-tmp/step3/proxy/` with `notes.md`.
+next start. Part F: `./uv vm testnet all-servers-gone` (one server; 8 to 9 hours) is written and has **never been completed**: a run on
+3f9af1be was stopped on purpose after about 30 minutes, without a failure so far (it had shown that the helper starts from the
+installed package), because the fixes below replaced the code under test. It runs after step 3 and the renewal are in.
+
+**Fixes of the step 2 code review are on `main`** (threat model A133 to A140): build without warnings, 16 affected suites and the six
+fast checks passed. The relay section of payload 13 has one byte more per run (`rnDays`): a store written by a build between
+691a58a8 and 3f9af1be may be refused (that format was never given out); 12 and older are read. Not run on them: the full `./uv test`,
+the strict profile, the lab. Then G (router opening).
+
+**Next: step 3 (proxy) and the post-quantum renewal, compiled together.** Drafts, reviewed, not compiled, local:
+`build/test-tmp/step3/combined/new/` (proxy and Q2 to Q4 merged), notes in `step3/proxy/notes.md` and `pq/q2/notes.md`, the Go
+oracle in `pq/q1/`. Before it can pass: make `test/vectors/pq-ratchet.json` with the oracle in the VM. The two F* specifications
+need the owner's approval first.
 
 Open of A1 to A3: no test times the 3 s bound on Lock and Quit; a relay names no helpers unless `relay_helpers` is set.
 

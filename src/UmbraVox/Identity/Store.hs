@@ -69,8 +69,8 @@
 -- 12: version 11 with the longer relay section (standby, claimed addresses).
 -- Every save wrote version 12.
 -- 13: version 12 with the helping section ('UmbraVox.Identity.HelpStore')
--- after the relay section.  Every save writes version 13; older versions
--- open with no helping state.
+-- after the relay section, whose runs count days.  Every save writes
+-- version 13; older versions open with no helping state.
 -- Migration (FINISH-PRODUCTION-MVP.md section 8): a contact of version 7 or
 -- older that is verified becomes accepted and verified (verification was
 -- only ever done on a mutual invitation (then) or an explicitly accepted
@@ -233,7 +233,8 @@ import UmbraVox.App.RelayPick (RelayState, emptyRelayState, relayStateValid)
 import UmbraVox.App.HelpRules (HelpState, emptyHelpState, helpStateValid)
 import UmbraVox.Identity.HelpStore (decodeHelpState, encodeHelpState)
 import UmbraVox.Identity.RelayStore
-    (decodeRelayState, decodeRelayStateV11, encodeRelayState, encodeRelayStateV11)
+    ( decodeRelayState, decodeRelayStateV11, decodeRelayStateV12, encodeRelayState, encodeRelayStateV11
+    , encodeRelayStateV12 )
 import qualified Data.Map.Strict as Map
 import Data.Word (Word8, Word16, Word32)
 import System.Directory
@@ -723,7 +724,7 @@ encodeStorePayloadV13 identity contacts mDHT settings blocked token cards relays
 encodeStorePayloadV12, encodeStorePayloadV11
     :: IdentityKey -> [StoredContact] -> Maybe ByteString -> Map.Map String ByteString
     -> [BlockedKey] -> ByteString -> [OwnCard] -> RelayState -> BootstrapState -> IO (Maybe ByteString)
-encodeStorePayloadV12 = encodeRelaysPayload pairPayloadVersion encodeRelayState
+encodeStorePayloadV12 = encodeRelaysPayload pairPayloadVersion encodeRelayStateV12
 -- | The former layout, for the tests of reading it.
 encodeStorePayloadV11 = encodeRelaysPayload relaysPayloadVersion encodeRelayStateV11
 
@@ -922,7 +923,10 @@ cardsAndRelays version token section
         (\(cards, rest) -> (cards, (emptyRelayState, emptyHelpState), rest)) <$> decodeCards token section
     | otherwise = do
         (cards, rest) <- decodeCardsV11 token section
-        let readRelays = if version < pairPayloadVersion then decodeRelayStateV11 else decodeRelayState
+        let readRelays
+                | version < pairPayloadVersion = decodeRelayStateV11
+                | version == pairPayloadVersion = decodeRelayStateV12
+                | otherwise = decodeRelayState
         (relays, afterRelays) <- readRelays rest
         (help, after) <- if version < helpPayloadVersion
             then Just (emptyHelpState, afterRelays)
