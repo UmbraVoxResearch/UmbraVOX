@@ -54,7 +54,7 @@ import UmbraVox.Protocol.ControlPayload
     , isKeepAlivePing, isKeepAlivePong, keepAlivePongPayload )
 import GHC.Clock (getMonotonicTimeNSec)
 import UmbraVox.App.Delivery
-import UmbraVox.App.KeepSession (noteHeard, noteSession, sessionLost)
+import UmbraVox.App.KeepSession (isKept, noteHeard, noteSession, sessionLost)
 import UmbraVox.App.Startup (acceptPersistentContact, adoptContactName, nudgeRelayRuntime)
 import qualified UmbraVox.Chat.Contacts as Contacts
 import UmbraVox.Chat.Contacts (contactState)
@@ -841,7 +841,7 @@ sessionOver :: AppConfig -> SessionId -> Bool -> IO Bool
 sessionOver cfg sid mayKeep = do
     held <- maybe False (isJust . siTransport) . Map.lookup sid <$> readIORef (cfgSessions cfg)
     markSessionOffline cfg sid
-    if mayKeep && held then sessionLost cfg sid else pure False
+    if mayKeep && held then sessionLost cfg sid else isKept cfg sid
 
 -- | Answer a keepalive, in a session of the list only (a request gets
 -- nothing), without holding up the reader.

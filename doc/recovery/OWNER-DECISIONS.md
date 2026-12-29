@@ -228,6 +228,10 @@ The owner tried the app (an old build, 544894a6) and answered prompted questions
 | D25-90 | Any medium: prepared now by a clean connection layer that states speed, message size and sending limits; USB stick with offline delivery, long-range radio (LoRa) later as an experiment. |
 | D25-91 | D25-79 confirmed: no entry code in the program, the package or the source, since the owner's helper may change. People choose helpers by codes from the project page, a friend or a local group. Hidden helpers are not a subject for now. |
 | D25-92 | Whether helpers hand out the application or updates: deferred indefinitely; the owner decides after all work on the project is complete. |
+| D25-93 | The message that asks for help (D25-81) says: "This computer can help others connect. Its internet address will then be public, and others can see when UmbraVOX runs here. A contact might work out that it is yours." |
+| D25-94 | The chats that were open come back by themselves when the user goes online again after Offline. A full lock keeps D25-12. |
+| D25-95 | The question whether to help offers "Help everyone" (set) and "Off". Replaces the three choices of D25-70 and D25-81. Under Advanced: "Help only people I give a code", unlisted, with "Copy entry code" and what it shows to whom. Contacts are never told of the helper by the app. Reason: a helper cannot tell contacts from others. |
+| D25-96 | The message of D25-93 also says: "It does not show your name or your messages. You can change this in Settings. If you switch it off later, others may still remember the address." |
 
 ## Owner amendment — simplified production MVP and every-build distributables (APPROVED 2026-12-18)
 

@@ -13,8 +13,10 @@ Goal, shown in the lab: the first helper is switched off for good, and people go
 - The helper child goes on while the app is locked; Quit, Offline, Off, a proxy and "Delete everything" end it.
 - Router opening is the last part, runs in the child, and waits for the trial on real routers.
 
-**For the owner before part D:** the text of the one message, and "Contacts only": the reviewer advises that such a helper is
-never named to contacts by itself (it would give them the home address); the user copies an entry code and hands it on.
+**Decided by the owner (D25-93, D25-95, D25-96):** the text of the one message; two choices in it, "Help everyone" (set) and "Off";
+under Advanced "Help only people I give a code": unlisted, "Copy entry code", and the text "Anyone who has the code can use this
+computer and sees its internet address; they will know it is yours, and their invitations pass it on. The code stops working when
+your address changes."
 
 ## Parts, in order
 

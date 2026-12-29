@@ -88,7 +88,7 @@ and no helper is known, one dialog offers: enter an entry code, invite directly 
 find people nearby; else it says "Ask somebody who uses UmbraVOX for an invitation or an entry code."
 
 **Everybody helps who can (D25-81).** Nothing is opened or announced on the first day. When the app finds that the computer can
-be reached or can open its router, one message says so, with "Help everyone" set, and "Contacts only" and "Off" beside it;
+be reached or can open its router, one message says so, with "Help everyone" set and "Off" beside it (helping only people one gives a code to is under Advanced);
 people who cannot help are never asked. Limits per address, connection and day; own chats first, then contacts, then everybody
 alike: people who cannot help are not served worse, since many of them sit behind routers they do not control, and a claim to
 help cannot be checked. No token, no ledger. Helping runs as a process of its own without access to the identity store. The same

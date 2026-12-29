@@ -19,7 +19,7 @@ import UmbraVox.Network.TransportClass (AnyTransport(..), anyClose)
 runTests :: IO Bool
 runTests = do
     results <- sequence
-        [ testMessages, testConnect, testPark, testFixed, testHelpers, testFirst, testPrologue ]
+        [ testMessages, testConnect, testPark, testFixed, testHelpers, testReach, testFirst, testPrologue ]
     pure (and results)
 
 rid, token, key :: BS.ByteString
@@ -93,6 +93,20 @@ testHelpers = do
     c <- assertEq "at most 16 entries" True (rejected [withCount 17 (replicate 17 entry)])
     d <- assertEq "port 0 refused" True (rejected [noPort])
     pure (a && b && c && d)
+
+testReach :: IO Bool
+testReach = do
+    let v4 = BS.pack [198, 51, 100, 4]
+        msgs = [ Reach True 7855, Reach False 0, Reach True 65535, Reached Nothing
+               , Reached (Just v4), Reached (Just (BS.replicate 16 0x20)) ]
+    a <- assertEq "REACH and its answer round-trip" [] (filter (not . roundTrips) msgs)
+    b <- assertEq "REACH bytes" (BS.pack [0x04, 1, 0x1e, 0xaf]) (encodeRelayMsg (Reach True 7855))
+    c <- assertEq "malformed REACH and answers rejected" True (rejected
+        [ BS.pack [0x04, 1, 0], BS.pack [0x04, 2, 0, 1], BS.pack [0x04, 1, 0, 1, 0]
+        , BS.pack [0x85], BS.pack [0x85, 0], BS.pack [0x85, 0, 4], BS.pack [0x85, 0, 0, 0]
+        , BS.pack [0x85, 2, 0], BS.pack [0x85, 1, 0], BS.pack [0x85, 1, 4, 1, 2, 3]
+        , BS.pack [0x85, 1, 5, 1, 2, 3, 4, 5], BS.pack [0x85, 1, 4, 1, 2, 3, 4, 5] ])
+    pure (a && b && c)
 
 testFirst :: IO Bool
 testFirst = do

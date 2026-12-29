@@ -264,10 +264,12 @@ Everything here is STEP 3, except the relay program itself, which EXISTS.
             or its router answers a request to open a port.
             (Finding this out needs a helper to try a connection back: OPEN, F16.)
  one message, once:
-            "UmbraVOX has no servers. Your app can help others connect.
-             Strangers' apps will then see that UmbraVOX runs at your internet
-             address, never your name or messages.
-             (o) Help everyone   ( ) Contacts only   ( ) Off"
+            "This computer can help others connect. Its internet address will
+             then be public, and others can see when UmbraVOX runs here. A
+             contact might work out that it is yours. It does not show your
+             name or your messages. You can change this in Settings. If you
+             switch it off later, others may still remember the address.
+             (o) Help everyone   ( ) Off"
 ```
 
 People whose computer cannot help (most, behind routers they do not control) are never asked.

@@ -518,8 +518,9 @@ reads it again.
   about every minute and a quarter, so a connection that has died is noticed.
   Messages are not sent while it is away: your text stays in the box. Nothing is
   tried after a full lock, after you quit, or for a contact you removed or
-  blocked, and nothing while you are offline. A chat closed by a full lock or by
-  going offline does not come back by itself: use **Reconnect**.
+  blocked, and nothing while you are offline. The chats that were open
+  come back when you go online again. A chat closed by a full lock does not:
+  use **Reconnect**.
 - **Block** (same place, or on a request): removes them and refuses this
   identity until you unblock it. **Unblock**: F4, **Blocked Contacts**. It
   does not bring back the contact.
@@ -787,7 +788,7 @@ firewall or provider may keep records of their own.
 | "Weak: ..." when you choose a passphrase | It can be guessed from a copy of the store file. Choose **No** and type a longer one, or let the app make one. |
 | "WARNING: the passphrase in the passphrase file is weak" | Change it in the app (F2, Settings, Security, **p**) and then in the file. |
 | "No conversation: press Ctrl+N" | Choose a conversation first. |
-| "Session offline: reconnect first" | If the chat says "[Reconnecting...]" or "[Waiting for ...]", wait. Else open it again (F4, Reconnect Contacts). |
+| "Session offline: reconnect first" | If the chat says "[Reconnecting...]" or "[Waiting for ...]", wait. If it says "[You are offline]", go online (F5, then **o**). Else open it again (F4, Reconnect Contacts). |
 | "Request pending: not accepted yet" | They have not accepted you. Wait or send again. |
 | "Not confirmed yet by their app. They may be offline." and a half dot | Nothing came back for 30 seconds after your message. Wait, or ask them another way. You can keep writing. |
 | "... cannot be reached" (in the empty chat pane, or as a box with **Try again**) | Try again when they are online. Their app may be closed or fully locked, or their address or identity changed. A new card from the same identity offers **Update addresses**; if it does not, check with them by voice or in person. |

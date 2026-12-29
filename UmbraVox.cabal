@@ -225,7 +225,10 @@ library
       UmbraVox.Network.LiveRelay.Meeting
       UmbraVox.Network.LiveRelay.Places
       UmbraVox.Network.LiveRelay.Protocol
+      UmbraVox.Network.LiveRelay.Reach
       UmbraVox.Network.LiveRelay.Server
+      UmbraVox.Network.LiveRelay.Spend
+      UmbraVox.Network.DialBack
       UmbraVox.Network.LocalNet
       UmbraVox.Network.MDNS
       UmbraVox.Network.Presence
@@ -864,6 +867,7 @@ test-suite umbravox-test
     Test.Network.CardReach
     Test.Network.LiveRelay
     Test.Network.LiveRelayLimits
+    Test.Network.RelayReach
     Test.Network.RelayCodec
     Test.Network.RelayClose
     Test.Network.RelayMeeting

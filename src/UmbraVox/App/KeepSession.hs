@@ -21,6 +21,8 @@ module UmbraVox.App.KeepSession
     , noteSession
     , noteHeard
     , sessionLost
+    , keepOffline
+    , isKept
       -- * The thread
     , startKeeper
     , stopKeeper
@@ -141,6 +143,9 @@ waitingLine name = "[Waiting for " ++ name ++ " to be online]"
 pausedLine :: String
 pausedLine = "[Peer disconnected]"
 
+offLine :: String
+offLine = "[You are offline]"
+
 ------------------------------------------------------------------------
 -- Told by the session code
 ------------------------------------------------------------------------
@@ -178,6 +183,15 @@ sessionLost cfg sid = do
     case peer of
         Just fp | kbRunning table && not request -> takeOver cfg sid fp
         _ -> pure False
+
+-- | The user went offline: the chats that this ended come back once online.
+-- Called with the sessions taken from the list, before they are closed.
+keepOffline :: AppConfig -> [SessionId] -> IO ()
+keepOffline cfg = mapM_ (sessionLost cfg)
+
+-- | Whether the keeper already has this ended session.
+isKept :: AppConfig -> SessionId -> IO Bool
+isKept cfg sid = Map.member sid . kbGone <$> readIORef (cfgKeep cfg)
 
 takeOver :: AppConfig -> SessionId -> ByteString -> IO Bool
 takeOver cfg sid fp = do
@@ -374,7 +388,7 @@ moveRow cfg fp old new = do
 -- | A state line of an earlier loss.
 keeperLine :: HistoryEntry -> Bool
 keeperLine e = heAuthor e == ByNote
-    && (heText e == reconnectingLine || "[Waiting for " `isPrefixOf` heText e)
+    && (heText e `elem` [reconnectingLine, offLine] || "[Waiting for " `isPrefixOf` heText e)
 
 -- | The note with this text: never a message somebody wrote.
 isNote :: String -> HistoryEntry -> Bool
@@ -397,7 +411,7 @@ follow k fp plan = do
         Stop -> do
             setLine cfg fp plan pausedLine
             withTable cfg $ \t -> t { kbPlans = Map.delete fp (kbPlans t) }
-        Pause -> setLine cfg fp plan pausedLine
+        Pause -> setLine cfg fp plan offLine
         Dial -> do
             line <- lineNow k fp plan
             setLine cfg fp plan line

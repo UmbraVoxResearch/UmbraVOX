@@ -75,7 +75,7 @@ No release holds the old protocol, so no version negotiation is planned.
   times is refused for a time, whoever asks.
 - **Limits at R_B:** the many clients of one relay come from one address, so TRANSIT needs a pool of its own, per relay address,
   or R_A's address uses up its 32 places. The inner session has the 10 s first-message bound too.
-- **Policy "Contacts only":** EXTEND only for the keys of contacts who are allowed to park; TRANSIT accepted from anyone, since
+- **Policy "Contacts only"** (dropped by D25-95; a helper cannot tell contacts from others): EXTEND only for the keys of contacts who are allowed to park; TRANSIT accepted from anyone, since
   the id decides, as for CONNECT today.
 - Nothing about an EXTEND is logged or kept beyond counters.
 

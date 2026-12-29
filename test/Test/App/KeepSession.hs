@@ -8,7 +8,7 @@ import Control.Exception (finally)
 import Control.Monad (void)
 import qualified Data.ByteString as BS
 import Data.IORef (atomicModifyIORef', newIORef, readIORef, writeIORef)
-import Data.List (isPrefixOf)
+import Data.List (isInfixOf, isPrefixOf)
 import GHC.Clock (getMonotonicTimeNSec)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (isJust)
@@ -317,7 +317,20 @@ testNotReconnected = do
         ended <- await (elem "[Peer disconnected]" <$> lineTexts si)
         n <- plans a
         assertEq "nothing is dialled while locked" (True, 0) (ended, n)
-    pure (closed && locked)
+    offline <- withSilent short { K.ktAnswer = 60000000 } $ \a si _ -> do
+        let cfg = asConfig (apState a)
+        writeIORef (cfgOffline cfg) True
+        taken <- takeSessions cfg (\_ _ -> True)
+        K.keepOffline cfg (map fst taken)
+        closeTaken "Session closed: offline" taken
+        waits <- await (elem "[You are offline]" <$> lineTexts si)
+        said <- lineTexts si
+        n <- plans a
+        writeIORef (cfgOffline cfg) False
+        back <- await (any (\l -> "[Reconnecting" `isPrefixOf` l || "[Waiting" `isPrefixOf` l) <$> lineTexts si)
+        assertEq "a chat ended by going offline waits, and comes back online" (True, 1, False, True)
+            (waits, n, any ("lost" `isInfixOf`) said, back)
+    pure (closed && locked && offline)
 
 freshDb :: String -> IO AnthonyDB
 freshDb name = do
@@ -388,7 +401,7 @@ testSilentRedial = withSilentAt [InvEndpoint "127.0.0.1" 19579] short $ \a si en
     r2 <- assertEq "they add no line" before after
     r3 <- assertEq "and say nothing elsewhere" ("untouched", Nothing, True) said
     writeIORef (cfgOffline cfg) True
-    paused <- await (elem "[Peer disconnected]" <$> lineTexts si)
+    paused <- await (elem "[You are offline]" <$> lineTexts si)
     idle <- await (not . any plBusy . Map.elems . kbPlans <$> table a)
     at <- tries a
     threadDelay 1500000  -- a window in which nothing may happen

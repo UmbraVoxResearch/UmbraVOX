@@ -184,7 +184,7 @@ testStop = do
         , fmap (either (const True) (const False)) w )
 
 helper :: Int -> HelperEntry
-helper n = HelperEntry (BS.pack [198, 51, 100, fromIntegral n]) 7855 (BS.replicate 32 1) Nothing
+helper n = HelperEntry (BS.pack [198, 51, 100, fromIntegral n]) 7855 (BS.replicate 32 (fromIntegral n)) Nothing
 
 testHelpers :: IO Bool
 testHelpers = do

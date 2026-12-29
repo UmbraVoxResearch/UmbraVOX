@@ -21,6 +21,7 @@ import Test.Network.RelayParkUtil
 import qualified Test.Network.RelayClose as Close
 import qualified Test.Network.RelayCodec as Codec
 import qualified Test.Network.RelayMeeting as Meeting
+import qualified Test.Network.RelayReach as Reach
 import qualified Test.Network.RelayServe as Serve
 import Test.Util (assertEq)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..))
@@ -72,6 +73,7 @@ runTests = do
         , Close.runTests
         , Meeting.runTests
         , Serve.runTests
+        , Reach.runTests
         ]
     pure (and results)
 

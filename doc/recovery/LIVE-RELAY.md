@@ -82,9 +82,25 @@ version, and the app says "Update needed".
 | DATA | `0x10` 1–16384 bytes | circuit data |
 | PUBLISH | `0x03` record (1–2048 bytes) | publish this signed record through your stem (D22-08; NODE-EXCHANGE.md section 4) |
 | PUBLISHED | `0x84` | handed to a stem successor; arrival is not confirmed |
+| REACH | `0x04` flags(1: bit 0 = list me) port(2) | first message of its own connection: dial me back |
+| REACHED | `0x85` result(1) addrLen(1) address | result 1 and the 4 or 16 bytes dialled, else 0 and 0 |
 
-The type bytes `0x04`, `0x05`, `0x85` and `0x86` are kept free. HELPERS_ARE names up to 16 random relays
-of those the relay's operator listed; no program sets that list yet, and the app does not ask yet.
+The type bytes `0x05` and `0x86` are kept free. HELPERS_ARE names up to 16 relays, mixed from three shares:
+those the relay's operator listed, those listed by REACH (at most 24) and those learnt from other relays (at
+most 24; nothing fills this share yet).
+
+## REACH
+
+A relay asks another to check that it can be reached. It uses its relay key as its Noise static key on that
+connection. The other relay dials the **source address of that connection** and no other, at the port named,
+with a fresh key, and expects the asker's key there. Only then is the answer 1 and, with "list me", the asker
+listed for 75 minutes (it asks again every 30). When a share is full a random entry of that share goes.
+
+- Refused: ports below 1024 and every address that is not public (loopback, private, link-local, carrier NAT,
+  multicast, documentation, reserved; IPv6 outside 2000::/3 and 6to4; the same inside IPv4-mapped IPv6).
+- Every failure, a refused address or a limit included, is answered with the same bytes 5 s after the request.
+- Checks: one at once and 3 an hour per source (IPv4; IPv6 /64), 4 at once and 30 a minute in all.
+- The source is kept for that hour as a keyed tag; a listed address stays for its 75 minutes.
 
 PUBLISH is a first message; the answer is PUBLISHED or REFUSED (protocol: not a fresh, well-signed presence
 record; not allowed: a contacts-only relay, a client it does not park; quota; unavailable: no DHT node, fewer
@@ -111,8 +127,9 @@ entry, with 64 hex digits for the key.
 
 ## Server rules
 
-- **It never dials where a client says.** The one thing that makes it send is
-  PUBLISH: its own DHT node gives the record to a successor it picked itself.
+- **It never dials an address a client names.** Two things make it send:
+  REACH, where it dials the asker's own source address (above), and PUBLISH,
+  where its own DHT node gives the record to a successor it picked itself.
   It stores no record for a client. It keeps the hash of what it published for
   at most 300 s, and for 60 s the time and a tag of the source of each
   publication (not together with the hash); both are swept each second. It logs
@@ -182,6 +199,27 @@ Every limit closes or refuses; none is advisory.
 | circuit idle (no DATA) | 2 h | `rlIdleSeconds` |
 | records published per source address (IPv4; IPv6 /48) per 60 s | 64 | `rlPublishPerSource` |
 | records published for all clients per 60 s | 100 | `rlPublishTotal` |
+| REACH per source / in all | 1 at once, 3 an hour / 4 at once, 30 a minute | `rlReach` |
+| REACH deadline | 5 s | `rlReachDeadlineUs` |
+| a learnt helper stays listed | 75 min | `rlHelperEntrySeconds` |
+
+**A helper on a home line** (`homeRelayLimits`; starting values, to be measured; no program uses them yet).
+What is not named is as above.
+
+| Limit | Home | Field |
+|---|---|---|
+| connections: base / surplus; per address; reserve | 96 / 32; 12 and 20; 4 | `rlPlaces` |
+| parked connections, all | 64 | `rlParkedTotal` |
+| circuits, all | 32 | `rlCircuitsTotal` |
+| DATA per circuit | 32 MiB | `rlCircuitBytes` |
+| pace per circuit, both ways | 16 KiB/s, burst 256 KiB | `rlCircuitPace` |
+| pace, all circuits, outgoing | 128 KiB/s, burst 256 KiB | `rlTotalPace` |
+| DATA a day, in and out; of one source | 1 GiB; 100 MiB | `rlDayBytes` |
+| PUBLISH | refused | `rlPublishPerSource`, `rlPublishTotal` |
+
+From 80 % of a day's bytes no new park or join is taken (for the source, or for all); at 100 % circuits end
+and none is opened until the next day. A day is 86400 s of the process's monotonic clock; the counts are in
+memory only. Only DATA is counted and paced.
 
 The client key is not counted or kept (a client makes a fresh one each time). A source that cannot be told
 apart is one source, "unknown". Two sources can still use up the total; others are refused and try again.
@@ -258,6 +296,7 @@ floods appear (T04 section 11). Neither is implemented.
 | `RelayMeeting` | the tables: newest wins, the limits of waiting joins, expiry against accept |
 | `RelayServe` | lost and taken-over connections, late and stalled peers, stopping, HELPERS, refused first messages |
 | `RelayPublish`, `LiveRelayLimits` | publication; the connection places |
+| `RelayReach` | REACH and its failures, the listed helpers, the home caps, pace and day limit |
 
 ## Client tests (`relay-runtime`, real identity stores and TCP)
 

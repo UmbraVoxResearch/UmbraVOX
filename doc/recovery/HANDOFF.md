@@ -252,7 +252,11 @@ Part A (own relay and standby, better list) is **on `main`**: build without warn
 passed. The store payload is version 12; 11 is read. Not tested: the switch to the standby between machines (on one computer both
 relays are in one network, so there is none), claimed addresses, asking the standby, the notice to open chats: all for the lab of part
 F. Not run on it: the full `./uv test`, the strict profile. The own keys (`ownRelayKeys`) are empty until part C. Part B (REACH and
-limits) is drafted, not compiled, in `build/test-tmp/step2/b/` with `notes.md`. Before part D two questions go to the owner (named in STEP-2.md).
+limits: `Network/DialBack.hs`, `Network/LiveRelay/{Reach,Spend}.hs`) and D25-94 (open chats come back after Offline, `keepOffline`) are
+**on `main`**: build without warnings, 11 affected suites and the six fast checks passed. Nothing asks for REACH yet, and no app runs
+a home helper yet. Parts C (child process) and D (when, whether, question, Connection page) are drafted and not compiled:
+`build/test-tmp/step2/{c,d}/` with `notes.md`. Known: `Identity/BootstrapStore.hs` (test) still expects store version 12 to be refused,
+which has been wrong since part A; corrected with part C. The questions before part D are answered (D25-93 to D25-96).
 
 Open of A1 to A3: no test times the 3 s bound on Lock and Quit; a relay names no helpers unless `relay_helpers` is set.
 

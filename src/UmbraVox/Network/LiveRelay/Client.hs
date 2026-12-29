@@ -26,6 +26,9 @@ module UmbraVox.Network.LiveRelay.Client
     , relayAccept
     , relayJoin
     , RelayCircuit
+      -- * REACH
+    , relayReach
+    , relayProves
       -- * Publishing
     , relayPublish
     , relayResponseTimeoutUs
@@ -44,6 +47,7 @@ import qualified Data.ByteString as BS
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (isNothing)
+import Data.Word (Word16)
 import GHC.Clock (getMonotonicTime)
 import System.IO.Unsafe (unsafePerformIO)
 import System.Timeout (timeout)
@@ -57,7 +61,7 @@ import UmbraVox.Network.LiveRelay.Circuit (RelayCircuit, circuitOf)
 import UmbraVox.Network.LiveRelay.Protocol
 import UmbraVox.Network.Noise (noiseHandshakeInitiatorWhyWith)
 import UmbraVox.Network.Transport (connectWithTimeoutUs)
-import UmbraVox.Network.TransportClass (AnyTransport(..), anyClose)
+import UmbraVox.Network.TransportClass (AnyTransport(..), anyClose, anyRefuse)
 
 -- | Why a relay operation failed.
 data RelayError
@@ -293,6 +297,41 @@ relayJoin entry ids
     | isNothing (decodeRelayMsg (encodeRelayMsg (Connect ids)))
       || any ((/= ridLen) . BS.length) ids = pure (Left RelayProtocolError)
     | otherwise = toCircuit relayJoinTimeoutUs entry (Connect ids)
+
+------------------------------------------------------------------------
+-- REACH
+------------------------------------------------------------------------
+
+-- | Ask a relay to dial @port@ at the address this connection comes from and
+-- expect @keys@ there; with @listMe@ it also lists us in HELPERS_ARE.  The
+-- answer is that address, or 'Nothing' when the check failed.
+relayReach :: RelayEntry -> (ByteString, ByteString) -> Bool -> Word16
+           -> IO (Either RelayError (Maybe ByteString))
+relayReach entry keys listMe port = openRelay entry keys >>= \case
+    Left e -> pure (Left e)
+    Right ch -> do
+        answer <- ask ch `finally` closeChannel ch
+        pure $ case answer of
+            Just (Reached found) -> Right found
+            other -> Left (refusal other)
+  where
+    ask ch = do
+        sent <- sendFirstMsg ch (Reach listMe port)
+        if sent then maybe Nothing id <$> timeout relayResponseTimeoutUs (recvMsg ch) else pure Nothing
+
+-- | Whether the relay of @entry@ answers there and holds its key: a handshake
+-- with a fresh key, nothing sent after it.
+relayProves :: RelayEntry -> IO Bool
+relayProves entry = do
+    fresh <- genNodeIdentity
+    bracket
+        (connectWithTimeoutUs relayResponseTimeoutUs (reHost entry) (rePort entry))
+        -- Shut down before closing: a silent peer must not hold the answer.
+        (anyRefuse . AnyTransport)
+        (\tcp -> either (const False) (const True) <$> noiseHandshakeInitiatorWhyWith relayPrologue
+            (niSecret fresh) (niPublic fresh) (reKey entry) trust (AnyTransport tcp))
+  where
+    trust k = pure (constantEq k (reKey entry))
 
 ------------------------------------------------------------------------
 -- Publishing

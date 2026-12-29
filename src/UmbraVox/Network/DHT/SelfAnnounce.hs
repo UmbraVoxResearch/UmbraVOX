@@ -36,18 +36,15 @@ module UmbraVox.Network.DHT.SelfAnnounce
     , announceRetrySeconds
     ) where
 
-import Control.Concurrent (MVar, newMVar, threadDelay, withMVar)
+import Control.Concurrent (MVar, newMVar, withMVar)
 import Control.Exception (SomeException, finally, try)
 import Control.Monad (filterM, unless, when)
 import qualified Data.ByteString as BS
 import Data.IORef
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
-import Data.List (delete, intercalate)
-import Data.Word (Word8, Word64)
-import GHC.Clock (getMonotonicTimeNSec)
-import Numeric (showHex)
-import System.Timeout (timeout)
+import Data.List (delete)
+import Data.Word (Word64)
 
 import UmbraVox.App.Defaults (defaultDHTPort)
 import UmbraVox.Network.DHT.Lookup (SendRPC)
@@ -56,9 +53,11 @@ import UmbraVox.Network.DHT.Netgroup
 import UmbraVox.Network.DHT.NodeExchange (addressHost, isDialable, randomSample)
 import UmbraVox.Network.DHT.RoutingTable
     (InsertResult(..), RoutingTable(..), insertNode, isConnected, lookupNode)
-import UmbraVox.Network.DHT.RPC (decodeObservedAddr, observedAddrV4)
+import UmbraVox.Network.DHT.RPC (decodeObservedAddr)
 import UmbraVox.Network.DHT.Stem (dialableNodes)
 import UmbraVox.Network.DHT.Types
+import UmbraVox.Network.DialBack
+import UmbraVox.Protocol.Encoding (renderHostPort)
 
 -- | The bounds of the checks (T01/T03 values for later review).
 data AnnounceLimits = AnnounceLimits
@@ -80,7 +79,7 @@ defaultAnnounceLimits = AnnounceLimits
 -- | A port a node may be asked to dial: not a system port, except the
 -- default DHT port.
 announcePortOk :: Int -> Bool
-announcePortOk p = (p >= 1024 && p <= 65535) || p == defaultDHTPort
+announcePortOk p = userPortOk p || p == defaultDHTPort
 
 -- | Checks made (time, source network, node), checks under way and the
 -- nodes listed by announcement.
@@ -134,10 +133,10 @@ handleAnnounce
 handleAnnounce an rt mKey mObserved port now = do
     mDial <- readIORef (anDial an)
     case (mDial, mKey, mObserved >>= decodeObservedAddr) of
-        (Just dial, Just key, Just (family, raw))
+        (Just dial, Just key, Just (_, raw))
             | announcePortOk port, Just net <- netgroupOfAddress raw -> do
                 nid <- deriveNodeId key
-                let node = DHTNode nid key (hostPort family raw port) now Nothing
+                let node = DHTNode nid key (renderHostPort (rawHost raw) port) now Nothing
                 ok <- isDialable node
                 hidden <- if isLocalNetwork net then knowsPublicNode an rt else pure False
                 admitted <- if ok && not hidden then admitCheck an rt net nid now else pure False
@@ -156,10 +155,12 @@ admit lim net nid now ledger
     within span' (t, _, _) = now < t + span'
     recent = filter (within (max (alNetworkWindow lim) (max (alGlobalWindow lim) (alPerNode lim)))) (ldChecks ledger)
     pruned = ledger { ldChecks = recent }
-    allowed = length (ldInFlight ledger) < alInFlight lim
+    bounds = CheckBounds
+        { cbSourceAtOnce = maxBound, cbPerSource = alPerNetwork lim, cbSourceSeconds = alNetworkWindow lim
+        , cbAtOnce = alInFlight lim, cbInAll = alGlobal lim, cbInAllSeconds = alGlobalWindow lim }
+    past = [ (t, (n, i)) | (t, n, i) <- recent ]
+    allowed = roomForCheck bounds now past (ldInFlight ledger) ((== net) . fst)
         && othersOfNetwork net nid ledger < alListedPerNetwork lim
-        && length (filter (\c@(_, n, _) -> n == net && within (alNetworkWindow lim) c) recent) < alPerNetwork lim
-        && length (filter (within (alGlobalWindow lim)) recent) < alGlobal lim
         && not (any (\c@(_, _, i) -> i == nid && within (alPerNode lim) c) recent)
 
 -- | The nodes of a network listed or under check, @nid@ itself not counted.
@@ -178,41 +179,19 @@ admitCheck an rt net nid now = withMVar (anLock an) $ \_ -> do
     atomicModifyIORef' (anLedger an) $ \l ->
         admit (anLimits an) net nid now l { ldListed = foldr Map.delete (ldListed l) gone }
 
--- | Dial back and list; a failure is answered at the deadline, so its kind
--- (refused, silent, another node) cannot be told from the time.
+-- | Dial back and list ('provedWithin').
 checkAndList
     :: Announcer -> RoutingTable -> (DHTNode -> IO Bool) -> Netgroup -> DHTNode -> IO AnnounceAnswer
 checkAndList an rt dial net node = do
-    let deadline = alDeadlineUs (anLimits an)
-    start <- getMonotonicTimeNSec
-    r <- timeout deadline (try (dial node))
-    case r :: Maybe (Either SomeException Bool) of
-        Just (Right True) -> do
-            listed <- withMVar (anLock an) $ \_ -> do
-                res <- insertNode rt node
-                let kept = res == Inserted || res == Updated
-                when kept $ atomicModifyIORef' (anLedger an)
-                    (\l -> (l { ldListed = Map.insert (dhtNodeId node) net (ldListed l) }, ()))
-                pure kept
-            pure (if listed then AnnounceListed else AnnounceRefused)
-        _ -> do
-            end <- getMonotonicTimeNSec
-            let spent = fromIntegral ((end - start) `div` 1000)
-            threadDelay (max 0 (deadline - spent))
-            pure AnnounceUnreachable
-
--- | @a.b.c.d:port@ or @[v6]:port@.
-hostPort :: Word8 -> BS.ByteString -> Int -> String
-hostPort family raw port
-    | BS.length raw == 16, BS.take 12 raw == BS.replicate 10 0 <> BS.pack [0xff, 0xff] =
-        hostPort observedAddrV4 (BS.drop 12 raw) port
-    | family == observedAddrV4 = intercalate "." (map show (BS.unpack raw)) ++ ":" ++ show port
-    | otherwise = "[" ++ drop 1 (concatMap (\w -> ':' : showHex w "") (words16 raw)) ++ "]:" ++ show port
-  where
-    words16 s
-        | BS.length s < 2 = []
-        | otherwise = (fromIntegral (BS.index s 0) * 256 + fromIntegral (BS.index s 1) :: Int)
-            : words16 (BS.drop 2 s)
+    proved <- provedWithin (alDeadlineUs (anLimits an)) (dial node)
+    if not proved then pure AnnounceUnreachable else do
+        listed <- withMVar (anLock an) $ \_ -> do
+            res <- insertNode rt node
+            let kept = res == Inserted || res == Updated
+            when kept $ atomicModifyIORef' (anLedger an)
+                (\l -> (l { ldListed = Map.insert (dhtNodeId node) net (ldListed l) }, ()))
+            pure kept
+        pure (if listed then AnnounceListed else AnnounceRefused)
 
 ------------------------------------------------------------------------
 -- The announcing client

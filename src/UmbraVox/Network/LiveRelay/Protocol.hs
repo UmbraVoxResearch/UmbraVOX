@@ -23,6 +23,9 @@
 -- > ACCEPT    0x07 || token(16)        first message of a second connection
 -- > CONNECTED 0x82                     to both sides: the circuit is open
 -- > PING      0x08      PONG 0x88      on the parked connection
+-- > REACH     0x04 || flags(1: bit 0 = list me) || BE16 port
+-- > REACHED   0x85 || result(1) || addrLen(1) || address
+-- >           result 1 with 4 or 16 bytes, else result 0 and length 0
 -- > HELPERS   0x09                     ask for other relays
 -- > HELPERS_ARE 0x89 || n(1) || entry x n   n <= 16
 -- >   entry = addrLen(1: 4 or 16) || address || BE16 port || relayKey(32)
@@ -122,6 +125,8 @@ data RelayMsg
     | Pong
     | Helpers
     | HelpersAre ![HelperEntry]
+    | Reach !Bool !Word16   -- ^ list me; the port to dial
+    | Reached !(Maybe ByteString) -- ^ the address dialled; 'Nothing' for any failure
     deriving stock (Eq, Show)
 
 -- | One relay named in HELPERS_ARE.
@@ -170,6 +175,10 @@ encodeRelayMsg m = case m of
     Helpers      -> BS.singleton 0x09
     HelpersAre es ->
         BS.pack [0x89, fromIntegral (length es)] <> BS.concat (map encodeHelper es)
+    Reach listMe port ->
+        BS.pack [0x04, if listMe then 1 else 0, fromIntegral (port `shiftR` 8), fromIntegral port]
+    Reached Nothing -> BS.pack [0x85, 0, 0]
+    Reached (Just a) -> BS.pack [0x85, 1, fromIntegral (BS.length a)] <> a
 
 encodeHelper :: HelperEntry -> ByteString
 encodeHelper e = BS.concat
@@ -194,6 +203,8 @@ decodeRelayMsg bs = case BS.uncons bs of
         0x88 | BS.null rest -> Just Pong
         0x09 | BS.null rest -> Just Helpers
         0x89 -> HelpersAre <$> decodeHelpers rest
+        0x04 -> decodeReach rest
+        0x85 -> Reached <$> decodeReached rest
         0x03 | not (BS.null rest) && BS.length rest <= recordMaxSize -> Just (Publish rest)
         0x84 | BS.null rest -> Just Published
         0x82 | BS.null rest -> Just Connected
@@ -202,6 +213,18 @@ decodeRelayMsg bs = case BS.uncons bs of
              , r <= fromEnum (maxBound :: RefuseReason) -> Just (Refused (toEnum r))
         0x10 | not (BS.null rest) && BS.length rest <= maxDataChunk -> Just (Data rest)
         _ -> Nothing
+
+decodeReach :: ByteString -> Maybe RelayMsg
+decodeReach bs = case BS.unpack bs of
+    [flags, hi, lo] | flags <= 1 ->
+        Just (Reach (flags == 1) (fromIntegral hi * 256 + fromIntegral lo))
+    _ -> Nothing
+
+decodeReached :: ByteString -> Maybe (Maybe ByteString)
+decodeReached bs = case BS.unpack (BS.take 2 bs) of
+    [0, 0] | BS.length bs == 2 -> Just Nothing
+    [1, n] | n == 4 || n == 16, BS.length bs == 2 + fromIntegral n -> Just (Just (BS.drop 2 bs))
+    _ -> Nothing
 
 decodeConnect :: ByteString -> Maybe [ByteString]
 decodeConnect bs

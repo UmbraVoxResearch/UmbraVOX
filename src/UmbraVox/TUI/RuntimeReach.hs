@@ -53,6 +53,7 @@ import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 
 import UmbraVox.Network.LookupCache (clearLookupCache)
+import UmbraVox.App.KeepSession (keepOffline)
 import UmbraVox.App.Nearby (nearbyRemaining, startNearbyRequests, stopNearbyRequests)
 import UmbraVox.App.Relays (hasRelay)
 import UmbraVox.App.RuntimeLog (logEvent)
@@ -282,7 +283,8 @@ togglePathMode st = do
 
 -- | Go offline (owner decision 2026-12-18, "Slider review findings" 4):
 -- every session closed, no listener, no dial, no relay, DHT and LAN paused.
--- For this run only; the switches keep their values for 'goOnline'.
+-- For this run only; the switches keep their values for 'goOnline', and the
+-- open chats come back then ('keepOffline').
 goOffline :: AppState -> IO ()
 goOffline st = do
     let cfg = asConfig st
@@ -297,11 +299,12 @@ goOffline st = do
     _ <- syncListener st "offline"
     _ <- stopRelayRuntime cfg
     taken <- takeSessions cfg (\_ _ -> True)
+    keepOffline cfg (map fst taken)
     closeTaken "Session closed: offline" taken
     _ <- closeAllRequests cfg
     logEvent cfg "settings.offline" [("closed", show (length taken))]
     status st ("Offline: " ++ show (length taken)
-        ++ " session(s) closed; no listener, no connection, no relay; DHT and LAN paused")
+        ++ " session(s) closed until you are online; no listener, no connection, no relay; DHT and LAN paused")
 
 -- | Back online: the listener, DHT, LAN and relays as the settings and the
 -- switches allow.
