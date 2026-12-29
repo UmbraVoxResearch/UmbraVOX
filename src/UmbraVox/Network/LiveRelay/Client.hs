@@ -247,8 +247,11 @@ parkMessage park watch events msg = case msg of
     Incoming rid token -> incoming park events rid token >> pure Nothing
     Pong -> pure Nothing
     HelpersAre entries -> peHelpers events entries >> pure Nothing
-    -- HELPERS asked too soon; the connection stays.
-    Refused RefuseQuota -> pure Nothing
+    -- Before PARKED the list was refused: the relay is full.  After it,
+    -- HELPERS was asked too soon and the connection stays.
+    Refused RefuseQuota -> do
+        held <- readIORef (wtParked watch)
+        pure (if held then Nothing else Just (RelayRefusedWith RefuseQuota))
     Refused why -> pure (Just (RelayRefusedWith why))
     _ -> pure (Just RelayProtocolError)
 

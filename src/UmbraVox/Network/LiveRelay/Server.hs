@@ -35,6 +35,7 @@ module UmbraVox.Network.LiveRelay.Server
     , serveRelayConnection
     , relayCounts
     , relayParkedIds
+    , relayHelpedToday
     , relayPlaces
     , relayThreads
     , relayCloseReasons
@@ -55,7 +56,7 @@ import qualified Data.ByteString.Char8 as C8
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
 import Data.Time.Clock.POSIX (getPOSIXTime)
-import Data.Word (Word16)
+import Data.Word (Word16, Word64)
 import GHC.Clock (getMonotonicTime)
 #ifndef mingw32_HOST_OS
 import Data.Int (Int32)
@@ -104,6 +105,8 @@ data RelayLimits = RelayLimits
     , rlCircuitPace         :: !(Maybe Pace)  -- ^ DATA of one circuit, both ways
     , rlTotalPace           :: !(Maybe Pace)  -- ^ DATA sent in all circuits
     , rlDayBytes            :: !DayBytes      -- ^ DATA a day, in and out
+    , rlSpareDescriptors    :: !Int
+      -- ^ open files left for the rest of the process
     } deriving stock (Eq, Show)
 
 -- | Defaults for text chat (doc/recovery/LIVE-RELAY.md, "Limits").
@@ -134,6 +137,7 @@ defaultRelayLimits = RelayLimits
     , rlCircuitPace         = Nothing
     , rlTotalPace           = Nothing
     , rlDayBytes            = unlimitedDay
+    , rlSpareDescriptors    = spareDescriptors
     }
 
 -- | The limits of a helper on a home line: starting values, to be measured.
@@ -151,6 +155,8 @@ homeRelayLimits = defaultRelayLimits
     , rlCircuitPace         = Just (Pace (16 * 1024) (256 * 1024))
     , rlTotalPace           = Just (Pace (128 * 1024) (256 * 1024))
     , rlDayBytes            = DayBytes (1024 * 1024 * 1024) (100 * 1024 * 1024)
+    -- The helper process has little else open; 256 is a common limit.
+    , rlSpareDescriptors    = 64
     }
 
 -- | Bound on publishing one record: below the client's answer bound.
@@ -212,18 +218,22 @@ data RelayServer = RelayServer
     , rsClock     :: !(IORef (IO Double))  -- ^ seconds, for REACH and spending
     , rsPace      :: !(IORef Bucket)       -- ^ the pace of all circuits
     , rsDay       :: !(IORef DayUse)
+    , rsHelped    :: !(IORef (Word64, Int))  -- ^ (day, circuits opened in it)
     }
 
 -- | A relay.  @helpers@ lists the other relays HELPERS may name.
 newRelayServer :: DHTNodeIdentity -> RelayLimits -> IO [HelperEntry] -> IO RelayServer
 newRelayServer ident limits0 helpers = do
-    places <- fitDescriptors (cbAtOnce (rlReach limits0)) (rlPlaces limits0)
+    -- 'fitPlaces' leaves 'spareDescriptors'; the difference goes with the dials.
+    let other = cbAtOnce (rlReach limits0) + rlSpareDescriptors limits0 - spareDescriptors
+    places <- fitDescriptors other (rlPlaces limits0)
     let limits = limits0 { rlPlaces = places }
     RelayServer ident limits helpers <$> atomically newMeeting
         <*> newTVarIO Map.empty <*> newTVarIO 0 <*> newTVarIO False <*> newTVarIO False
         <*> newTVarIO 0 <*> newTVarIO 0 <*> newTVarIO noPlaces <*> newTVarIO 0
         <*> newTVarIO Map.empty <*> newIORef (pure Nothing) <*> randomBytes 32
         <*> newReach <*> newIORef getMonotonicTime <*> newIORef Nothing <*> newIORef noDayUse
+        <*> newIORef (0, 0)
 
 -- | Say where this relay's DHT node is, asked at each publication; without
 -- one (the default) every publication is refused.
@@ -294,6 +304,21 @@ relayParkedIds rs = atomically (fst <$> meetingCounts (rsMeeting rs))
 -- | (base places taken, surplus places taken), for tests and status.
 relayPlaces :: RelayServer -> IO (Int, Int)
 relayPlaces rs = poolCounts <$> readTVarIO (rsPlaces rs)
+
+-- | Circuits opened today (by the relay's clock), for the helper's report.
+relayHelpedToday :: RelayServer -> IO Int
+relayHelpedToday rs = do
+    today <- relayDay rs
+    (day, n) <- readIORef (rsHelped rs)
+    pure (if day == today then n else 0)
+
+noteHelped :: RelayServer -> IO ()
+noteHelped rs = do
+    today <- relayDay rs
+    atomicModifyIORef' (rsHelped rs) (\(day, n) -> ((today, if day == today then n + 1 else 1), ()))
+
+relayDay :: RelayServer -> IO Word64
+relayDay rs = floor . (/ 86400) <$> relayNow rs
 
 -- | Threads the relay runs: serving ones of the service and the sweeper.
 relayThreads :: RelayServer -> IO Int
@@ -660,7 +685,7 @@ accepted rs me identified w = do
     when both $ do
         mapM_ (limitCircuit lim link . prConn) [other, me]
         given <- atomically (handOver w me { prLink = Just link })
-        when given (forward rs link me other)
+        when given (noteHelped rs >> forward rs link me other)
 
 limitCircuit :: RelayLimits -> Link -> Conn -> IO ()
 limitCircuit lim link conn = do

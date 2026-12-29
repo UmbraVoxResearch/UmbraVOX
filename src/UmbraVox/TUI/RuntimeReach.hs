@@ -53,6 +53,8 @@ import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 
 import UmbraVox.Network.LookupCache (clearLookupCache)
+import UmbraVox.App.HelpControl (HelpControl(..))
+import UmbraVox.App.HelpRules (HelpAnswer(..))
 import UmbraVox.App.KeepSession (keepOffline)
 import UmbraVox.App.Nearby (nearbyRemaining, startNearbyRequests, stopNearbyRequests)
 import UmbraVox.App.Relays (hasRelay)
@@ -131,13 +133,29 @@ applyFromPanel st change what
         status st (pluginUnavailableStatus PluginConnectionModeSelection)
     | otherwise = do
         wasRelayOnly <- readIORef (cfgRelayOnly (asConfig st))
+        helped <- helpingNow (asConfig st)
         r <- change
         (lead, kept) <- stillOn (asConfig st) wasRelayOnly
+        off <- helpingEnded (asConfig st) (helped && not wasRelayOnly)
         status st $ case r of
             Left e -> e
             Right (n, note) -> (if null note then "" else "NOT SAVED: ") ++ lead ++ what
                 ++ (if n > 0 then "; " ++ show n ++ " session(s) closed" else "")
-                ++ kept ++ note
+                ++ kept ++ off ++ note
+
+-- | Whether this computer is set to help others.
+helpingNow :: AppConfig -> IO Bool
+helpingNow cfg = readIORef (cfgHelp cfg) >>= maybe (pure False) (fmap (on . fst) . hcView)
+  where
+    on a = a `elem` [HelpEveryone, HelpCode]
+
+-- | More privacy switches helping off; the words for the status line.
+helpingEnded :: AppConfig -> Bool -> IO String
+helpingEnded cfg helped = do
+    private <- readIORef (cfgRelayOnly cfg)
+    if not (private && helped) then pure "" else do
+        readIORef (cfgHelp cfg) >>= mapM_ (\control -> hcAnswer control HelpOff)
+        pure "; helping others off"
 
 -- | What a change left running, as (words before the change, words after
 -- it).  Relay-only turns the DHT and LAN off; any other change names first
@@ -291,6 +309,7 @@ goOffline st = do
     -- The flag first: every dial, join and registration checks it.
     writeIORef (cfgOffline cfg) True
     _ <- abortDirectDials cfg
+    readIORef (cfgHelp cfg) >>= mapM_ hcEnd
     stopRunningDHT st
     clearLookupCache (cfgLookupCache cfg)
     stopPresenceSync st

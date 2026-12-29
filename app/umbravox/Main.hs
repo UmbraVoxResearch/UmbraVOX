@@ -46,6 +46,7 @@ import UmbraVox.TUI.Terminal (mouseOff)
 import UmbraVox.TUI.RuntimeNetwork
     (dhtBootstrapEntry, inboundPathOpen, startDHTParticipation, startListenerIfNeeded, startPresenceSync)
 import UmbraVox.App.KeepSession (defaultKeepTimes)
+import UmbraVox.TUI.HelpScreen (startHelpSharing)
 import UmbraVox.TUI.KeepChats (startChatKeeping)
 import UmbraVox.App.InviteWait (defaultWaitTimes)
 import UmbraVox.TUI.InviteWaiting (startInviteWaiting)
@@ -61,6 +62,7 @@ import UmbraVox.Tools.ReleaseBridge (bridgeCommandNames, runBridgeCommand)
 import UmbraVox.App.State (newCoreState)
 import UmbraVox.TUI.RuntimeBootstrap (startupNotice)
 import UmbraVox.Identity.Store (identityStoreBootstrap)
+import UmbraVox.Runtime.HelperChild (runHelperChild)
 import UmbraVox.Runtime.Headless
     ( initCoreRuntimeWith )
 import UmbraVox.App.Startup
@@ -123,6 +125,8 @@ main = do
         -- UI mode with leading flags (e.g. umbravox --port 9000)
         (a : _) | "--" `isPrefixOf` a -> startUi args
         ("config" : rest) -> runConfigCommand rest
+        -- The app's helper process: before any configuration, lock or store.
+        ["relay", "--child"] -> runHelperChild
         -- T04 public relay mode: headless, never opens the identity store.
         -- Its relay_* settings may come from the configuration file.
         ("relay" : rest) -> do
@@ -489,6 +493,7 @@ runUi flags = do
     ensureRelayRuntime st identity
     _ <- startChatKeeping defaultKeepTimes st
     _ <- startInviteWaiting defaultWaitTimes st
+    _ <- startHelpSharing st
     -- Ask user about persistence mode before attempting DB download
     putStrLn ""
     putStrLn "  UmbraVOX - Post-Quantum Encrypted Messaging"

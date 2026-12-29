@@ -14,6 +14,7 @@ module UmbraVox.TUI.Actions
 
 import Control.Applicative ((<|>))
 import Data.Maybe (listToMaybe)
+import UmbraVox.App.HelpControl (HelpControl(..))
 import UmbraVox.App.Delivery (unconfirmed)
 import UmbraVox.App.SessionTrust (contactShownName, nameSessions)
 import UmbraVox.TUI.Contacts.Manage (renameFromChat)
@@ -25,7 +26,7 @@ import Control.Monad (forM_, when, unless, void)
 import Data.IORef (atomicModifyIORef', modifyIORef', readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
 import System.IO (hFlush, stdout, stdin, hSetBuffering, hSetEcho, BufferMode(..))
-import System.Process (readProcess)
+import System.Process (CreateProcess(close_fds), proc, readCreateProcess)
 import UmbraVox.TUI.Types
 import UmbraVox.TUI.Draft (dropDrafts, syncComposer)
 import UmbraVox.TUI.Terminal (mouseOff)
@@ -189,6 +190,7 @@ quitApp st = do
     endKeeping cfg
     _ <- shutdownNetworking cfg "Session closed: quit"
     _ <- releaseSecrets cfg
+    readIORef (cfgHelp cfg) >>= mapM_ hcEnd
     dropDrafts st
     logEvent cfg "app.quit" [("result", "quit")]
     -- Restore terminal to sane state before exiting
@@ -196,6 +198,6 @@ quitApp st = do
     putStr mouseOff
     hSetBuffering stdin LineBuffering
     hSetEcho stdin True
-    void (readProcess "stty" ["-F", "/dev/tty", "sane"] "" `catch`
+    void (readCreateProcess (proc "stty" ["-F", "/dev/tty", "sane"]) { close_fds = True } "" `catch`
           (\(_ :: SomeException) -> pure ""))
     hFlush stdout

@@ -13,6 +13,7 @@ module UmbraVox.App.Config
     , PendingRequest(..)
     ) where
 
+import UmbraVox.App.HelpControl (HelpControl)
 import UmbraVox.App.RelayHealth (HealthMap)
 import UmbraVox.App.Backoff (Misses)
 import UmbraVox.App.KeepTable (KeepTable)
@@ -315,4 +316,6 @@ data AppConfig = AppConfig
       -- ^ A message arrived since the screen was covered.
     , cfgKeep                :: IORef KeepTable
       -- ^ What keeps chats up ('UmbraVox.App.KeepSession'); memory only.
+    , cfgHelp                :: IORef (Maybe HelpControl)
+      -- ^ The helper runner of this app, if it runs one ('UmbraVox.App.Helping').
     }

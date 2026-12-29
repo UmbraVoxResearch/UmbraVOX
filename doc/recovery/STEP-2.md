@@ -9,7 +9,9 @@ Goal, shown in the lab: the first helper is switched off for good, and people go
 - **No DHT in this step.** The app's DHT is off by default and an announcing node needs starting nodes, so an announcement would
   reach nobody. Helpers become known through HELPERS alone.
 - The dial-back check is made on a connection of its own, never on the parked one, with the helper key as its Noise key.
-- A helper is listed only at relays that are not the user's own pair, else friends could match address and person.
+- A helper is listed only at relays that are not the user's own pair, else friends could match address and person. While no other
+  relay is known the pair is used, or a network that begins with one server would never grow (L22-36).
+- After 3 hours of failure the standby takes the own relay's place and a new standby is chosen (L22-37).
 - The helper child goes on while the app is locked; Quit, Offline, Off, a proxy and "Delete everything" end it.
 - Router opening is the last part, runs in the child, and waits for the trial on real routers.
 
@@ -82,7 +84,7 @@ has proved its key itself.
 
 ### F. Lab
 
-h1; r1 and r2 reachable, in different /16; b1 and c1 behind NATs. (1) All meet through h1 until b1 and c1 hold two relays each. (2) h1
+One server, h1; r1 and r2 reachable, in different /16; b1 and c1 behind NATs. (1) All meet through h1 until b1 and c1 hold two relays each. (2) h1
 off for good: the chat is back within 5 minutes. (3) All restart and find each other. (4) A new user comes in with b1's link
 alone. (5) r1 changes its address. (6) r2 quits. (7) Counters: no dial to any address but named helpers; no packet with r1's address
 to a contact. Shipped times, except the days of use.

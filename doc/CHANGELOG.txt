@@ -1,4 +1,8 @@
 Interface round (2026-12-25; UNRELEASED)
+- Your computer can help others connect, if you allow it. The app asks once,
+  after some days of use and only where other computers can reach yours; F4,
+  Connection turns it on or off. Under Advanced: only for people you give a
+  code. Helping runs as a process of its own, with fixed limits.
 - A helper's entry code can be printed while the helper runs.
 - The app keeps a second helper from another network and changes over when the
   first has not answered for about 3 minutes. Cards name both.

@@ -212,7 +212,7 @@ instance TransportHandle IPCTransport where
 startIPCProvider :: ProviderLaunchSpec -> IO (Maybe AnyTransport)
 startIPCProvider (ProviderLaunchIPCStdIO path) = do
     result <- createProcess (proc path [])
-        { std_in = CreatePipe, std_out = CreatePipe, std_err = Inherit }
+        { std_in = CreatePipe, std_out = CreatePipe, std_err = Inherit, close_fds = True }
     case result of
         (Just hIn, Just hOut, _, ph) -> do
             hSetBinaryMode hIn False

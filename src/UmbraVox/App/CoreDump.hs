@@ -20,6 +20,7 @@
 -- (its review is on the owner's list).  Root can still read process memory.
 module UmbraVox.App.CoreDump
     ( applyCoreDumpPolicy
+    , applyChildLimits
     , coreDumpLimit
     , processDumpable
     ) where
@@ -28,7 +29,7 @@ import UmbraVox.BuildProfile (mvpStrictProfile)
 #if !defined(mingw32_HOST_OS)
 import Foreign.C.Types (CInt(..))
 import System.Posix.Resource
-    ( Resource(ResourceCoreFileSize), ResourceLimit(..), ResourceLimits(..)
+    ( Resource(ResourceCoreFileSize, ResourceFileSize), ResourceLimit(..), ResourceLimits(..)
     , getResourceLimit, setResourceLimit )
 #endif
 
@@ -60,6 +61,18 @@ applyCoreDumpPolicy
                 "umbravox: prctl(PR_SET_DUMPABLE, 0) failed; the strict client does not start dumpable")
             else pure ()
     | otherwise = pure ()
+#endif
+
+-- | For the helper process, in every profile: no core file, and no byte
+-- written to any file.  The strict profile's policy besides.
+applyChildLimits :: IO ()
+#if defined(mingw32_HOST_OS)
+applyChildLimits = pure ()
+#else
+applyChildLimits = do
+    applyCoreDumpPolicy
+    mapM_ (\r -> setResourceLimit r (ResourceLimits (ResourceLimit 0) (ResourceLimit 0)))
+        [ResourceCoreFileSize, ResourceFileSize]
 #endif
 
 -- | The process's dumpable flag (PR_GET_DUMPABLE: 0, 1 or 2); 'Nothing'

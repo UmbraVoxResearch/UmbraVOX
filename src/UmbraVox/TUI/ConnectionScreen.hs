@@ -11,6 +11,7 @@ import UmbraVox.App.Connection
 import UmbraVox.App.PasteField (looksWhole)
 import UmbraVox.TUI.Contacts.View
 import UmbraVox.TUI.Draft (syncComposer)
+import UmbraVox.TUI.HelpScreen (helpSection)
 import UmbraVox.TUI.PasteInvite (takeCodeText)
 import UmbraVox.TUI.RuntimeRelay (applyRelaySetting)
 import UmbraVox.TUI.RuntimeNetwork (getOrCreateIdentity)
@@ -33,8 +34,9 @@ openConnection st = do
     helper <- helperNow (asConfig st)
     chat <- chatNow st
     let clean h = h { hnName = safeText 56 (hnName h) }
-    showModal st (plainModal "connection" "Connection" (connectionLines offline (clean <$> helper) chat)
-        [("Name my own helper", nameOwn st)])
+    (helping, buttons) <- helpSection st (openConnection st)
+    showModal st (plainModal "connection" "Connection" (connectionLines offline (clean <$> helper) chat ++ helping)
+        (("Name my own helper", nameOwn st) : buttons))
 
 -- | An entry code, or the relay as its program prints it.
 nameOwn :: AppState -> IO ()

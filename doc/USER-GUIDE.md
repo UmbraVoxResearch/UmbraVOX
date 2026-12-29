@@ -337,6 +337,35 @@ not given. It needs Internet discovery, and never runs in relay-only or
 offline. Switching it off stops it at once, but others may keep your address
 for about an hour, and whoever noted it keeps it.
 
+### 5.7 Helping others connect
+
+UmbraVOX has no central servers: people reach each other through computers
+that help. Yours can be one of them. It never starts without your answer.
+
+After you have used the app on three days and had a chat, it checks once
+whether other computers can reach yours. If they can, it asks you: **Help
+everyone** or **Off**. Closing the question is not an answer. You can also
+decide at any time under F4, **Connection**, which shows whether your computer
+helps and how many chats it helped today.
+
+What others learn when you help: the internet address of your computer, and
+when UmbraVOX runs there. A contact might work out that it is yours. Your name
+and messages are not shown. If you switch it off, others may still remember
+the address.
+
+- Helping starts 10 to 60 minutes after the app and goes on while the app is
+  locked. Quit, Offline, **Helping others: turn off** and "Delete everything"
+  end it at once.
+- Limits (fixed): 1 GB a day in all, 100 MB for one address, 128 KiB a second.
+- **Advanced**, **Help only people I give a code**: your computer is not
+  announced. **Copy entry code** gives the code. Whoever has it sees your
+  address, knows it is yours, and passes it on with their invitations. The
+  code stops working when your address changes.
+- It works on Linux with an ordinary IPv4 connection, and only where others can
+  reach your computer. Behind many home routers and in most mobile networks
+  they cannot; then the page says "this computer cannot be reached" and
+  nothing else changes for you.
+
 ## 6. Invitations and contact cards
 
 The simple way is **Invite someone** (section 3.3). An invitation is a

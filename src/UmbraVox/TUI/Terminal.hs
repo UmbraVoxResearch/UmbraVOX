@@ -24,7 +24,7 @@ import System.Timeout (timeout)
 import UmbraVox.Edit.Highlight (probeAnswer, probeQuery)
 import System.IO (hFlush, hGetChar, stdout, stdin, hSetBuffering, BufferMode(..),
                   hSetEcho)
-import System.Process (readProcess)
+import System.Process (CreateProcess(close_fds), proc, readCreateProcess)
 import UmbraVox.TUI.Constants (defaultTermRows, defaultTermCols)
 import UmbraVox.TUI.Text (padRight)
 
@@ -44,6 +44,10 @@ isPfx :: String -> String -> Bool
 isPfx [] _ = True; isPfx _ [] = False
 isPfx (x:xs) (y:ys) = x == y && isPfx xs ys
 
+-- | @stty@ on the terminal; it inherits no other descriptor of the app.
+stty :: [String] -> IO String
+stty args = readCreateProcess (proc "stty" (["-F", "/dev/tty"] ++ args)) { close_fds = True } ""
+
 withRawMode :: IO a -> IO a
 withRawMode act = do
     -- The runtime restores at exit the settings it first saw: let it see the
@@ -51,7 +55,7 @@ withRawMode act = do
     hSetBuffering stdin NoBuffering
     hSetEcho stdin False
     -- Disable XON/XOFF BEFORE entering raw mode (uses /dev/tty explicitly)
-    void (readProcess "stty" ["-F", "/dev/tty", "-ixon", "-ixoff", "raw", "-echo"] "" `catch`
+    void (stty ["-ixon", "-ixoff", "raw", "-echo"] `catch`
           (\(_ :: SomeException) -> pure ""))
     hideCursor
     putStr mouseOn
@@ -72,7 +76,7 @@ withRawMode act = do
         hFlush stdout
         hSetBuffering stdout LineBuffering
         -- Restore terminal FIRST via stty before changing Haskell buffering
-        void (readProcess "stty" ["-F", "/dev/tty", "sane", "echo", "ixon"] "" `catch`
+        void (stty ["sane", "echo", "ixon"] `catch`
               (\(_ :: SomeException) -> pure ""))
         hSetBuffering stdin LineBuffering
         hSetEcho stdin True
@@ -112,7 +116,7 @@ frame = bracket_ (csi "?2026h") (csi "?2026l" >> hFlush stdout)
 -- Terminal size detection -------------------------------------------------
 getTermSize :: IO (Int, Int)  -- (rows, cols)
 getTermSize = do
-    result <- readProcess "stty" ["-F", "/dev/tty", "size"] ""
+    result <- stty ["size"]
               `catch` (\(_ :: SomeException) ->
                   pure (show defaultTermRows ++ " " ++ show defaultTermCols))
     let cleaned = filter (\ch -> (ch >= '0' && ch <= '9') || ch == ' ') result

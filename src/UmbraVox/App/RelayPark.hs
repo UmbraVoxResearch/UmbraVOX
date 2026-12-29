@@ -357,11 +357,14 @@ failedPark w e = do
     logEvent cfg "relay.park.failed" [("reason", show e)]
     -- A claimed address that fails says nothing about the relay.
     when (isNothing (wkClaim w)) $ do
-        noteHealth cfg (if countsAsFailure e then healthFailed else healthReached) (reKey (wkRelay w))
-        noteRelayFailed cfg (reKey (wkRelay w)) e
+        noteHealth cfg (if countsAsFailure use then healthFailed else healthReached) (reKey (wkRelay w))
+        noteRelayFailed cfg (reKey (wkRelay w)) use
     when (e == RelayRefusedWith RefuseVersion) $ do
         said <- atomicModifyIORef' (wkOutdated w) (\v -> (True, v))
         unless said $ lcOnStatus (pxCallbacks (wkContext w)) updateNeeded
+  where
+    -- A full relay is no use to wait at: it counts as one not answering.
+    use = if e == RelayRefusedWith RefuseQuota then RelayUnreachable "relay full" else e
 
 noteHealth :: AppConfig -> (Word64 -> ByteString -> HealthMap -> HealthMap) -> ByteString -> IO ()
 noteHealth cfg f key = do

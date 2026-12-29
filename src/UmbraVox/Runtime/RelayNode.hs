@@ -62,12 +62,11 @@ import UmbraVox.App.InstanceLock (lockPaths)
 import UmbraVox.ReviewMark (reviewNoticeLines)
 import UmbraVox.App.Defaults (defaultDHTPort)
 import UmbraVox.Crypto.Random (initCSPRNG)
-import qualified UmbraVox.Crypto.Generated.FFI.HKDF as HKDFFFI
 import UmbraVox.Identity.Bootstrap (Entry(..), classifyHost)
-import UmbraVox.Identity.EntryCode (EntryCode(..), EntryRelay(..), entryCodeLink, signEntryCode)
+import UmbraVox.Identity.RelayCode (signedRelayCode)
 import UmbraVox.Network.DHT (DHTState, publishRelayAnnounce)
 import UmbraVox.Network.DHT.RelayAnnounce
-    ( AnnounceEntry(..), encodeAnnouncement, relayAnnounceOwner, relayAnnounceSeed )
+    (AnnounceEntry(..), encodeAnnouncement)
 import UmbraVox.Network.DHT.Service
     ( DHTService(..), DHTServiceConfig(..), defaultDHTServiceConfig, decodeHex, encodeHex
     , startDHTService, stopDHTService )
@@ -211,22 +210,16 @@ listenAs dht cfg helpers ident = do
 relayEntry :: RelayNodeConfig -> DHTNodeIdentity -> RelayEntry
 relayEntry cfg ident = RelayEntry (rnHost cfg) (rnPort cfg) (niPublic ident)
 
--- | The entry code of this relay, issued at @now@ for 90 days.  It is signed
--- with a key derived from the relay secret under a label of its own, so the
--- relay needs no second key file; the sequence is the time of issue.
+-- | The entry code of this relay, issued at @now@ for 90 days
+-- ('signedRelayCode').
 relayEntryCode :: RelayNodeConfig -> DHTNodeIdentity -> Word64 -> IO (Either String String)
 relayEntryCode cfg ident now
     | classifyHost (rnHost cfg) == Nothing =
         pure (Left "relay: an entry code needs --host: a public host name or address")
-    | otherwise = do
-        seed <- HKDFFFI.hkdfSHA256 (C8.pack "UmbraVOX_RelayEntryCodeKey_v1") (niSecret ident)
-            (C8.pack "ed25519") 32
-        announce <- relayAnnounceSeed (niSecret ident) >>= maybe (pure Nothing) relayAnnounceOwner
-        signed <- maybe (pure Nothing) (signEntryCode seed . code) announce
-        pure (maybe (Left "relay: the entry code does not encode") Right (signed >>= entryCodeLink))
+    | otherwise = maybe (Left "relay: the entry code does not encode") Right
+        <$> signedRelayCode entry (niSecret ident) now
   where
     entry = Entry (rnHost cfg) (fromIntegral (rnPort cfg)) (niPublic ident) ""
-    code announce = EntryCode BS.empty now now (now + 90 * 86400) [EntryRelay entry announce]
 
 -- | The locks this run takes ('UmbraVox.App.InstanceLock').  Printing an
 -- entry code takes none: the relay whose code it prints is running, and it

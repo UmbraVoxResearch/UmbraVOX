@@ -251,12 +251,18 @@ owner's trial is a73effcd, kept in `build/trial/` (local).
 Part A (own relay and standby, better list) is **on `main`**: build without warnings, 16 affected suites, the six fast checks and `uat`
 passed. The store payload is version 12; 11 is read. Not tested: the switch to the standby between machines (on one computer both
 relays are in one network, so there is none), claimed addresses, asking the standby, the notice to open chats: all for the lab of part
-F. Not run on it: the full `./uv test`, the strict profile. The own keys (`ownRelayKeys`) are empty until part C. Part B (REACH and
+F. Not run on it: the full `./uv test`, the strict profile. Part B (REACH and
 limits: `Network/DialBack.hs`, `Network/LiveRelay/{Reach,Spend}.hs`) and D25-94 (open chats come back after Offline, `keepOffline`) are
-**on `main`**: build without warnings, 11 affected suites and the six fast checks passed. Nothing asks for REACH yet, and no app runs
-a home helper yet. Parts C (child process) and D (when, whether, question, Connection page) are drafted and not compiled:
-`build/test-tmp/step2/{c,d}/` with `notes.md`. Known: `Identity/BootstrapStore.hs` (test) still expects store version 12 to be refused,
-which has been wrong since part A; corrected with part C. The questions before part D are answered (D25-93 to D25-96).
+**on `main`**: build without warnings, 11 affected suites and the six fast checks passed. Parts C (child process: `App/HelperProcess.hs`,
+`Runtime/{HelperChild,HelperFrames}.hs`) and D (when, whether, question, Connection page: `App/{Helping,HelpRules,HelpControl,NetworkId}.hs`,
+`TUI/HelpScreen.hs`, `Identity/{HelpStore,RelayCode}.hs`) are **on `main`**: build without warnings, 13 affected suites and the six fast
+checks passed. The store payload is version 13; 12 is read. Not run on them: the full `./uv test`, the strict profile, the lab, and the
+child under the package's own loader (`selfCommand`), which part F shows. Limits: Linux with an IPv4 gateway only; headless mode does
+not help; no proxy setting yet (`enProxy`, step 3). The question says "in Settings" but the switch is on F4, Connection: add an entry
+in Settings that opens it (step 6). Several restarts within an hour can use up the 3 reach checks an hour, and the page then says
+"cannot be reached" for a while.
+Next: E (helpers know helpers) with L22-36 and L22-37, then F (`all-servers-gone`, one server), both drafted, not compiled, local:
+`build/test-tmp/step2/{e,f}/` with `notes.md`; then G (router opening).
 
 Open of A1 to A3: no test times the 3 s bound on Lock and Quit; a relay names no helpers unless `relay_helpers` is set.
 

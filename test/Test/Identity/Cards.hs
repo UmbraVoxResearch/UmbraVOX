@@ -158,7 +158,7 @@ testVersion9Loads path identity = do
     saved <- identityStoreSetSetting store "name" (Just (strToBS "n"))
     version <- versionOnDisk path
     again <- opened path >>= identityStoreCardToken
-    b <- assertEq "the next save writes version 12 with the token" (Right (), Just 12, general)
+    b <- assertEq "the next save writes version 13 with the token" (Right (), Just 13, general)
         (saved, version, again)
     pure (a && b)
 
@@ -388,19 +388,19 @@ testResetWithoutCards path identity = do
     assertEq "reset with no card makes none" (True, BS.empty, []) (either (const False) (const True) r, token, cards)
 
 -- | A payload of a later version: refused, nothing written.  A program that
--- knows version 11 does the same with version 12.
+-- knows version 12 does the same with version 13.
 testNewerVersion :: FilePath -> IdentityKey -> IO Bool
 testNewerVersion dir identity = do
     createDirectoryIfMissing True dir
     let path = dir </> "identity.store"
     payload <- v10 identity general [cardAt 1 1000]
-    blob <- storeFile (BS.cons 13 (BS.drop 1 payload))
+    blob <- storeFile (BS.cons 14 (BS.drop 1 payload))
     BS.writeFile path blob
     r <- open path
     after <- BS.readFile path
     left <- listDirectory dir
     assertEq "a newer version is refused and left byte for byte"
-        (Just (StoreUnsupportedVersion 13), True, ["identity.store"])
+        (Just (StoreUnsupportedVersion 14), True, ["identity.store"])
         (either Just (const Nothing) r, after == blob, left)
 
 -- | The tick and the relays of a card: the defaults, the round trip of

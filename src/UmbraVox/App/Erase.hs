@@ -56,6 +56,7 @@ import System.Posix.IO
 import System.Posix.Unistd (fileSynchronise)
 
 import UmbraVox.App.Config (AppConfig(..))
+import UmbraVox.App.HelpControl (HelpControl(..))
 import UmbraVox.App.InstanceLock (removeLockFiles)
 import UmbraVox.App.DurableFile (Steps(..), realSteps, replaceFile, syncDirectoryWith)
 import UmbraVox.App.Options (Options(..), configPath, currentOptions, dataDirectory)
@@ -162,6 +163,8 @@ eraseWithSteps :: Steps -> AppConfig -> Targets -> IO (Either String (FilePath, 
 eraseWithSteps steps cfg targets = do
     _ <- shutdownNetworking cfg "Session closed: delete"
     _ <- releaseSecrets cfg
+    -- After the store is gone, so that nothing starts the helper again.
+    readIORef (cfgHelp cfg) >>= mapM_ hcEnd
     logging <- silenceLog cfg
     closeDatabase cfg
     recorded <- try (writeMarker steps targets)

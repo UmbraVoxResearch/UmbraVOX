@@ -273,6 +273,7 @@ newDefaultAppConfig = do
         <*> newIORef noMisses            -- cfgPassphraseMisses
         <*> newIORef False               -- cfgArrived
         <*> newIORef emptyKeepTable      -- cfgKeep: nothing to keep yet
+        <*> newIORef Nothing             -- cfgHelp: no helper runner yet
 
 initializeLocalIdentity :: AppConfig -> IO IdentityKey
 initializeLocalIdentity cfg = do

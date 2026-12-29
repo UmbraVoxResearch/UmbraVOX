@@ -7,6 +7,7 @@
 module UmbraVox.App.OwnRelay
     ( Probe(..)
     , systemProbe
+    , ownRelayKeys
     , refreshOwnRelay
     , refreshOwnRelayWith
     , noteCardRelays
@@ -32,6 +33,7 @@ import Data.Word (Word64)
 import qualified Network.Socket as NS
 
 import UmbraVox.App.Config (AppConfig(..), BootstrapRun(..), PathMode(..))
+import UmbraVox.App.HelperProcess (helperKeys)
 import UmbraVox.App.OwnRelayRules
 import UmbraVox.App.RelayPick
 import UmbraVox.App.Relays (publicAddressOf, settingsNameRelay, settingsRelayKeys)
@@ -58,9 +60,9 @@ systemProbe :: Probe
 systemProbe = Probe systemResolver systemHasNetwork ownRelayKeys
 
 -- | The relay keys of this app itself, which are never drawn.  The one place
--- that names them; there is none until the app runs a helper.
+-- that names them: those of the helpers it started.
 ownRelayKeys :: IO [ByteString]
-ownRelayKeys = pure []
+ownRelayKeys = helperKeys
 
 -- | Whether there is a route to a public address.  A UDP connect sends
 -- nothing.  The addresses are documentation addresses.

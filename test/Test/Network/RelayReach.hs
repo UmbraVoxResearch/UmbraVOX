@@ -238,7 +238,7 @@ testParkedTotal = genNodeIdentity >>= \relay ->
         again <- parkAt entry [rid2]
         mapM_ unparkAt again
         assertEq "a second parked connection is refused until the first left" (True, True, False)
-            (failedAny over, free, failedAny again)
+            (refusedQuota over, free, failedAny again)
 
 testCircuitsTotal :: IO Bool
 testCircuitsTotal = genNodeIdentity >>= \relay ->
@@ -279,7 +279,7 @@ testDayLimit = do
         noJoin <- relayJoin entry [rid1]
         noPark <- parkAt entry [rid2]
         a <- assertEq "from 80 %: the circuit goes on, no new park or join" (Just 4000, True, True)
-            (fmap BS.length first, refusedQuota noJoin, failedAny noPark)
+            (fmap BS.length first, refusedQuota noJoin, refusedQuota noPark)
         anySend j (BS.replicate 2000 2)
         cut <- timeout stepUs (anyRecv q 2000)
         anyClose j

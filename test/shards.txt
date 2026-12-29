@@ -116,6 +116,8 @@ lookup-cache
 lookup-decoys
 lookup-newest
 live-relay
+helper-child
+helping
 relay-runtime
 own-relay
 relay-announce

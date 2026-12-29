@@ -10,6 +10,7 @@ module UmbraVox.App.OwnRelayRules
     , contactHints
     , applyHints
     , answerOrder
+    , addressText
     , Round(..)
     , roundDecision
     , worthSaving

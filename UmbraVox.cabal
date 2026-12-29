@@ -150,6 +150,8 @@ library
       UmbraVox.Identity.Link
       UmbraVox.Identity.EntryCode
       UmbraVox.Identity.RelayStore
+      UmbraVox.Identity.HelpStore
+      UmbraVox.Identity.RelayCode
       UmbraVox.Identity.Passphrase
       UmbraVox.Identity.Pin
       UmbraVox.Identity.Relationship
@@ -338,6 +340,11 @@ library
       UmbraVox.App.Cover
       UmbraVox.App.Erase
       UmbraVox.App.InstanceLock
+      UmbraVox.App.HelperProcess
+      UmbraVox.App.HelpControl
+      UmbraVox.App.HelpRules
+      UmbraVox.App.Helping
+      UmbraVox.App.NetworkId
       UmbraVox.App.LockPrefs
       UmbraVox.App.Screensaver
       UmbraVox.App.ChangePassphrase
@@ -355,6 +362,7 @@ library
       UmbraVox.App.RelayHealth
       UmbraVox.App.PasteField
       UmbraVox.TUI.ConnectionScreen
+      UmbraVox.TUI.HelpScreen
       UmbraVox.TUI.Home
       UmbraVox.TUI.HomeView
       UmbraVox.TUI.Invitations
@@ -414,6 +422,8 @@ library
       UmbraVox.App.DurableFile
       UmbraVox.App.SharedFile
       UmbraVox.Runtime.BootstrapSign
+      UmbraVox.Runtime.HelperChild
+      UmbraVox.Runtime.HelperFrames
       UmbraVox.Runtime.RelayNode
       UmbraVox.TUI.RuntimeLan
       UmbraVox.TUI.RuntimeSettings
@@ -756,6 +766,8 @@ test-suite umbravox-test
     Test.App.LockWorkflow
     Test.App.ChangePassphrase
     Test.App.InstanceLock
+    Test.App.HelperChild
+    Test.App.Helping
     Test.TUI.Cover
     Test.TUI.Erase
     Test.App.StartFlow

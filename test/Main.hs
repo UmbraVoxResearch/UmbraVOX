@@ -3,6 +3,7 @@ module Main (main) where
 
 import System.Environment (getArgs, lookupEnv)
 import System.Exit (exitFailure, exitSuccess)
+import Control.Monad (when)
 import System.IO (hPutStrLn, hSetEncoding, hSetBuffering, BufferMode(LineBuffering), stdout, stderr, utf8)
 import System.FilePath ((</>))
 import System.Timeout (timeout)
@@ -32,6 +33,9 @@ import qualified Test.App.IdentityStartup as AppIdentityStartup
 import qualified Test.App.LockWorkflow as AppLockWorkflow
 import qualified Test.App.ChangePassphrase as AppChangePassphrase
 import qualified Test.App.InstanceLock as AppInstanceLock
+import qualified Test.App.HelperChild as AppHelperChild
+import qualified Test.App.Helping as AppHelping
+import UmbraVox.Runtime.HelperChild (runHelperChild)
 import qualified Test.App.StartFlow as AppStartFlow
 import qualified Test.Chat.API as ChatAPI
 import qualified Test.Chat.Contacts as ChatContacts
@@ -279,6 +283,8 @@ main = do
     -- The launch options (S2: never environment variables).  A child of
     -- the process-restart tests takes them as switches; the suites run
     -- with a data directory of their own under the test temp directory.
+    -- The helper process, as the app starts it: nothing is set up for it.
+    when (args == ["relay", "--child"]) (runHelperChild >> exitSuccess)
     case args of
         ("startup-process-child" : _ : switches) -> case parseSwitches switches of
             Right (set, []) -> setOptions (set noOptions)
@@ -289,6 +295,7 @@ main = do
     ok <- case args of
         ("startup-process-child":answer:_) -> AppStartup.runStartupProcessChild answer
         ["hold-instance-lock", dir] -> AppInstanceLock.holdLocks dir
+        ["helper-app", dir] -> AppHelperChild.holdHelper dir
         (x:_) | isShardCommand x -> runShardCommand x
         [] -> runSuiteArg "required"
         (x:_) -> runSuiteArg x
@@ -641,6 +648,8 @@ coreSuites =
     , Suite "lookup-decoys" LookupDecoys.runTests
     , Suite "lookup-newest" LookupNewest.runTests
     , Suite "live-relay" LiveRelay.runTests
+    , Suite "helper-child" AppHelperChild.runTests
+    , Suite "helping" AppHelping.runTests
     , Suite "relay-runtime" RelayRuntime.runTests
     , Suite "relay-announce" RelayAnnounce.runTests
     , Suite "reach-mode" ReachMode.runTests
@@ -839,6 +848,8 @@ coreNetworkSuites =
     , Suite "lookup-decoys" LookupDecoys.runTests
     , Suite "lookup-newest" LookupNewest.runTests
     , Suite "live-relay" LiveRelay.runTests
+    , Suite "helper-child" AppHelperChild.runTests
+    , Suite "helping" AppHelping.runTests
     , Suite "relay-runtime" RelayRuntime.runTests
     , Suite "relay-announce" RelayAnnounce.runTests
     , Suite "reach-mode" ReachMode.runTests

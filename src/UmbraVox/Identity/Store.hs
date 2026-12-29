@@ -67,7 +67,10 @@
 -- personal card also has its "Ask me first" tick and the relays it names; a
 -- version 10 card opens ticked and with none.
 -- 12: version 11 with the longer relay section (standby, claimed addresses).
--- Every save writes version 12.
+-- Every save wrote version 12.
+-- 13: version 12 with the helping section ('UmbraVox.Identity.HelpStore')
+-- after the relay section.  Every save writes version 13; older versions
+-- open with no helping state.
 -- Migration (FINISH-PRODUCTION-MVP.md section 8): a contact of version 7 or
 -- older that is verified becomes accepted and verified (verification was
 -- only ever done on a mutual invitation (then) or an explicitly accepted
@@ -195,6 +198,11 @@ module UmbraVox.Identity.Store
       -- * Relays (payload version 11)
     , identityStoreRelays
     , identityStoreChangeRelays
+      -- * Helping others (payload version 13)
+    , identityStoreHelp
+    , identityStoreChangeHelp
+    , encodeStorePayloadV13
+    , decodeStorePayloadV13
     , encodeStorePayloadV11
     , encodeStorePayloadV12
     , decodeStorePayloadV11
@@ -222,6 +230,8 @@ import UmbraVox.Identity.Cards
     , encodeCardsV11, freshCardToken, noteCardTried, useCard )
 import UmbraVox.Identity.Relationship (ContactState(..))
 import UmbraVox.App.RelayPick (RelayState, emptyRelayState, relayStateValid)
+import UmbraVox.App.HelpRules (HelpState, emptyHelpState, helpStateValid)
+import UmbraVox.Identity.HelpStore (decodeHelpState, encodeHelpState)
 import UmbraVox.Identity.RelayStore
     (decodeRelayState, decodeRelayStateV11, encodeRelayState, encodeRelayStateV11)
 import qualified Data.Map.Strict as Map
@@ -344,6 +354,8 @@ data IdentityStore = IdentityStore
       -- ^ Imported bootstrap lists and typed entries (version 9)
     , isRelays     :: !(IORef RelayState)
       -- ^ Known relays, the drawn one and the entry codes taken (version 11)
+    , isHelp       :: !(IORef HelpState)
+      -- ^ Helping others: the answer and the networks (version 13)
     , isLock       :: !(MVar ())
       -- ^ Held across every change and its write (and the restore when the
       -- write fails), so two writers never lose each other's change
@@ -462,6 +474,10 @@ relaysPayloadVersion = 11
 
 pairPayloadVersion :: Word8
 pairPayloadVersion = 12
+
+-- | Version 13: version 12 with the helping section after the relays.
+helpPayloadVersion :: Word8
+helpPayloadVersion = 13
 
 -- | Maximum number of blocked identities.
 storeMaxBlocked :: Int
@@ -691,8 +707,19 @@ encodeStorePayloadV10 identity contacts mDHT settings blocked token cards boot
         let tail10 = encodeCards cards <> encodeBootstrap boot
         pure (mv8 >>= unpadBody >>= \body -> padBody cardsPayloadVersion (body <> tail10))
 
--- | The payload every save writes (version 12, padded): version 8, the
--- personal cards, the relays and the bootstrap section.
+-- | The payload every save writes (version 13, padded): version 12 with the
+-- helping section.
+encodeStorePayloadV13
+    :: IdentityKey -> [StoredContact] -> Maybe ByteString -> Map.Map String ByteString
+    -> [BlockedKey] -> ByteString -> [OwnCard] -> RelayState -> HelpState -> BootstrapState
+    -> IO (Maybe ByteString)
+encodeStorePayloadV13 identity contacts mDHT settings blocked token cards relays help boot
+    | not (helpStateValid help) = pure Nothing
+    | otherwise = encodeRelaysPayload helpPayloadVersion (\r -> encodeRelayState r <> encodeHelpState help)
+        identity contacts mDHT settings blocked token cards relays boot
+
+-- | Version 12: version 8, the personal cards, the relays and the bootstrap
+-- section.
 encodeStorePayloadV12, encodeStorePayloadV11
     :: IdentityKey -> [StoredContact] -> Maybe ByteString -> Map.Map String ByteString
     -> [BlockedKey] -> ByteString -> [OwnCard] -> RelayState -> BootstrapState -> IO (Maybe ByteString)
@@ -825,7 +852,14 @@ decodeStorePayloadV11
     :: ByteString
     -> IO (Maybe (( IdentityKey, [StoredContact], Maybe ByteString, Map.Map String ByteString, StoreExtras
                   , BootstrapState ), [OwnCard], RelayState))
-decodeStorePayloadV11 bs
+decodeStorePayloadV11 bs = fmap (\(six, cards, (relays, _)) -> (six, cards, relays)) <$> decodeStorePayloadV13 bs
+
+-- | 'decodeStorePayloadV11' with the helping state (empty before version 13).
+decodeStorePayloadV13
+    :: ByteString
+    -> IO (Maybe (( IdentityKey, [StoredContact], Maybe ByteString, Map.Map String ByteString, StoreExtras
+                  , BootstrapState ), [OwnCard], (RelayState, HelpState)))
+decodeStorePayloadV13 bs
     | BS.null bs = pure Nothing
     | BS.head bs `elem` paddedVersions = maybe (pure Nothing) (decodeLayout (layoutOf (BS.head bs))) (unpadBody bs)
     | BS.head bs `notElem` [ payloadVersion, relayPayloadVersion, dhtPayloadVersion
@@ -833,7 +867,7 @@ decodeStorePayloadV11 bs
     | otherwise = decodeLayout (BS.head bs) (BS.drop 1 bs)
   where
     paddedVersions =
-        [ pairPayloadVersion, relaysPayloadVersion, cardsPayloadVersion, bootstrapPayloadVersion
+        [ helpPayloadVersion, pairPayloadVersion, relaysPayloadVersion, cardsPayloadVersion, bootstrapPayloadVersion
         , relationshipPayloadVersion, blockedPayloadVersion, paddedPayloadVersion ]
     layoutOf v = if v == paddedPayloadVersion then payloadVersion else v
 
@@ -841,7 +875,7 @@ decodeStorePayloadV11 bs
 decodeLayout
     :: Word8 -> ByteString
     -> IO (Maybe (( IdentityKey, [StoredContact], Maybe ByteString, Map.Map String ByteString, StoreExtras
-                  , BootstrapState ), [OwnCard], RelayState))
+                  , BootstrapState ), [OwnCard], (RelayState, HelpState)))
 decodeLayout version afterVersion
     | BS.length afterVersion < 128 + 2 = pure Nothing
     | otherwise = do
@@ -873,23 +907,27 @@ decodeLayout version afterVersion
 -- | What follows the card token: the personal cards from version 10, the
 -- relays from version 11, the bootstrap section from version 9.
 decodeSections
-    :: Word8 -> ByteString -> ByteString -> IO (Maybe ([OwnCard], RelayState, BootstrapState))
+    :: Word8 -> ByteString -> ByteString -> IO (Maybe ([OwnCard], (RelayState, HelpState), BootstrapState))
 decodeSections version token section
-    | version < bootstrapPayloadVersion = pure (Just ([], emptyRelayState, emptyBootstrap))
+    | version < bootstrapPayloadVersion = pure (Just ([], (emptyRelayState, emptyHelpState), emptyBootstrap))
     | otherwise = case cardsAndRelays version token section of
         Nothing -> pure Nothing
         Just (cards, relays, rest) -> fmap ((,,) cards relays) <$> decodeBootstrap rest
 
-cardsAndRelays :: Word8 -> ByteString -> ByteString -> Maybe ([OwnCard], RelayState, ByteString)
+cardsAndRelays
+    :: Word8 -> ByteString -> ByteString -> Maybe ([OwnCard], (RelayState, HelpState), ByteString)
 cardsAndRelays version token section
-    | version < cardsPayloadVersion = Just ([], emptyRelayState, section)
+    | version < cardsPayloadVersion = Just ([], (emptyRelayState, emptyHelpState), section)
     | version < relaysPayloadVersion =
-        (\(cards, rest) -> (cards, emptyRelayState, rest)) <$> decodeCards token section
+        (\(cards, rest) -> (cards, (emptyRelayState, emptyHelpState), rest)) <$> decodeCards token section
     | otherwise = do
         (cards, rest) <- decodeCardsV11 token section
         let readRelays = if version < pairPayloadVersion then decodeRelayStateV11 else decodeRelayState
-        (relays, after) <- readRelays rest
-        pure (cards, relays, after)
+        (relays, afterRelays) <- readRelays rest
+        (help, after) <- if version < helpPayloadVersion
+            then Just (emptyHelpState, afterRelays)
+            else decodeHelpState afterRelays
+        pure (cards, (relays, help), after)
 
 -- | The bytes after the contacts: nothing before version 3; from version 3
 -- @dhtLen(1) || dhtSecret@ with dhtLen 0 or 32; from version 5 the
@@ -1098,6 +1136,7 @@ createIdentityStore path passphrase identity = do
             cardsRef <- newIORef []
             bootRef <- newIORef emptyBootstrap
             relaysRef <- newIORef emptyRelayState
+            helpRef <- newIORef emptyHelpState
             lock <- newMVar ()
             current <- newIORef 0
             own <- copySecureBytes passphrase
@@ -1113,6 +1152,7 @@ createIdentityStore path passphrase identity = do
                     , isCards = cardsRef
                     , isBootstrap = bootRef
                     , isRelays = relaysRef
+                    , isHelp = helpRef
                     , isLock = lock
                     , isCurrent = current
                     , isEpoch = 0
@@ -1176,13 +1216,14 @@ unlockExactly path passphrase = do
                             case mpt of
                                 Nothing -> pure (Left StoreWrongPassphrase)
                                 Just plaintext -> do
-                                    mdecoded <- decodeStorePayloadV11 plaintext
+                                    mdecoded <- decodeStorePayloadV13 plaintext
                                     case mdecoded of
                                         -- A newer version's payload.
-                                        _ | Just (v, _) <- BS.uncons plaintext, v > pairPayloadVersion ->
+                                        _ | Just (v, _) <- BS.uncons plaintext, v > helpPayloadVersion ->
                                             pure (Left (StoreUnsupportedVersion v))
                                         Nothing -> pure (Left (StoreCorrupted "malformed payload"))
-                                        Just ((identity, contacts, mDHT, settings, extras, boot), cards, relays) -> do
+                                        Just (six, cards, (relays, help)) -> do
+                                            let (identity, contacts, mDHT, settings, extras, boot) = six
                                             ref <- newIORef contacts
                                             dhtRef <- newIORef mDHT
                                             settingsRef <- newIORef settings
@@ -1190,6 +1231,7 @@ unlockExactly path passphrase = do
                                             cardsRef <- newIORef cards
                                             bootRef <- newIORef boot
                                             relaysRef <- newIORef relays
+                                            helpRef <- newIORef help
                                             lock <- newMVar ()
                                             current <- newIORef 0
                                             own <- copySecureBytes passphrase
@@ -1205,6 +1247,7 @@ unlockExactly path passphrase = do
                                                 , isCards = cardsRef
                                                 , isBootstrap = bootRef
                                                 , isRelays = relaysRef
+                                                , isHelp = helpRef
                                                 , isLock = lock
                                                 , isCurrent = current
                                                 , isEpoch = 0
@@ -1257,6 +1300,7 @@ identityStoreRelease store = withMVar (isLock store) $ \_ -> do
     writeIORef (isCards store) []
     writeIORef (isBootstrap store) emptyBootstrap
     writeIORef (isRelays store) emptyRelayState
+    writeIORef (isHelp store) emptyHelpState
 
 -- | Replace the stored identity (Reset Identity; review of v0.7.0, R06:
 -- re-authentication and an irreversible confirmation come first, in the
@@ -1309,11 +1353,12 @@ resetCards store ik = do
             -- Reset also clears the bootstrap lists, typed entries and relays.
             bootRef <- newIORef emptyBootstrap
             relaysRef <- newIORef emptyRelayState
+            helpRef <- newIORef emptyHelpState
             extrasRef <- newIORef (blocked, new)
             cardsRef <- newIORef (cancelAllCards cards)
             pure (Right store
                 { isIdentity = ik, isBootstrap = bootRef, isRelays = relaysRef, isExtras = extrasRef
-                , isCards = cardsRef })
+                , isCards = cardsRef, isHelp = helpRef })
 
 -- | A random card token that no card has.
 drawCardToken :: ByteString -> [OwnCard] -> IO (Maybe ByteString)
@@ -1515,6 +1560,16 @@ identityStoreChangeRelays :: IdentityStore -> (RelayState -> RelayState) -> IO (
 identityStoreChangeRelays store f = changeAndWrite store (isRelays store) $ \old ->
     let new = f old
     in if relayStateValid new then Right new else Left (StoreCorrupted "relay change refused")
+
+-- | Helping others: the answer and the networks remembered.
+identityStoreHelp :: IdentityStore -> IO HelpState
+identityStoreHelp = readIORef . isHelp
+
+-- | As 'identityStoreChangeRelays', for the helping state.
+identityStoreChangeHelp :: IdentityStore -> (HelpState -> HelpState) -> IO (Either StoreError ())
+identityStoreChangeHelp store f = changeAndWrite store (isHelp store) $ \old ->
+    let new = f old
+    in if helpStateValid new then Right new else Left (StoreCorrupted "help change refused")
 
 ------------------------------------------------------------------------
 -- Blocked keys and the contact card (payload version 7)
@@ -1963,7 +2018,8 @@ writeStoreFile store = do
     cards <- readIORef (isCards store)
     boot <- readIORef (isBootstrap store)
     relays <- readIORef (isRelays store)
-    mpayload <- encodeStorePayloadV12 (isIdentity store) contacts mDHT settings blocked token cards relays boot
+    help <- readIORef (isHelp store)
+    mpayload <- encodeStorePayloadV13 (isIdentity store) contacts mDHT settings blocked token cards relays help boot
     case mpayload of
         Nothing -> pure (Left StoreTooLarge)
         Just payload
