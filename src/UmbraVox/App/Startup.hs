@@ -10,6 +10,7 @@ module UmbraVox.App.Startup
     , defaultIdentityStorePath
     , identityStorePathFromOptions
     , reopenIdentityStore
+    , readPassphraseFile
     , installUnlockedStore
     , identityStorePassphraseGuidance
     , PassphraseEntry(..)
@@ -107,7 +108,7 @@ import UmbraVox.Identity.Store
     , CardUse, identityStoreAcceptRequest, identityStoreAddPending
     , identityStoreWithContacts
     , identityStoreIdentity, identityStoreMarkVerified
-    , identityStoreRemoveContact, unlockIdentityStore )
+    , identityStoreRemoveContact, openIdentityStore )
 import qualified UmbraVox.Identity.Passphrase as Policy
 import UmbraVox.Identity.Pin (Fingerprint(..), InvEndpoint(..))
 import UmbraVox.Storage.Anthony
@@ -419,7 +420,7 @@ unlockInteractive cfg path attempt ui = do
             if more then unlockInteractive cfg path (attempt + 1) ui else wrongPassphraseFatal
     case mEntry of
         Just (TypedPassphrase pw) -> do
-            estore <- unlockIdentityStore path pw
+            estore <- openIdentityStore path pw
             zeroAndFree pw
             case estore of
                 Right store -> installUnlockedStore cfg store
@@ -597,7 +598,7 @@ unlockOrCreateIdentity cfg told path pw = do
 -- (never a reset), any other error with the store's words.
 unlockExisting :: AppConfig -> FilePath -> SecureBytes -> IO IdentityKey
 unlockExisting cfg path pw = do
-    estore <- unlockIdentityStore path pw
+    estore <- openIdentityStore path pw
     zeroAndFree pw
     case estore of
         Left e -> passphraseOrStoreFatal e
@@ -640,7 +641,7 @@ installUnlockedStore cfg store = do
 reopenIdentityStore
     :: AppConfig -> FilePath -> SecureBytes -> IO (Either StoreError IdentityKey)
 reopenIdentityStore cfg path pw = do
-    estore <- unlockIdentityStore path pw
+    estore <- openIdentityStore path pw
     case estore of
         Left e -> pure (Left e)
         Right store -> Right <$> installUnlockedStore cfg store

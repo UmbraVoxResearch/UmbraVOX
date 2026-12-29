@@ -4,7 +4,7 @@ For whoever continues the work. Every commit that changes the state (a result, a
 started or finished) updates sections 2 and 3. This page is a map, not evidence. The full history up to
 2026-12-25 is in [the attic](../../attic/doc/recovery/HANDOFF-2026-12-25.md).
 
-Last updated: 2026-12-28.
+Last updated: 2026-12-29.
 
 ## 0. Read first
 
@@ -209,7 +209,7 @@ candidate, not only on it. The computer is shared: other people's processes and 
 checked in the code by the lead: a copied message carries hidden control characters; Ctrl+L discards an open "Contact
 Identity Changed" warning; an unfinished escape sequence (Alt+[) stops the timed erase; a second running copy writes an old
 passphrase or a deleted identity back; passphrases outside Latin letters are cut to one byte per character (older than this
-round). Fixes follow 10d: part R in `build/test-tmp/interface-round/ui-round.md`, reports in `adv/` beside it (local).
+round). Fixed as part R (2026-12-29); list in `build/test-tmp/interface-round/ui-round.md`, reports in `adv/` beside it (local).
 
 **Now: the simple start (D25-64 to D25-85; approved and authorized by the owner, 2026-12-27).** Plan
 [SIMPLE-START.md](SIMPLE-START.md), relays [TWO-RELAYS.md](TWO-RELAYS.md) (section 0 wins), work order of the first version
@@ -232,8 +232,8 @@ A card now needs a relay or an advertised address; before, one with neither coul
 app that knows no relay and has no address cannot make a card: the app says so.
 
 The drafts are local, in `build/test-tmp/step1/{e,f}/` with a `wiring.md` each; if they are missing, STEP-1.md is
-enough to write them again. E, F and G are in. **Next: part R** (the faults that lose an identity or a warning first), then the full `./uv test`, the strict profile and the lab, then the owner tries the first version. The drafts were written
-before A1 to A3 and D went in, so compare their base files first. Between the parts come the fixes of part R above.
+enough to write them again. E, F, G and R are in: R1 to R11 fixed (L22-33, L22-34, threat rows A129 to A132); on this tree the six fast checks, `./uv build`, the full `./uv test` (13 of 13 shards) and the strict profile passed (2026-12-29). **Next: the lab** (the three helper scenarios again and the older ones with the changed harness; none has run since the lock against a second start), then the owner tries the first version. The drafts were written
+before A1 to A3 and D went in, so compare their base files first. 
 Open of A1 to A3: no test times the 3 s bound on Lock and Quit; a relay names no helpers unless `relay_helpers` is set.
 
 **Checks of 13df76ef (10c):** `./uv build` and 12 of 13 shards of the full `./uv test` passed; `security` failed because suite `fuzz` went

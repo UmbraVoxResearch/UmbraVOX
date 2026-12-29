@@ -15,7 +15,6 @@ module UmbraVox.TUI.Editing
 
 import Control.Monad (forM_, mfilter, when)
 import Data.IORef (IORef, modifyIORef', readIORef, writeIORef)
-import Data.Char (isControl)
 import Data.List (intercalate, findIndex, isInfixOf)
 import Data.Maybe (fromMaybe, isNothing)
 import GHC.Clock (getMonotonicTimeNSec)
@@ -28,7 +27,9 @@ import UmbraVox.Edit.Links (shownAddress, siteOf)
 import UmbraVox.Edit.Markup (eraseSpan, copySpan)
 import UmbraVox.Edit.Pick
 import UmbraVox.Edit.Words
-import UmbraVox.TUI.ChatWrap (entrySpan, linkAt, paneEntries, shownCells)
+import UmbraVox.TUI.ChatWrap (entrySpan, linkAt, paneEntries, shownCells, shownText)
+import UmbraVox.Protocol.Encoding (splitOn)
+import UmbraVox.Edit.Copied (copied)
 import UmbraVox.TUI.Composer (whenComposer)
 import UmbraVox.TUI.Constants (composerFullNote, fieldTooLongNote, fitsComposer, maxDialogBufLen)
 import UmbraVox.TUI.Dialog (DialogView(..), Overlay(..), overlayView)
@@ -395,7 +396,7 @@ chatPos st row col = do
         cells = shownCells cache h
         docs = map snd (paneEntries cache)
     pure $ case drop (row - row0) cells of
-        (i, m) : _ | row >= row0 -> Pos i <$> offsetAt m (charAt [ maybe ' ' (docs !! i !!) x | x <- m ] (col - col0))
+        (i, m) : _ | row >= row0 -> Pos i <$> offsetAt m (charAt (rowText (docs !! i) m) (col - col0))
         _ -> Nothing
 
 pressChat :: AppState -> Int -> Int -> IO ()
@@ -461,7 +462,7 @@ selectMessages st delta = do
         edit st (\u -> u { euPick = Just (PickMessages sid anchor at) })
         writeIORef (asChatScroll st) (entrySpan cache (lChatH lay) at)
 
--- | The selected text of messages or a dialog, as written.
+-- | The selected text of messages or a dialog, as the screen shows it.
 pickedText :: AppState -> Pick -> IO (Maybe String)
 pickedText st pick = do
     cache <- readIORef (asPane st)
@@ -472,15 +473,19 @@ pickedText st pick = do
         joined = case mode of
             Just (DlgModal m) -> mdJoined m
             _ -> []
+        -- One message: its text; several: each with time and name.
+        whole a b e = drop (if a == b then length (entryPrefix e) else 0)
+            (shownText cache e { heText = copied (heText e) })
         text = case pick of
-            PickDialog a b -> copyText joined lns (a, b)
+            PickDialog a b -> perLine (copyText joined lns (a, b))
             PickChat s a b | s == sid ->
-                copyMessages [ (length (entryPrefix e), t) | (e, t) <- entries ] (a, b)
+                perLine (copyMessages [ (length (entryPrefix e), t) | (e, t) <- entries ] (a, b))
             PickMessages s a b | s == sid ->
-                -- One message: its text; several: each with time and name.
-                intercalate "\n" [ (if a == b then "" else entryPrefix e) ++ heText e
+                intercalate "\n" [ whole a b e
                                  | (i, (e, _)) <- zip [0 ..] entries, i >= min a b, i <= max a b ]
             _ -> ""
+        -- A break between two messages or lines stays.
+        perLine = intercalate "\n" . map copied . splitOn '\n'
     pure (if null text then Nothing else Just text)
 
 -- Copy, cut and paste ------------------------------------------------------
@@ -490,6 +495,7 @@ copyOut st text = do
     putStr (clipboardSequence text)
     hFlush stdout
     edit st (\u -> u { euClip = text })
+    modifyIORef' (asCover st) (\u -> u { cuCopied = True })
     note st "Copy requested (your terminal may ignore it)"
 
 -- | Copy, or with @andCut@ cut, the selection.
@@ -673,7 +679,7 @@ openLinkView st url = do
         , "Site: " ++ shownAddress (siteOf url), ""
         , "If you open it, the site will see your internet address." ]
     close = writeIORef (asDialogMode st) Nothing
-    actions = [ ("Copy address", close >> copyOut st (filter (not . isControl) url))
+    actions = [ ("Copy address", close >> copyOut st (copied url))
               , ("Open in browser", close >> open') ]
     open' = openAddress "xdg-open" url >>= note st . either refusal (const "Opening the link in your browser")
     refusal NotAWebAddress = "Not opened: only http and https addresses are opened"

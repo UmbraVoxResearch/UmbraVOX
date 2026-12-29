@@ -12,6 +12,7 @@ module UmbraVox.TUI.Cover
     , coverKey
     , coverTick
     , coverExpire
+    , emptyClipboard
     , drawCover
     , unlockTitle
     , waitLeft
@@ -25,6 +26,7 @@ import Data.Maybe (isJust, isNothing, listToMaybe)
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import qualified Data.ByteString as BS
 import GHC.Clock (getMonotonicTime)
+import System.IO (hFlush, stdout)
 
 import UmbraVox.App.Backoff
 import UmbraVox.App.ChangePassphrase (checkCurrent)
@@ -39,7 +41,7 @@ import UmbraVox.Identity.Store
 import UmbraVox.App.Shutdown (wipeIdentity, wipeStore)
 import UmbraVox.Crypto.SecureBytes (SecureBytes, secureBytesLength, zeroAndFree)
 import UmbraVox.TUI.Contacts.View (plainModal, showModal)
-import UmbraVox.TUI.IdentityWarning (openPendingWarning)
+import UmbraVox.TUI.IdentityWarning (openPendingWarning, takenDown)
 import UmbraVox.TUI.SecretEntry
 import UmbraVox.TUI.Terminal
 import UmbraVox.TUI.Layout (sizeValid)
@@ -56,6 +58,17 @@ data Hooks = Hooks
 -- | The title of the passphrase field on the locked screen.
 unlockTitle :: String
 unlockTitle = "Unlock: enter the passphrase"
+
+-- | What was copied out of the app goes from the clipboard, where the
+-- terminal lets a program do that (D25-62).  Nothing is sent when nothing
+-- was copied.
+emptyClipboard :: AppState -> IO ()
+emptyClipboard st = do
+    used <- cuCopied <$> readIORef (asCover st)
+    when used $ do
+        putStr (clipboardSequence "")
+        hFlush stdout
+        modifyIORef' (asCover st) (\u -> u { cuCopied = False })
 
 -- | The cover or the locked screen, if one of them shows.  The full lock
 -- ('cfgLocked') decides between them, also when something else locked.
@@ -121,7 +134,7 @@ closeDialogs st = go (3 :: Int) >> writeIORef (asDialogMode st) Nothing
             wipeDialogSecrets st mode
             writeIORef (asDialogMode st) Nothing
             case d of
-                DlgModal m -> mdClose m >> go (n - 1)
+                DlgModal m -> takenDown m >> go (n - 1)
                 _ -> pure ()
         _ -> pure ()
 
@@ -271,6 +284,7 @@ eraseEverything hooks st = do
             coverNow st >>= setCover st . fmap (\c -> c { cvPrompt = False, cvAsk = NotAsked, cvDeleteAt = Nothing })
             writeIORef (asStatusMsg st) ("Nothing was deleted: " ++ why)
         Right done -> do
+            emptyClipboard st
             modifyIORef' (asCover st) (\u -> u { cuErased = Just done })
             hkQuit hooks
 
@@ -306,7 +320,7 @@ coverTick hooks st = coverNow st >>= mapM_ (\c -> do
     when (eraseDue now c) $ do
         setCover st (Just c { cvEraseAt = Nothing })
         case cvWayOn c of
-            EraseAndQuit -> hkQuit hooks
+            EraseAndQuit -> emptyClipboard st >> hkQuit hooks
             Passphrase -> fullLock hooks st)
 
 -- | The full lock when the cover's time is up, whatever input waits.
@@ -330,7 +344,7 @@ fullLock hooks st = do
             after <- getMonotonicTime
             free <- lpDeleteFree . cuPrefs <$> readIORef (asCover st)
             coverNow st >>= setCover st . fmap (\c -> quietFrom after c { cvFree = free })
-        else hkQuit hooks
+        else emptyClipboard st >> hkQuit hooks
 
 -- Drawing -------------------------------------------------------------------
 

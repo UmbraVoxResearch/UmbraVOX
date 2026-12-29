@@ -42,7 +42,7 @@ import Data.Maybe (catMaybes)
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import UmbraVox.TUI.RuntimeBootstrap (noticeExpiry)
 import Control.Monad (unless, void, when)
-import qualified Data.ByteString.Char8 as C8
+import UmbraVox.Identity.Passphrase (passphraseBytes)
 import Data.IORef (atomicModifyIORef', modifyIORef', readIORef, writeIORef)
 import GHC.Clock (getMonotonicTime)
 import UmbraVox.App.Backoff (missed, noMisses, remaining)
@@ -52,7 +52,7 @@ import UmbraVox.App.Shutdown
     ( ShutdownReport(..), abortDirectDials, closeRequestsWhere, releaseSecrets
     , dropSessions, shutdownNetworking, wipeIdentity, wipeStore )
 import UmbraVox.App.Startup (identityStorePathFromOptions, reopenIdentityStore)
-import UmbraVox.Crypto.SecureBytes (SecureBytes, fromByteString, zeroAndFree)
+import UmbraVox.Crypto.SecureBytes (SecureBytes, zeroAndFree)
 import UmbraVox.Identity.Store
     ( StoreError(..), identityStoreIdentity, identityStoreReplaceIdentity, unlockIdentityStore )
 import UmbraVox.Network.Listener (closeListener)
@@ -65,7 +65,7 @@ import UmbraVox.TUI.RuntimeRelay (restartRelayRuntime)
 import UmbraVox.TUI.RuntimeSettings (restartMDNS)
 import UmbraVox.TUI.StartupPrivacy (applyStartupPrivacy, startupEnvFromProcess)
 import UmbraVox.TUI.SecretEntry (clearSecret, wipeDialogSecrets)
-import UmbraVox.TUI.Cover (showLocked, uncover)
+import UmbraVox.TUI.Cover (emptyClipboard, showLocked, uncover)
 import UmbraVox.TUI.Types
 import UmbraVox.TUI.ChatWrap (emptyPaneCache)
 import UmbraVox.TUI.Draft (dropDrafts)
@@ -98,6 +98,7 @@ lockApp st = do
                 -- where it registers.
                 writeIORef (cfgLocked cfg) True
                 modifyIORef' (cfgLockGeneration cfg) (+ 1)
+                emptyClipboard st
                 showLocked st
                 r <- shutdownNetworking cfg "Session closed: locked"
                 released <- releaseSecrets cfg
@@ -118,7 +119,7 @@ lockApp st = do
 tryUnlock :: AppState -> String -> IO Bool
 tryUnlock st pass = do
     -- The same bytes the start's prompt produces for typed input.
-    pw <- fromByteString (C8.pack pass)
+    pw <- passphraseBytes pass
     keep <- tryUnlockSecret st pw
     zeroAndFree pw
     pure keep

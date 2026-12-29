@@ -36,7 +36,8 @@ import UmbraVox.App.RuntimeLog (logEvent)
 import UmbraVox.ReviewMark (reviewNoticeLines)
 import UmbraVox.App.Shutdown (releaseSecrets, shutdownNetworking)
 import UmbraVox.App.Startup
-    ( newDefaultAppConfig, initializeIdentityUI, PassphraseUI )
+    ( newDefaultAppConfig, initializeIdentityUI, identityStorePathFromOptions, PassphraseUI )
+import UmbraVox.App.InstanceLock (lockFiles, lockPaths)
 import UmbraVox.App.DisplayName (keepDisplayName)
 import UmbraVox.Crypto.Random (initCSPRNG)
 import UmbraVox.Network.Discovery (discoverPeers)
@@ -143,6 +144,7 @@ initCoreRuntimeWith
     -> (AppConfig -> IO ())  -- ^ before a new store at the prompt
     -> IO (AppConfig, IdentityKey)
 initCoreRuntimeWith mPort mPrompt onNewStore = do
+    claimInstance  -- first: a second program reads, asks and deletes nothing
     finishDelete  -- before anything else is read or made
     applyCoreDumpPolicy  -- AT-10: strict profile writes no core file
     initCSPRNG
@@ -170,6 +172,15 @@ initCoreRuntimeWith mPort mPrompt onNewStore = do
         logEvent appCfg "discovery.static"
             [("peers_found", show (length discovered))]
     pure (appCfg, identity)
+
+-- | Take the data folder and the identity for this process, or stop here
+-- (D25-61).
+claimInstance :: IO ()
+claimInstance = do
+    dir <- dataDirectory =<< currentOptions
+    store <- identityStorePathFromOptions
+    lockFiles (lockPaths dir store)
+        >>= either (\why -> hPutStrLn stderr ("umbravox: " ++ why) >> exitFailure) pure
 
 -- | A delete that was begun is finished at the next start, which then
 -- ends: the start after it is an ordinary first start.

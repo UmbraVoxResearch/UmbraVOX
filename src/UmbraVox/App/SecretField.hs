@@ -21,9 +21,9 @@ module UmbraVox.App.SecretField
 import Data.Bits (shiftL, shiftR, (.&.), (.|.))
 import Data.Char (chr, isControl, ord)
 import qualified Data.ByteString as BS
-import qualified Data.ByteString.Char8 as C8
 
 import UmbraVox.Crypto.ConstantTime (constantEq)
+import UmbraVox.Identity.Passphrase (passphraseBytes)
 import UmbraVox.Crypto.SecureBytes (SecureBytes, fromByteString, toByteString, zeroAndFree)
 
 -- | Characters as big-endian 32-bit words, and the cursor in characters.
@@ -83,7 +83,7 @@ moveSecret d (Secret buf n c) = Secret buf n (max 0 (min n (c + d)))
 -- | The bytes the store takes, the same as the text prompt gives for typed
 -- input.
 secretBytes :: Secret -> IO SecureBytes
-secretBytes s = fromByteString . C8.pack =<< secretText s
+secretBytes s = passphraseBytes =<< secretText s
 
 sameSecret :: Secret -> Secret -> IO Bool
 sameSecret (Secret a _ _) (Secret b _ _) = constantEq <$> toByteString a <*> toByteString b

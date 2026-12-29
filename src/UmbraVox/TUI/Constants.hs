@@ -2,7 +2,7 @@
 module UmbraVox.TUI.Constants
     ( maxInputLen, maxDialogBufLen, fitsComposer
     , composerFullNote, pasteTooLongNote, maxPasteKept
-    , fieldTooLongNote, noFieldNote, pasteLostNote, pasteIdleUs
+    , fieldTooLongNote, noFieldNote, pasteLostNote, pasteIdleUs, pasteTotalUs
     , minTermRows, maxTermRows, minTermCols, maxTermCols
     , defaultTermRows, defaultTermCols
     , minLeftPaneW, leftPaneRatio
@@ -36,6 +36,10 @@ maxPasteKept = 4 * maxInputLen
 -- | A paste that stops this long between two characters has no end.
 pasteIdleUs :: Int
 pasteIdleUs = 2 * 1000000
+
+-- | The longest one paste may take.
+pasteTotalUs :: Int
+pasteTotalUs = 30 * 1000000
 
 minTermRows, maxTermRows, minTermCols, maxTermCols :: Int
 minTermRows = 24; maxTermRows = 100; minTermCols = 80; maxTermCols = 300

@@ -2,6 +2,7 @@
 module Main (main) where
 
 import UmbraVox.App.SecretField (secretBytes)
+import UmbraVox.Identity.Passphrase (passphraseBytes)
 import UmbraVox.App.StartFlow (Flow(..), chosenPassphrase, wipeFlow)
 import UmbraVox.Edit.Line (Line(..))
 import UmbraVox.TUI.StartDialog (newUnlockDialog, refuseUnlock, runFirstStart, runUnlock)
@@ -15,12 +16,12 @@ import Control.Exception (IOException, SomeException, finally, try)
 import Control.Monad (unless, void, when)
 import Data.IORef (modifyIORef', IORef, newIORef, readIORef, writeIORef)
 import Data.List (intercalate, isPrefixOf)
-import qualified Data.ByteString.Char8 as C8
 import UmbraVox.TUI.Ascii (asciiEncoding)
 import UmbraVox.TUI.FirstStart (firstStartQuestion)
 import UmbraVox.App.Capabilities (Capability(..), capabilityAllowed)
 import UmbraVox.App.DisplayName (askDisplayName, keepDisplayName)
 import UmbraVox.App.Erase (Outcome(..), outcomeLines)
+import UmbraVox.App.InstanceLock (lockFiles, lockPaths)
 import UmbraVox.App.Cli (UiFlags(..), parseUiArgs, uiUsage, versionLine)
 import UmbraVox.App.Defaults (defaultDHTPort)
 import System.Environment (getArgs)
@@ -30,7 +31,6 @@ import System.IO (hIsTerminalDevice, hSetBuffering, hSetEncoding, hFlush, hSetEc
 import System.Posix.Signals (installHandler, Handler(Catch))
 import Foreign.C.Types (CInt(..))
 import UmbraVox.App.RuntimeLog (logEvent, runtimeLoggingEnabled)
-import UmbraVox.Crypto.SecureBytes (fromByteString)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey)
 import UmbraVox.ReviewMark (reviewNoticeLines)
 import UmbraVox.BuildProfile
@@ -42,7 +42,7 @@ import UmbraVox.TUI.ChatWrap (emptyPaneCache)
 import UmbraVox.TUI.Render (getTermSize, clampSize, calcLayout,
                             withRawMode, render)
 import UmbraVox.TUI.Input (eventLoop)
-import UmbraVox.TUI.Terminal (alternateScreen, mouseOff)
+import UmbraVox.TUI.Terminal (mouseOff)
 import UmbraVox.TUI.RuntimeNetwork
     (dhtBootstrapEntry, inboundPathOpen, startDHTParticipation, startListenerIfNeeded, startPresenceSync)
 import UmbraVox.App.KeepSession (defaultKeepTimes)
@@ -137,6 +137,9 @@ main = do
                     hPutStrLn stderr relayNodeUsage
                     exitWith (ExitFailure 2)
                 Right relayCfg -> do
+                    dir <- dataDirectory opts
+                    lockFiles (lockPaths dir Nothing)
+                        >>= either (\e -> hPutStrLn stderr ("umbravox: " ++ e) >> exitWith (ExitFailure 1)) pure
                     r <- runRelayNode relayCfg
                     case r of
                         Left e -> hPutStrLn stderr e >> exitWith (ExitFailure 1)
@@ -309,7 +312,7 @@ promptPassphrase newStore = do
     putStrLn ""
     case result of
         Right "" -> pure (Just GeneratePassphrase)
-        Right line -> Just . TypedPassphrase <$> fromByteString (C8.pack line)
+        Right line -> Just . TypedPassphrase <$> passphraseBytes line
         Left _ -> pure Nothing
 
 -- | The y/N question for a weak passphrase (D25-25); only a yes uses it.
@@ -523,7 +526,7 @@ runUi flags = do
     usual <- getUncaughtExceptionHandler
     setUncaughtExceptionHandler $ \e ->
         logEvent cfg "app.thread_error" [("reason", show e)]
-    withRawMode (askColour st ascii >> alternateScreen (render st >> eventLoop st))
+    withRawMode (askColour st ascii >> render st >> eventLoop st)
         `finally` (restoreTerminal >> setUncaughtExceptionHandler usual)
     erased <- cuErased <$> readIORef (asCover st)
     case erased of

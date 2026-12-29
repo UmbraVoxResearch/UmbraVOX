@@ -11,7 +11,7 @@ import Control.Exception (finally)
 import Control.Monad (forM, forM_, unless)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as C8
-import Data.IORef (readIORef, writeIORef)
+import Data.IORef (modifyIORef', readIORef, writeIORef)
 import Data.List (isInfixOf, isPrefixOf, sort)
 import Data.Maybe (isJust)
 import GHC.Clock (getMonotonicTime)
@@ -27,9 +27,13 @@ import Test.TUI.Sim.Util (mkTestState)
 import Test.Util (assertEq, getProjectTmpDir, strToBS)
 import UmbraVox.App.Cover (Asking(..), Cover(..), Phase(..))
 import UmbraVox.App.Erase
+import UmbraVox.App.InstanceLock (lockFiles, lockPaths)
 import UmbraVox.App.LockPrefs (saveDeleteFree)
 import UmbraVox.App.Options (Options(..), currentOptions, setOptions)
-import UmbraVox.App.RuntimeLog (logEvent)
+import UmbraVox.App.RuntimeLog (logEvent, runtimeLoggingEnabled)
+import UmbraVox.App.DurableFile (Steps(..), realSteps)
+import Foreign.C.Error (Errno(..), eACCES, eDQUOT, eNOSPC)
+import GHC.IO.Exception (IOErrorType(..), IOException(..))
 import UmbraVox.App.Startup (installUnlockedStore)
 import UmbraVox.Crypto.Random (randomBytes)
 import UmbraVox.Crypto.SecureBytes (fromByteString)
@@ -46,7 +50,7 @@ runTests = do
     and <$> sequence
         [ testOffered, testWarning, testNo, testPassphrase, testFree, testFreeCancels
         , testHidden, testQuiet, testText, testScope, testSalt, testLinks, testStuck
-        , testNothingRecreated, testRestored, testFinish, testOtherStore, testStray, testNames ]
+        , testNothingRecreated, testFullDisk, testRestored, testFinish, testOtherStore, testStray, testNames ]
 
 -- | A folder of this test alone and the options that point into it.
 withFolder :: (FilePath -> IO Bool) -> IO Bool
@@ -129,10 +133,14 @@ fullLockNow st = do
 
 -- | Run the event loop until @done@, for at most ten seconds.
 loopUntil :: AppState -> IO Bool -> IO Bool
-loopUntil st done = do
+loopUntil st done = fst <$> loopOutput st done
+
+-- | 'loopUntil', and what was written.
+loopOutput :: AppState -> IO Bool -> IO (Bool, String)
+loopOutput st done = do
     result <- newEmptyMVar
-    withStdinPipe $ \w -> do
-        _ <- written $ do
+    out <- withStdinPipe $ \w ->
+        written $ do
             over <- newEmptyMVar
             _ <- forkIO (eventLoop st `finally` putMVar over ())
             ok <- waitFor done
@@ -142,8 +150,7 @@ loopUntil st done = do
             takeMVar over
             writeIORef (asRunning st) running
             putMVar result ok
-        pure ()
-    takeMVar result
+    (,) <$> takeMVar result <*> pure out
 
 -- | Ask @done@ again and again, for at most ten seconds.
 waitFor :: IO Bool -> IO Bool
@@ -229,10 +236,13 @@ testFree = withClient True $ \st dir -> do
     press st "dy"
     a <- assertEq "no passphrase is asked" (Just (Warned, False)) =<< asking st
     b <- intact dir
-    done <- loopUntil st (isJust . cuErased <$> readIORef (asCover st))
+    -- Something was copied since the lock.
+    modifyIORef' (asCover st) (\u -> u { cuCopied = True })
+    (done, out) <- loopOutput st (isJust . cuErased <$> readIORef (asCover st))
     left <- there dir ("identity.store" : own)
     c <- assertEq "after the quiet time everything is deleted" (True, []) (done, left)
-    pure (a && b && c)
+    d <- assertEq "and the clipboard is emptied" True ("\ESC]52;c;\a" `isInfixOf` out)
+    pure (a && b && c && d)
 
 testFreeCancels :: IO Bool
 testFreeCancels = withClient True $ \st dir -> do
@@ -311,6 +321,8 @@ testScope :: IO Bool
 testScope = withStore $ \st dir -> do
     (temp, h) <- openBinaryTempFile dir "identity-store.tmp"
     hClose h
+    held <- lockFiles (lockPaths dir (Just (dir </> "identity.store")))
+    either (putStrLn . ("  FAIL: " ++)) pure held
     r <- eraseAll (asConfig st)
     a <- assertEq "nothing left over" (Just []) (leftOf r)
     b <- assertEq "the temporary file of a save went too" False =<< doesPathExist temp
@@ -369,11 +381,38 @@ testNothingRecreated = withStore $ \st dir -> do
     opts <- currentOptions
     setOptions opts { optDebugLog = Just True }
     writeIORef (cfgEphemeral cfg) False
+    removeFile (dir </> "umbravox.log")
+    -- Without this the check of the log below says nothing.
+    logEvent cfg "early.line" []
+    written' <- there dir ["umbravox.log"]
+    logs <- runtimeLoggingEnabled cfg
+    control <- assertEq "the log is written where this build logs at all" logs (not (null written'))
     held <- readIORef (cfgIdentityStore cfg)
     _ <- eraseAll cfg
     logEvent cfg "late.line" []
     forM_ held $ \s -> identityStoreSetSettings s [("late", Just (strToBS "1"))]
-    assertEq "neither the log nor the store came back" [] =<< there dir ["umbravox.log", "identity.store"]
+    gone <- assertEq "neither the log nor the store came back" [] =<< there dir ["umbravox.log", "identity.store"]
+    pure (control && gone)
+
+-- | A disk with no room for the marker: the data goes all the same (D25-63).
+testFullDisk :: IO Bool
+testFullDisk = fmap and $ forM [(eNOSPC, True), (eDQUOT, True), (eACCES, False)] $ \(code, goes) ->
+    withStore $ \st dir -> do
+        opts <- currentOptions
+        t <- targetsFor opts (dir </> "identity.store") []
+        let refused = IOError Nothing ResourceExhausted "sync" "refused" (Just (number code)) Nothing
+            number (Errno n) = n
+            full = realSteps { stepSyncFile = \_ _ -> ioError refused }
+        r <- eraseWithSteps full (asConfig st) t
+        left <- there dir ["identity.store", "umbravox.db", "erasing"]
+        if goes
+            then do
+                a <- assertEq "the data is gone, and no marker" [] left
+                b <- assertEq "it says a cut-off would not have been finished" True $ case r of
+                    Right (m, o) -> any ("could not be recorded" `isInfixOf`) (outcomeLines m o)
+                    Left _ -> False
+                pure (a && b)
+            else assertEq "another failure removes nothing" ["identity.store", "umbravox.db"] left
 
 -- | A delete that left something over keeps its marker.  An identity file
 -- put back after that (a restored backup) is not deleted unasked.

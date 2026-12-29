@@ -18,6 +18,7 @@ module UmbraVox.TUI.IdentityWarning
     ( raiseIdentityWarning
     , openPendingWarning
     , refusedWhileWarned
+    , takenDown
     , fingerprintRows
       -- * One dial over several routes
     , MismatchLog
@@ -30,7 +31,7 @@ module UmbraVox.TUI.IdentityWarning
 import Control.Exception (SomeException, fromException)
 import Control.Monad (forM_, unless, void, when)
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
-import Data.List (intercalate)
+import Data.List (intercalate, isPrefixOf)
 import Data.Maybe (fromMaybe, isNothing)
 
 import UmbraVox.App.RuntimeLog (logEvent)
@@ -120,6 +121,12 @@ openPendingWarning st = do
                 if isNothing d then (Just (DlgModal modal), True) else (d, False)
             when opened (writeIORef (asDialogScroll st) 0)
         _ -> pure ()
+
+-- | A dialog that something else takes off the screen (the cover, Lock or
+-- Quit) was not answered: a warning then stays waiting.  Only the user's own
+-- answer closes it for good.
+takenDown :: Modal -> IO ()
+takenDown m = unless ("identity-" `isPrefixOf` mdId m) (mdClose m)
 
 data View = Summary | Details | Pinned | ConfirmRemove
     deriving stock (Eq, Show)

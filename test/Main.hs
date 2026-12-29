@@ -31,6 +31,7 @@ import qualified Test.App.MVPScope as AppMVPScope
 import qualified Test.App.IdentityStartup as AppIdentityStartup
 import qualified Test.App.LockWorkflow as AppLockWorkflow
 import qualified Test.App.ChangePassphrase as AppChangePassphrase
+import qualified Test.App.InstanceLock as AppInstanceLock
 import qualified Test.App.StartFlow as AppStartFlow
 import qualified Test.Chat.API as ChatAPI
 import qualified Test.Chat.Contacts as ChatContacts
@@ -287,6 +288,7 @@ main = do
             setOptions noOptions { optData = Just (tmp </> "umbravox-data") }
     ok <- case args of
         ("startup-process-child":answer:_) -> AppStartup.runStartupProcessChild answer
+        ["hold-instance-lock", dir] -> AppInstanceLock.holdLocks dir
         (x:_) | isShardCommand x -> runShardCommand x
         [] -> runSuiteArg "required"
         (x:_) -> runSuiteArg x
@@ -657,6 +659,7 @@ coreSuites =
     , Suite "identity-startup" AppIdentityStartup.runTests
     , Suite "lock-workflow" AppLockWorkflow.runTests
     , Suite "change-passphrase" AppChangePassphrase.runTests
+    , Suite "instance-lock" AppInstanceLock.runTests
     , Suite "cover" TUICover.runTests
     , Suite "erase" TUIErase.runTests
     , Suite "start-flow" AppStartFlow.runTests
@@ -864,6 +867,7 @@ secureMVPSuites =
     , Suite "identity-startup" AppIdentityStartup.runTests
     , Suite "lock-workflow" AppLockWorkflow.runTests
     , Suite "change-passphrase" AppChangePassphrase.runTests
+    , Suite "instance-lock" AppInstanceLock.runTests
     , Suite "cover" TUICover.runTests
     , Suite "erase" TUIErase.runTests
     , Suite "start-flow" AppStartFlow.runTests

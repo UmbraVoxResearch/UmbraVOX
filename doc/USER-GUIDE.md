@@ -88,6 +88,12 @@ copy.
 Without a terminal the same questions are asked as plain text. A weak
 passphrase from a passphrase file is used, with a warning.
 
+Every letter counts, in any alphabet. Type accented letters the same way each
+time: a computer can write the same accented letter in two ways, and UmbraVOX
+takes them as different. An identity made by an earlier version with letters
+outside plain English is still opened by the same passphrase, and is saved
+again in the new way the first time.
+
 ### 3.3 Your first chat
 
 With nobody there yet, the main screen offers two actions. Use Up, Down and
@@ -115,6 +121,10 @@ state, and can cancel it. **F4, Connection** (or a click on the line above the
 messages) shows your helper and whether it answers.
 
 ### 3.4 Later starts
+
+Only one UmbraVOX runs at a time with the same data folder or identity. A
+second one says `UmbraVOX is already running` and ends without changing
+anything. Nothing is left behind by a crash that would keep the next start out.
 
 A dialog asks for the passphrase. After a wrong one it says so and you try
 again; after three wrong ones it waits 1, 2, 4 and up to 30 seconds between
@@ -460,6 +470,10 @@ above the message box, also after the connection has ended.
   messages or written Private Notes. A full lock never asks.
 - Text you typed and did not send is kept per conversation until you do a
   full lock or quit.
+- A copied message is what the screen shows: line breaks become spaces, and
+  hidden control characters are removed. After a full lock, a timed erase and
+  **Delete everything**, UmbraVOX clears the clipboard if you copied something
+  in it. Not every terminal allows a program to do that.
 - A paste into the message box goes in whole or not at all (at most 4096
   characters). Line breaks in it become spaces; nothing is sent until you
   press Enter. On a terminal without bracketed paste a paste arrives as typed
@@ -553,7 +567,10 @@ These are kept in your encrypted identity, not in the configuration file.
 **Full lock:** on the cover press C, then C again within two seconds, and then
 nothing for a moment. Any other key or a paste cancels. This closes every
 session, stops all network activity, discards chats, unsent text and Private
-Notes, and clears the keys as far as the program can. Anyone at your keyboard
+Notes, and clears the keys as far as the program can. It also clears the
+clipboard if you copied something in UmbraVOX, where your terminal allows it.
+Passphrases you typed may stay in the computer's memory until the program
+ends. Anyone at your keyboard
 can do this. After one second without input, press Enter and give your
 passphrase to unlock, or press Ctrl+Q to quit. Pending requests are lost. Your
 contacts are kept: Ctrl+N opens a chat again.
@@ -572,6 +589,10 @@ saved or exported elsewhere. It cannot remove copies, backups or snapshots, the
 terminal's scrollback or swap, and an SSD may keep old blocks, so **this is not a
 secure erasure**. A copy of the identity file that survives is protected only by
 your passphrase. Your contacts are not told and keep your name and keys.
+
+If the disk is too full to record that a delete was begun, the files are
+removed all the same, and the program says that a delete cut off half way would
+not have been finished later.
 
 If a file cannot be removed, the program names it and ends with an error. The
 file `erasing` in the data folder records that a delete was begun: the next
@@ -761,6 +782,8 @@ firewall or provider may keep records of their own.
 |---|---|
 | "Terminal size ... At least 80x24 is needed." | Make the window bigger or the font smaller. |
 | "Wrong passphrase: nothing was changed." | Try again. Check keyboard layout and Caps Lock. |
+| "UmbraVOX is already running with this data folder or identity" | Use the one that is running (look in other windows, and for a helper on the same folder), or close it first. |
+| "Either passphrase may be the right one" | A change of passphrase failed half way. Keep both until you have opened UmbraVOX once more. |
 | "Weak: ..." when you choose a passphrase | It can be guessed from a copy of the store file. Choose **No** and type a longer one, or let the app make one. |
 | "WARNING: the passphrase in the passphrase file is weak" | Change it in the app (F2, Settings, Security, **p**) and then in the file. |
 | "No conversation: press Ctrl+N" | Choose a conversation first. |

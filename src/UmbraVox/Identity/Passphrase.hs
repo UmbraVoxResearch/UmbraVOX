@@ -29,14 +29,31 @@ module UmbraVox.Identity.Passphrase
     , passphraseFileRemedy
     , generateStorePassphrase
     , generatedPassphraseWords
+    , passphraseBytes
+    , oldForm
     ) where
 
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as C8
+import qualified Data.Text as T
+import qualified Data.Text.Encoding as TE
 import Data.Word (Word8)
 
 import UmbraVox.Crypto.BIP39 (generatePassphrase)
 import UmbraVox.Crypto.SecureBytes (SecureBytes, fromByteString)
+
+-- | The bytes of a typed passphrase: its UTF-8.
+passphraseBytes :: String -> IO SecureBytes
+passphraseBytes = fromByteString . TE.encodeUtf8 . T.pack
+
+-- | What earlier versions made of typed characters: one byte each, the low
+-- one, so other letters than Latin ones lost most of themselves.  'Nothing'
+-- when that is the same bytes (ASCII) or @bytes@ are no UTF-8.  A store that
+-- opens only with this form is written again with @bytes@.
+oldForm :: BS.ByteString -> Maybe BS.ByteString
+oldForm bytes = case TE.decodeUtf8' bytes of
+    Right text | old <- C8.pack (T.unpack text), old /= bytes -> Just old
+    _ -> Nothing
 
 -- | The floor.  At the MVP's single HKDF-SHA256 per guess (about a
 -- thousand million guesses per second on one GPU) 60 bits is about

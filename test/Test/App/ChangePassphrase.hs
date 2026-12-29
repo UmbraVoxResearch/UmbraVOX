@@ -5,7 +5,10 @@ module Test.App.ChangePassphrase (runTests) where
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as C8
 import Data.IORef (readIORef, writeIORef)
+import Control.Monad (when)
 import Data.List (isInfixOf, isPrefixOf)
+import qualified Data.Text as T
+import qualified Data.Text.Encoding as TE
 import System.Directory (createDirectoryIfMissing, removePathForcibly)
 import System.FilePath ((</>))
 
@@ -15,7 +18,10 @@ import Test.Util (assertEq, getProjectTmpDir)
 import UmbraVox.App.ChangePassphrase
 import UmbraVox.App.DurableFile (Steps(..), realSteps)
 import UmbraVox.Crypto.SecureBytes (SecureBytes, fromByteString)
+import UmbraVox.Identity.Passphrase (passphraseBytes)
 import UmbraVox.Identity.Store
+import UmbraVox.App.Startup (readPassphraseFile, reopenIdentityStore)
+import System.Posix.Files (setFileMode)
 import qualified Test.TUI.Screens as Screens
 import UmbraVox.TUI.Dialog
 import UmbraVox.TUI.Overlay (overlayOf)
@@ -36,7 +42,9 @@ runTests = do
     createDirectoryIfMissing True dir
     and <$> sequence
         [ testChange dir, testWrongCurrent dir, testWriteFails dir, testLocked dir
-        , testDialog dir, testMade dir, testWeakDialog dir, testShow dir ]
+        , testDialog dir, testMade dir, testWeakDialog dir, testShow dir
+        , testBothFail dir, testNonLatin dir, testOldForm dir, testRewriteFails dir
+        , testPassphraseFile dir ]
 
 secret :: String -> IO SecureBytes
 secret = fromByteString . C8.pack
@@ -275,3 +283,98 @@ testShow dir = do
     j <- assertEq "hidden again there" (False, True)
         ("zebra" `isInfixOf` seen', "[ Show ]" `isInfixOf` seen')
     pure (a && b && c && d && e && f && g && i && j)
+
+-- | The write and the writing back both fail after the file was replaced:
+-- neither passphrase may be called the one.
+testBothFail :: FilePath -> IO Bool
+testBothFail dir = do
+    (st, _) <- withStore dir "bothfail"
+    Just store <- readIORef (cfgIdentityStore (asConfig st))
+    let broken = realSteps { stepSyncDir = \_ -> ioError (userError "no sync") }
+    writeIORef (cfgIdentityStore (asConfig st)) (Just (identityStoreWithSteps broken store))
+    toNew st
+    typeOwn st
+    enter st new
+    enter st new
+    said <- bodyOf st
+    assertEq "either passphrase may be the right one, neither is promised" (True, False)
+        ("Either passphrase" `isInfixOf` said, "old passphrase is still" `isInfixOf` said)
+
+-- | A passphrase that is not Latin keeps every character (review F4).
+testNonLatin :: FilePath -> IO Bool
+testNonLatin dir = do
+    (st, path) <- withStore dir "nonlatin"
+    let cyrillic = "\x0430\x0431\x0432\x0433 \x0434\x0435\x0436\x0437 \x0438\x0439\x043A\x043B \x043C\x043D\x043E\x043F"
+        twin = map (toEnum . (`mod` 256) . fromEnum) cyrillic :: String
+    toNew st
+    typeOwn st
+    enter st cyrillic
+    -- A weak one is asked about first.
+    asked <- titleNow st
+    when (asked == "Weak passphrase") $ handleEvent st (KeyChar 'y')
+    enter st cyrillic
+    let utf8 = BS.unpack (TE.encodeUtf8 (T.pack cyrillic))
+    a <- assertEq "the typed characters open it, as UTF-8" True
+        =<< opens path (map (toEnum . fromIntegral) utf8)
+    b <- assertEq "the one-byte look-alike does not" False =<< opens path twin
+    pure (a && b)
+
+typed :: String
+typed = "\x0430\x0431\x0432\x0433 \x0434\x0435\x0436\x0437 \x0438\x0439\x043A\x043B"
+
+-- | A store as an earlier version made it from 'typed': one byte a character.
+oldStore :: FilePath -> String -> IO FilePath
+oldStore dir name = do
+    (ik, _) <- mkIdentity
+    let path = dir </> (name ++ ".store")
+    pw <- secret (map (toEnum . (`mod` 256) . fromEnum) typed)
+    _ <- createIdentityStore path pw ik >>= either (ioError . userError . show) pure
+    pure path
+
+asToday :: FilePath -> IO Bool
+asToday path = either (const False) (const True) <$> (unlockIdentityStore path =<< passphraseBytes typed)
+
+oneByte :: FilePath -> IO Bool
+oneByte path = opens path (map (toEnum . (`mod` 256) . fromEnum) typed)
+
+testOldForm :: FilePath -> IO Bool
+testOldForm dir = do
+    path <- oldStore dir "oldform"
+    st <- mkTestState
+    before <- BS.readFile path
+    a <- assertEq "a look without opening it for use writes nothing" (True, True)
+        =<< ((,) <$> asToday path <*> ((== before) <$> BS.readFile path))
+    r <- reopenIdentityStore (asConfig st) path =<< passphraseBytes typed
+    b <- assertEq "opened" True (either (const False) (const True) r)
+    c <- assertEq "and written again: now as typed, the one-byte form no longer" (True, False)
+        =<< ((,) <$> asToday path <*> oneByte path)
+    pure (a && b && c)
+
+testRewriteFails :: FilePath -> IO Bool
+testRewriteFails dir = do
+    path <- oldStore dir "rewritefails"
+    before <- BS.readFile path
+    pw <- passphraseBytes typed
+    let broken = realSteps { stepRename = \_ _ -> ioError (userError "disk full") }
+    r <- openIdentityStoreWith broken path pw
+    a <- case r of
+        Left e -> assertEq ("opens: " ++ show e) True False
+        Right store -> assertEq "opens, and the screen lock takes the typed passphrase" True
+            =<< identityStoreCheckPassphrase store pw
+    b <- assertEq "the file is as it was" True . (== before) =<< BS.readFile path
+    c <- assertEq "and opens the next time" True =<< asToday path
+    pure (a && b && c)
+
+-- | A passphrase file holds UTF-8; it opens a store typed into an earlier
+-- version, by the same rule.
+testPassphraseFile :: FilePath -> IO Bool
+testPassphraseFile dir = do
+    path <- oldStore dir "file"
+    let file = dir </> "pass.txt"
+    BS.writeFile file (TE.encodeUtf8 (T.pack (typed ++ "\n")))
+    setFileMode file 0o600
+    st <- mkTestState
+    r <- reopenIdentityStore (asConfig st) path =<< readPassphraseFile file
+    a <- assertEq "opened" True (either (const False) (const True) r)
+    b <- assertEq "written again" False =<< oneByte path
+    pure (a && b)

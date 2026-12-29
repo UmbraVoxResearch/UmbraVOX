@@ -108,6 +108,8 @@ module UmbraVox.Identity.Store
       -- * Lifecycle
     , createIdentityStore
     , unlockIdentityStore
+    , openIdentityStore
+    , openIdentityStoreWith
     , identityStoreIdentity
     , identityStoreReplaceIdentity
     , identityStoreCheckPassphrase
@@ -199,7 +201,7 @@ module UmbraVox.Identity.Store
 
 import UmbraVox.Crypto.ConstantTime (constantEq)
 import Control.Exception
-    ( IOException, SomeAsyncException, SomeException, catch, fromException, onException, throwIO, try
+    ( IOException, SomeAsyncException, bracket, SomeException, catch, fromException, onException, throwIO, try
     , uninterruptibleMask_ )
 import Control.Monad (unless)
 import Data.ByteString (ByteString)
@@ -228,8 +230,9 @@ import UmbraVox.App.SettingRows (lookupRow, putRow, rowBytes, rowKeyLen, rowsOf)
 import qualified UmbraVox.Crypto.Generated.FFI.GCM as GCMFFI
 import qualified UmbraVox.Crypto.Generated.FFI.HKDF as HKDFFFI
 import UmbraVox.Crypto.Random (randomBytes)
-import UmbraVox.Crypto.SecureBytes (SecureBytes, copySecureBytes, toByteString, zeroAndFree)
+import UmbraVox.Crypto.SecureBytes (SecureBytes, copySecureBytes, fromByteString, toByteString, zeroAndFree)
 import UmbraVox.Crypto.Signal.X3DH (IdentityKey(..), generateIdentityKey)
+import UmbraVox.Identity.Passphrase (oldForm)
 import UmbraVox.Identity.Pin
     ( Fingerprint(..), InvEndpoint(..), InvRelay(..), encodeInvRelays, parseInvRelays
     , invitationMaxRelays, fingerprintFromBytes
@@ -270,6 +273,9 @@ data StoreError
       -- ^ A change to the personal cards is against their rules.
     | StoreNotAccepted
       -- ^ The contact is pending: not an accepted relationship.
+    | StoreEitherPassphrase !String
+      -- ^ A passphrase change failed and could not be taken back: the file
+      -- opens with the old passphrase or with the new one.
     deriving stock (Eq, Show)
 
 ------------------------------------------------------------------------
@@ -1101,12 +1107,41 @@ createIdentityStore path passphrase identity = do
                 Left e -> zeroAndFree own >> pure (Left e)
                 Right () -> pure (Right store)
 
--- | Unlock an existing store with a passphrase.
+-- | Open an existing store to use it: as 'unlockIdentityStore', and a store
+-- that opened only with the old one-byte form is written again with the
+-- passphrase as it is now.  When that write fails the store stays as it was,
+-- opens all the same, and the next opening tries again.
+openIdentityStore :: FilePath -> SecureBytes -> IO (Either StoreError IdentityStore)
+openIdentityStore = openIdentityStoreWith realSteps
+
+-- | 'openIdentityStore' saving through @steps@.
+openIdentityStoreWith :: Steps -> FilePath -> SecureBytes -> IO (Either StoreError IdentityStore)
+openIdentityStoreWith steps path passphrase =
+    unlockIdentityStore path passphrase >>= traverse (upgrade . identityStoreWithSteps steps)
+  where
+    upgrade store = do
+        (_, own) <- readIORef (isSecret store)
+        now <- constantEq <$> toByteString own <*> toByteString passphrase
+        unless now (() <$ identityStoreChangePassphrase store passphrase)
+        pure store
+
+-- | Unlock an existing store with a passphrase: its UTF-8 first, then the
+-- form earlier versions wrote ('oldForm').  Nothing is written.
 unlockIdentityStore
     :: FilePath
     -> SecureBytes
     -> IO (Either StoreError IdentityStore)
 unlockIdentityStore path passphrase = do
+    first <- unlockExactly path passphrase
+    case first of
+        Left StoreWrongPassphrase ->
+            toByteString passphrase >>= maybe (pure first) older . oldForm
+        _ -> pure first
+  where
+    older old = bracket (fromByteString old) zeroAndFree (unlockExactly path)
+
+unlockExactly :: FilePath -> SecureBytes -> IO (Either StoreError IdentityStore)
+unlockExactly path passphrase = do
     exists <- doesFileExist path
     if not exists
         then pure (Left StoreNotFound)
@@ -1277,13 +1312,17 @@ identityStoreCheckPassphrase store given = withMVar (isLock store) $ \_ -> do
         then pure False
         else do
             (_, own) <- readIORef (isSecret store)
-            constantEq <$> toByteString own <*> toByteString given
+            held <- toByteString own
+            typed <- toByteString given
+            -- The old form too: a store that could not be written again.
+            pure (constantEq held typed || maybe False (constantEq held) (oldForm typed))
 
 -- | Write the store again under @new@, with a fresh salt and nonce, in one
 -- atomic replace.  On any failure the old passphrase and salt stay in
 -- memory and the old state is written back (the failure can be the
--- directory sync after the rename).  The old buffer is freed only after the
--- new file is written.
+-- directory sync after the rename).  When writing back fails too the answer
+-- is 'StoreEitherPassphrase'.  The old buffer is freed only after the new
+-- file is written.
 identityStoreChangePassphrase :: IdentityStore -> SecureBytes -> IO (Either StoreError ())
 identityStoreChangePassphrase store new = withMVar (isLock store) $ \_ -> uninterruptibleMask_ $ do
     old@(_, oldPw) <- readIORef (isSecret store)
@@ -1293,11 +1332,27 @@ identityStoreChangePassphrase store new = withMVar (isLock store) $ \_ -> uninte
         else do
             salt <- randomBytes saltLen
             own <- copySecureBytes new
+            before <- readFileNow
             writeIORef (isSecret store) (salt, own)
-            let restore = writeIORef (isSecret store) old >> (() <$ writeStore store) >> zeroAndFree own
+            let restore = do
+                    writeIORef (isSecret store) old
+                    back <- writeStore store
+                    zeroAndFree own
+                    pure back
             r <- writeStore store `onException` restore
-            either (const restore) (const (zeroAndFree oldPw)) r
-            pure r
+            case r of
+                Right () -> zeroAndFree oldPw >> pure r
+                Left e -> do
+                    back <- restore
+                    -- Not written back and the file is no longer the one
+                    -- there was: it may hold either.
+                    now <- readFileNow
+                    let unchanged = before /= Nothing && now == before
+                    pure $ case back of
+                        Left _ | not unchanged -> Left (StoreEitherPassphrase (show e))
+                        _ -> r
+  where
+    readFileNow = either (\(_ :: IOException) -> Nothing) Just <$> try (BS.readFile (isPath store))
 
 -- | Full fingerprint of the stored identity.
 identityStoreFingerprint :: IdentityStore -> IO (Maybe Fingerprint)

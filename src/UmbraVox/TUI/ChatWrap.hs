@@ -11,6 +11,7 @@ module UmbraVox.TUI.ChatWrap
     , syncPane
     , wrapEntry
     , paneEntries
+    , shownText
     , shownCells
     , entrySpan
     , linkAt
@@ -170,9 +171,13 @@ anchorOf counts row = go 0 (max 0 row) counts
     go i r (c : cs@(_ : _)) | r >= c = go (i + 1) (r - c) cs
     go i r _ = (i, r)
 
+-- | One entry as the screen shows it, its time and name first.
+shownText :: PaneCache -> HistoryEntry -> String
+shownText c = map rcChar . entryChars (snd (pcKey c))
+
 -- | The entries of the pane, oldest first, each with its shown text.
 paneEntries :: PaneCache -> [(HistoryEntry, String)]
-paneEntries c = [ (e, map rcChar (entryChars (snd (pcKey c)) e)) | (e, _) <- pcEntries c ]
+paneEntries c = [ (e, shownText c e) | (e, _) <- pcEntries c ]
 
 -- | For each of the @height@ rows shown: its entry, and for each character
 -- its place in the entry's shown text.

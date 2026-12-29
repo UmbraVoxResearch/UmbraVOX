@@ -26,27 +26,40 @@ linksIn = go 0
             Hyperlink (i + 1) (i + 1 + label) url : go (i + n + 1) (drop n rest)
         | web s = let url = trimEnd (takeWhile inAddress s)
                       n = length url
-                  in Hyperlink i (i + n) url : go (i + n) (drop n s)
+                      after = go (i + n) (drop n s)
+                  in if hasHost url then Hyperlink i (i + n) url : after else after
         | otherwise = go (i + 1) rest
     -- After '[': the label's length, the address, and the characters used.
     labelled s = case break (`elem` ("[]" :: String)) s of
-        (label, ']' : '(' : more) -> case break (== ')') more of
-            (url, ')' : _) | web url -> Just (length label, url, length label + length url + 3)
+        (label, ']' : '(' : more) -> case break (== ')') (take maxAddress more) of
+            (url, ')' : _) | web url, hasHost url -> Just (length label, url, length label + length url + 3)
             _ -> Nothing
         _ -> Nothing
     inAddress x = not (isSpace x || isControl x || x `elem` ("<>\"" :: String))
     -- Punctuation after an address is the sentence's; a ')' stays when the
     -- address opened it.
-    trimEnd u = case reverse u of
-        x : before
-            | x `elem` (".,;:!?]'*" :: String) -> trimEnd (reverse before)
-            | x == ')', count ')' u > count '(' u -> trimEnd (reverse before)
-        _ -> u
+    -- Once over the address: the brackets are counted first.
+    trimEnd u = reverse (cutBack (count '(' u) (count ')' u) (reverse u))
+    cutBack opens closes (x : before)
+        | x `elem` (".,;:!?]'*" :: String) = cutBack opens closes before
+        | x == ')', closes > opens = cutBack opens (closes - 1) before
+    cutBack _ _ rest = rest
     count x = length . filter (== x)
+    -- A labelled address longer than this is no link.
+    maxAddress = 4096 :: Int
 
--- | Only web addresses without blanks or control characters are opened.
+-- | Only web addresses with a host and without blanks or control characters
+-- are opened.
 openable :: String -> Bool
-openable u = web u && not (any (\c -> isSpace c || isControl c) u)
+openable u = web u && hasHost u && not (any (\c -> isSpace c || isControl c) u)
+
+-- | An address with no host before the path: a browser would skip the extra
+-- slashes and go somewhere the site line does not name.
+hasHost :: String -> Bool
+hasHost u = case siteOf u of
+    "" -> False
+    ':' : _ -> False
+    _ -> True
 
 -- | Every character that is not printable ASCII is written as its code.
 shownAddress :: String -> String

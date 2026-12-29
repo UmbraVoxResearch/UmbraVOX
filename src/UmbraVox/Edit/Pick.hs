@@ -3,7 +3,7 @@
 -- position is a document (a message, a line) and a character in it, so
 -- what is copied holds none of the screen's wrapping.
 module UmbraVox.Edit.Pick
-    ( Pos(..), align, spanIn, copyText, copyMessages, messageSpan, offsetAt
+    ( Pos(..), align, spanIn, copyText, copyMessages, messageSpan, offsetAt, rowText
     ) where
 
 import Data.Char (isSpace)
@@ -78,3 +78,14 @@ offsetAt :: [Maybe Int] -> Int -> Maybe Int
 offsetAt row i = case [ o | Just o <- reverse (take (i + 1) row) ] ++ [ o | Just o <- drop (i + 1) row ] of
     o : _ -> Just o
     [] -> Nothing
+
+-- | The characters of an aligned row of @doc@, a blank where there is none.
+-- The indices grow along a row, so @doc@ is gone over once.
+rowText :: String -> [Maybe Int] -> String
+rowText = go 0
+  where
+    go _ _ [] = []
+    go at doc (Nothing : more) = ' ' : go at doc more
+    go at doc (Just i : more) = case drop (i - at) doc of
+        here@(c : _) -> c : go i here more
+        [] -> ' ' : go at doc more

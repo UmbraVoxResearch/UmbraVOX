@@ -23,6 +23,7 @@ data ChangeError
     | MustWait Int        -- ^ seconds before another entry is taken
     | EmptyNew
     | ChangeFailed String
+    | ChangeUncertain String  -- ^ and the old state could not be written back
     deriving stock (Eq, Show)
 
 -- | The open store, unless there is none or the client is locked.
@@ -60,7 +61,9 @@ changePassphrase cfg new = openStore cfg >>= either (pure . Left) change
         | otherwise = do
             r <- identityStoreChangePassphrase store new
             logEvent cfg "identity.passphrase" [("result", either (const "failed") (const "changed") r)]
-            pure (either (Left . ChangeFailed . show) Right r)
+            pure (either (Left . failed) Right r)
+    failed (StoreEitherPassphrase why) = ChangeUncertain why
+    failed e = ChangeFailed (show e)
 
 -- | What to say when the passphrase also lives in a file the app does not
 -- write.

@@ -142,6 +142,7 @@ display-name
 identity-startup
 lock-workflow
 change-passphrase
+instance-lock
 cover
 erase
 start-flow

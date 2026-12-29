@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 module UmbraVox.TUI.Input
     ( readKey, readCSI, readSS3, drainSeq, dropTyped
-    , eventLoop, handleEvent, inputStep, readPasteWith
+    , eventLoop, handleEvent, inputStep, readPasteWith, pasteSource
     , handleNormal, handleContact, handleChat, handleDialog, handleMouseDrag
     , handleSettingsDlg, handleNewConnDlg, handlePrivacyDlg
     , handleLockedInput
@@ -21,6 +21,7 @@ import UmbraVox.App.Cover (Cover(..), Phase(..))
 import UmbraVox.App.StartFlow (Flow, Outcome(..), flStep, isQuestion)
 import UmbraVox.Crypto.SecureBytes (SecureBytes, zeroAndFree)
 import Control.Concurrent (threadWaitRead)
+import GHC.Clock (getMonotonicTime)
 import System.Timeout (timeout)
 import Data.Maybe (isJust, isNothing, listToMaybe)
 import Control.Monad (void, when, unless, mfilter, forM_)
@@ -34,7 +35,7 @@ import UmbraVox.App.Capabilities (Capability(..), requireCapability)
 import UmbraVox.BuildProfile
     ( BuildPluginId(..), buildChasteOnly, pluginEnabled, pluginUnavailableStatus )
 import UmbraVox.TUI.Contacts.AddContact (isOldInviteLink, oldInviteRefusal)
-import UmbraVox.TUI.IdentityWarning (openPendingWarning)
+import UmbraVox.TUI.IdentityWarning (openPendingWarning, takenDown)
 import UmbraVox.TUI.Modal (modalClick, modalKey)
 import UmbraVox.TUI.Types
 import UmbraVox.TUI.Privacy (privacyCommand, privacyRowKey)
@@ -58,7 +59,7 @@ import UmbraVox.TUI.EmojiPicker
     )
 import UmbraVox.TUI.Constants
     ( maxDialogBufLen, fitsComposer, pasteTooLongNote, maxPasteKept
-    , fieldTooLongNote, noFieldNote, pasteLostNote, pasteIdleUs )
+    , fieldTooLongNote, noFieldNote, pasteLostNote, pasteIdleUs, pasteTotalUs )
 import UmbraVox.TUI.Actions (addSecureNotes, sendCurrentMessage,
     setStatus, adjustContactScroll)
 import UmbraVox.TUI.RuntimeLock (lockApp, resetIdentityKey, tryUnlockSecret)
@@ -154,9 +155,22 @@ readKey = do
                     '[' -> readCSI; 'O' -> readSS3; ']' -> dropReply oscEnds; _ -> pure KeyEscape
         _ -> pure (KeyChar c)
 
+-- | The next byte of a sequence that has begun; 'Nothing' after a pause.  A
+-- sequence that never ends (Alt+[ typed by hand) must not stop the loop, which
+-- times the cover.  A pause of this program itself is none.
+nextByte :: IO (Maybe Char)
+nextByte = timeout sequencePauseUs getChar >>= maybe arrived (pure . Just)
+  where
+    arrived = hReady stdin >>= \r -> if r then Just <$> getChar else pure Nothing
+
+sequencePauseUs :: Int
+sequencePauseUs = 300000
+
+withByte :: (Char -> IO InputEvent) -> IO InputEvent
+withByte k = nextByte >>= maybe (pure KeyUnknown) k
+
 readCSI :: IO InputEvent
-readCSI = do
-    c <- getChar
+readCSI = withByte $ \c ->
     case c of
         'A' -> pure KeyUp; 'B' -> pure KeyDown
         'C' -> pure KeyRight; 'D' -> pure KeyLeft
@@ -173,7 +187,7 @@ readCSI = do
   where
     drainTilde = hReady stdin >>= \r -> when r (void getChar)
     -- ESC[3~ is Delete; other forms with 3 are not used.
-    readDelete = getChar >>= \d -> if d == '~' then pure KeyDelete else drainSeq >> pure KeyUnknown
+    readDelete = withByte $ \d -> if d == '~' then pure KeyDelete else drainSeq >> pure KeyUnknown
 
 -- | Read a terminal's answer to its end and drop it: it may come long after
 -- it was asked for, and must not be taken as typing.  Gives up after a
@@ -196,13 +210,12 @@ oscEnds before c = c == '\a' || (before == '\ESC' && c == '\\')
 -- | @ESC[2...@: a bracketed paste begins with @ESC[200~@; other keys of
 -- this form (Insert, F9, F10) are not used.
 readCSITwo :: String -> IO InputEvent
-readCSITwo digits = do
-    c <- getChar
+readCSITwo digits = withByte $ \c ->
     case c of
-        '~' | digits == "00" -> maybe KeyPasteLost KeyPaste <$> readPasteWith (timeout pasteIdleUs getChar)
+        '~' | digits == "00" -> maybe KeyPasteLost KeyPaste <$> (pasteSource pasteTotalUs >>= readPasteWith)
             | digits == "01" -> pure KeyPasteEnd
             | otherwise -> pure KeyUnknown
-        _ | c >= '0' && c <= '9' -> readCSITwo (digits ++ [c])
+        _ | c >= '0' && c <= '9', length digits < 8 -> readCSITwo (digits ++ [c])
           | otherwise -> drainSeq >> pure KeyUnknown
 
 -- | The pasted text up to @ESC[201~@, at most 'maxPasteKept' characters of
@@ -221,12 +234,23 @@ readPasteWith next = go 0 [] ""
             then pure (Just (take (min maxPasteKept (n + 1 - length end)) (reverse kept')))
             else go (n + 1) kept' recent'
 
+-- | The characters of one paste: 'Nothing' when it stops for 'pasteIdleUs',
+-- or when it has gone on for @total@ microseconds: a paste without an end
+-- must not hold up the loop for ever.
+pasteSource :: Int -> IO (IO (Maybe Char))
+pasteSource total = do
+    start <- getMonotonicTime
+    pure $ do
+        now <- getMonotonicTime
+        if now - start > fromIntegral total / 1000000
+            then pure Nothing
+            else timeout pasteIdleUs getChar
+
 -- | Read a CSI sequence after seeing '2' (shift modifier).
 -- ESC[1;2A=Shift+Up, B=Shift+Down, C=Shift+Right, D=Shift+Left,
 -- H=Shift+Home, F=Shift+End.  Others are drained.
 readCSIShift :: IO InputEvent
-readCSIShift = do
-    c <- getChar
+readCSIShift = withByte $ \c ->
     case c of
         'A' -> pure KeyShiftUp
         'B' -> pure KeyShiftDown
@@ -240,12 +264,10 @@ readCSIShift = do
 -- F1=ESC[11~, F2=ESC[12~, F3=ESC[13~, F4=ESC[14~, F5=ESC[15~
 -- Shift+Arrow/Home/End = ESC[1;2x
 readCSIExtended :: IO InputEvent
-readCSIExtended = do
-    c2 <- getChar
+readCSIExtended = withByte $ \c2 ->
     case c2 of
-        ';' -> do
-            -- ESC[1;Nm — modifier sequence
-            modChar <- getChar
+        -- ESC[1;Nm — modifier sequence
+        ';' -> withByte $ \modChar ->
             case modChar of
                 '2' -> readCSIShift  -- shift modifier
                 '5' -> readWordKey KeyWordLeft KeyWordRight        -- Ctrl
@@ -259,14 +281,13 @@ readCSIExtended = do
         _   -> drainSeq >> pure KeyUnknown
   where
     drainTilde' = hReady stdin >>= \r -> when r (void getChar)
-    readWordKey left right = getChar >>= \d -> case d of
+    readWordKey left right = withByte $ \d -> case d of
         'D' -> pure left
         'C' -> pure right
         _ -> drainSeq >> pure KeyUnknown
 
 readSS3 :: IO InputEvent
-readSS3 = do
-    c <- getChar
+readSS3 = withByte $ \c ->
     case c of
         'P' -> pure KeyF1; 'Q' -> pure KeyF2
         'R' -> pure KeyF3; 'S' -> pure KeyF4
@@ -277,15 +298,16 @@ drainSeq = hReady stdin >>= \r -> when r (void getChar >> drainSeq)
 
 readMouseCSI :: IO InputEvent
 readMouseCSI = do
-    seqBody <- readMouseBody ""
-    pure (parseMouseCSI seqBody)
+    readMouseBody ""
   where
-    readMouseBody acc = do
-        ch <- getChar
-        let acc' = acc ++ [ch]
-        if ch == 'M' || ch == 'm'
-            then pure acc'
-            else readMouseBody acc'
+    -- A report is some ten characters.
+    readMouseBody acc
+        | length acc > 32 = pure KeyUnknown
+        | otherwise = withByte $ \ch -> do
+            let acc' = acc ++ [ch]
+            if ch == 'M' || ch == 'm'
+                then pure (parseMouseCSI acc')
+                else readMouseBody acc'
 
 parseMouseCSI :: String -> InputEvent
 parseMouseCSI raw =
@@ -1258,7 +1280,7 @@ dropDialog st = do
     case dlg of
         -- The menu's way back puts the dialog under it back: drop that too.
         Just (DlgModal m) | mdId m == "edit-menu" -> mdClose m >> dropDialog st
-        Just (DlgModal m) -> mdClose m
+        Just (DlgModal m) -> takenDown m
         _ -> pure ()
 
 handleOwnDialog :: AppState -> InputEvent -> IO ()

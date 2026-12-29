@@ -5,14 +5,14 @@
 -- passphrase field is wiped when it is replaced or locked away.
 module Test.TUI.Cover (runTests) where
 
-import Control.Concurrent (forkIO, threadDelay)
+import Control.Concurrent (forkIO, killThread, threadDelay)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
-import Control.Exception (finally)
-import Control.Monad (forM, forM_, when)
+import Control.Exception (SomeException, finally, try)
+import Control.Monad (forever, forM, forM_, when)
 import qualified Data.ByteString as BS
 import Data.Char (isDigit)
 import Data.IORef (modifyIORef', readIORef, writeIORef)
-import Data.List (isInfixOf, isPrefixOf, nub)
+import Data.List (isInfixOf, isPrefixOf, nub, tails)
 import qualified Data.Map.Strict as Map
 import System.Directory (createDirectoryIfMissing, doesFileExist, removeFile)
 import System.FilePath ((</>))
@@ -39,13 +39,16 @@ import UmbraVox.Protocol.Handshake (genIdentity, handshakeInitiator, handshakeRe
 import UmbraVox.TUI.Actions.Session (addRequestSession, addSessionFor, sendCurrentMessage)
 import UmbraVox.TUI.Dialog (SettingsTab(..), settingsTabs)
 import UmbraVox.TUI.LockPrefs (toggleDeleteFree)
-import UmbraVox.TUI.Input (eventLoop, handleEvent)
+import UmbraVox.TUI.Input (eventLoop, handleEvent, pasteSource, readPasteWith)
 import UmbraVox.TUI.PassphraseChange (openChangePassphrase)
 import UmbraVox.TUI.Render (render)
 import UmbraVox.TUI.RuntimeEvent (RuntimeEvent(..), applyRuntimeEvents)
 import UmbraVox.TUI.RuntimeCommand (runRuntimeCommand)
 import UmbraVox.TUI.RuntimeLock (lockApp, resetIdentityKey)
-import UmbraVox.TUI.Terminal (alternateScreen)
+import UmbraVox.TUI.Terminal (withRawMode)
+import UmbraVox.TUI.Cover (Hooks(..), coverExpire, coverNow)
+import UmbraVox.TUI.IdentityWarning (raiseIdentityWarning)
+import UmbraVox.Identity.Pin (Fingerprint(..))
 import UmbraVox.TUI.Types
 
 runTests :: IO Bool
@@ -57,7 +60,8 @@ runTests = do
         , testLockWipes, testEventWipes, testFlowWipe, testWaits, testAlternateScreen
         , testButtons, testResetWaits, testSaverPure, testSaverScreen, testPlainLooks, testArrived
         , testMinutes, testTimerPure, testTimerErases, testTimerInLoop, testTimerDefaultOff
-        , testPrefsScreen, testSignLook, testHeldRequest, testDeleteFree, testNoConfig ]
+        , testPrefsScreen, testSignLook, testHeldRequest, testDeleteFree, testNoConfig
+        , testWarningSurvivesCover, testUnfinishedSequences, testEndlessPaste, testClipboardCleared ]
 
 peerName, secretWords, draft :: String
 peerName = "Zebedee-peer"
@@ -297,7 +301,8 @@ testBackground = withCovered "background" $ \st _ -> do
     writeIORef (asTermSize st) (30, 90)
     out <- screen st
     dlg <- readIORef (asDialogMode st)
-    a <- assertEq "nothing late reaches the cover" ([], Nothing) (leaks out, dlg)
+    status <- readIORef (asStatusMsg st)
+    a <- assertEq "nothing late reaches the cover" ([], Nothing, "") (leaks out, dlg, status)
     type_ st "abc"
     b <- assertEq "the field still takes the typing" True . isInfixOf "\x25CF\x25CF\x25CF" =<< screen st
     pure (a && b)
@@ -306,8 +311,12 @@ testLockWipes :: IO Bool
 testLockWipes = withCovered "lockwipe" $ \st _ -> do
     writeIORef (asDialogMode st) (Just (DlgPassphrase "Current passphrase" (\_ -> pure True)))
     handleEvent st (KeyPaste "typed-secret")
+    held <- seField . euSecret <$> readIORef (asEdit st)
     lockApp st
-    assertEq "lockApp from elsewhere wipes the open field" "" =<< typedSecret st
+    a <- assertEq "lockApp from elsewhere empties the open field" "" =<< typedSecret st
+    zeroed <- maybe (pure False) (fmap (all (== '\0')) . secretText) held
+    b <- assertEq "and its buffer is zeroed" True zeroed
+    pure (a && b)
 
 testEventWipes :: IO Bool
 testEventWipes = withCovered "eventwipe" $ \st _ -> do
@@ -357,10 +366,12 @@ testWaits = withCovered "waits" $ \st pass -> do
     pure (a && b && c)
 
 testAlternateScreen :: IO Bool
-testAlternateScreen = do
-    out <- written (alternateScreen (pure ()))
-    assertEq "the app's screen is the alternate one, left again afterwards" (True, True)
-        ("\ESC[?1049h" `isInfixOf` out, "\ESC[?1049l" `isInfixOf` out)
+testAlternateScreen = withStdinPipe $ \_ -> do
+    -- Every screen of the app is made by withRawMode.
+    out <- written (() <$ (try (withRawMode (putStr "INSIDE")) :: IO (Either SomeException ())))
+    let at needle = length (takeWhile (not . (needle `isPrefixOf`)) (tails out))
+    assertEq "the app draws on the alternate screen and leaves it again" (True, True)
+        ( at "\ESC[?1049h" < at "INSIDE", at "INSIDE" < at "\ESC[?1049l" && at "\ESC[?1049l" < length out )
 
 -- Looks and time (D25-10, D25-19, D25-45) -----------------------------------
 
@@ -765,3 +776,92 @@ testDeleteFree = withCovered "free" $ \st pass -> do
 testNoConfig :: IO Bool
 testNoConfig = assertEq "the settings are no config option" [True, True, True]
     [ either (const True) (const False) (parseConfigText (key ++ " = 1")) | key <- [lookKey, eraseKey, deleteFreeKey] ]
+
+-- Review fixes --------------------------------------------------------------
+
+warningOpen :: AppState -> IO Bool
+warningOpen st = maybe False (isPrefixOf "identity-" . mdId) <$> currentModal st
+
+waiting :: AppState -> IO Int
+waiting st = length <$> readIORef (cfgIdentityWarnings (asConfig st))
+
+testWarningSurvivesCover :: IO Bool
+testWarningSurvivesCover = and <$> forM
+    [ ("Ctrl+L", \st -> handleEvent st KeyCtrlL), ("Ctrl+Q", \st -> handleEvent st KeyCtrlQ)
+    , ("Lock screen", \st -> runRuntimeCommand st CmdLock) ] (\(what, leave) ->
+    withCovered ("warned" ++ filter (/= ' ') what) $ \st pass -> do
+        g <- readIORef (cfgLockGeneration (asConfig st))
+        raiseIdentityWarning st g [Fingerprint (strToBS (replicate 32 'f'))] "192.0.2.7:1" Nothing
+        a <- assertEq (what ++ ": the warning is open") True =<< warningOpen st
+        leave st
+        b <- assertEq (what ++ ": it stays waiting") 1 =<< waiting st
+        covered <- screen st
+        c <- assertEq (what ++ ": nothing of it on the cover") False ("192.0.2.7" `isInfixOf` covered)
+        shown <- (/= Nothing) <$> coverNow st
+        if shown
+            then handleEvent st KeyEnter >> type_ st pass >> handleEvent st KeyEnter
+            else handleEvent st KeyEscape
+        d <- assertEq (what ++ ": and opens again") True =<< warningOpen st
+        handleEvent st KeyEscape
+        e <- assertEq (what ++ ": the user's own Esc dismisses it") (0, False)
+            =<< ((,) <$> waiting st <*> warningOpen st)
+        pure (and [a, b, c, d, e]))
+
+-- | A sequence that never ends must not keep the timed erase waiting.
+testUnfinishedSequences :: IO Bool
+testUnfinishedSequences = and <$> forM (zip [0 :: Int ..] sequences) (\(i, begun) ->
+    withCovered ("unfinished" ++ show i) $ \st _ -> do
+        setPref st eraseKey "5"
+        seen <- newEmptyMVar
+        looping st $ \send -> do
+            send "\x0c"
+            pause 200
+            send begun
+            pause 200
+            age st 301
+            done <- waitUntil 60 (locked st)
+            putMVar' seen done
+        ok <- takeMVar seen
+        assertEq ("after " ++ show begun ++ " the erase still comes") True ok)
+  where
+    sequences = ["\ESC[", "\ESCO", "\ESC[<0;1", "\ESC[1;", "\ESC[3", "\ESC[2", "\ESC[200~abc"]
+    putMVar' v x = () <$ forkIO (putMVar v x)
+    -- A tenth of a second a step.
+    waitUntil :: Int -> IO Bool -> IO Bool
+    waitUntil n done = done >>= \ok ->
+        if ok || n == 0 then pure ok else pause 100 >> waitUntil (n - 1) done
+
+-- | A paste that goes on without an end is given up at its limit.
+testEndlessPaste :: IO Bool
+testEndlessPaste = withStdinPipe $ \w -> do
+    feeding <- forkIO (forever (hPutStr w "a" >> hFlush w >> pause 50))
+    next <- pasteSource 500000
+    got <- timeout 10000000 (readPasteWith next) `finally` killThread feeding
+    assertEq "it ends, and nothing of it is used" (Just Nothing) got
+
+clipboardEmptied :: String -> Bool
+clipboardEmptied = isInfixOf "\ESC]52;c;\a"
+
+copyOne :: AppState -> IO ()
+copyOne st = do
+    writeIORef (asInputBuf st) ""
+    render st
+    mapM_ (handleEvent st) [KeyShiftUp, KeyCtrlC]
+
+testClipboardCleared :: IO Bool
+testClipboardCleared = do
+    let after name copying leave = withCovered ("clip" ++ name) $ \st _ -> do
+            out <- written $ do
+                when copying (copyOne st)
+                leave st
+            assertEq (name ++ ": the clipboard is emptied") copying (clipboardEmptied out)
+        timed st = do
+            setPref st eraseKey "5"
+            handleEvent st KeyCtrlL
+            age st 301
+            _ <- coverExpire (Hooks (lockApp st) (\_ -> pure True) (pure ())) st
+            pure ()
+    a <- after "lock" True lockApp
+    b <- after "unused" False lockApp
+    c <- after "timed" True timed
+    pure (and [a, b, c])

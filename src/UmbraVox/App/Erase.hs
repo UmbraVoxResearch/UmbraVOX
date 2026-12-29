@@ -21,6 +21,7 @@ module UmbraVox.App.Erase
     , Pending(..)
     , eraseAll
     , eraseWith
+    , eraseWithSteps
     , finishPending
     , markerPath
     , outcomeLines
@@ -33,11 +34,13 @@ module UmbraVox.App.Erase
 
 import Control.Concurrent.MVar (withMVar)
 import Control.Exception (IOException, onException, try)
-import Control.Monad (filterM, void)
+import Control.Monad (filterM, void, when)
 import qualified Data.ByteString as BS
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified Data.Text.Encoding.Error as TE
+import Foreign.C.Error (Errno(..), eDQUOT, eNOSPC)
+import GHC.IO.Exception (IOException(ioe_errno))
 import Data.Char (isDigit, isHexDigit)
 import Data.IORef (atomicModifyIORef', readIORef, writeIORef)
 import Data.List (isSuffixOf, stripPrefix)
@@ -53,7 +56,8 @@ import System.Posix.IO
 import System.Posix.Unistd (fileSynchronise)
 
 import UmbraVox.App.Config (AppConfig(..))
-import UmbraVox.App.DurableFile (realSteps, replaceFile, syncDirectoryWith)
+import UmbraVox.App.InstanceLock (removeLockFiles)
+import UmbraVox.App.DurableFile (Steps(..), realSteps, replaceFile, syncDirectoryWith)
 import UmbraVox.App.Options (Options(..), configPath, currentOptions, dataDirectory)
 import UmbraVox.App.Shutdown (releaseSecrets, shutdownNetworking)
 import UmbraVox.App.Startup (expandHome, identityStorePathFromOptions)
@@ -90,6 +94,9 @@ targetsFor opts store inUse = do
 data Outcome = Outcome
     { ocLeft :: [(FilePath, String)]
     , ocKept :: [FilePath]
+    , ocUnrecorded :: Bool
+      -- ^ no marker could be written (the disk is full): a delete cut off
+      -- or left incomplete is not finished by a later start
     } deriving stock (Eq, Show)
 
 data Pending
@@ -108,12 +115,16 @@ warningText =
     ++ "remove copies, backups, snapshots, files you saved or exported elsewhere, terminal "
     ++ "scrollback or swap, and an SSD may keep old blocks. A surviving copy of the identity "
     ++ "file is protected only by your passphrase. Your contacts are not told and keep your "
-    ++ "name and keys."
+    ++ "name and keys. Text you copied is cleared from the clipboard, which not every "
+    ++ "terminal allows."
 
 -- | What the program says last.
 outcomeLines :: FilePath -> Outcome -> [String]
-outcomeLines marker (Outcome left kept) =
+outcomeLines marker (Outcome left kept unrecorded) =
     headline
+    ++ [ "The disk was full, so the delete could not be recorded: had it been cut off,"
+       | unrecorded ]
+    ++ [ "no later start would have finished it." | unrecorded ]
     ++ [ "Left in place:" | not (null kept) ]
     ++ map ("  " ++) kept
     ++ [ "Files you saved or exported elsewhere are not touched." ]
@@ -123,7 +134,8 @@ outcomeLines marker (Outcome left kept) =
         | otherwise =
             "NOT everything was deleted:"
             : [ "  " ++ path ++ " (" ++ why ++ ")" | (path, why) <- left ]
-            ++ [ "The next start tries again. To stop that, remove " ++ marker ++ "." ]
+            ++ [ if unrecorded then "No later start removes these: remove them yourself."
+                 else "The next start tries again. To stop that, remove " ++ marker ++ "." ]
 
 -- | Stop the network, release the store, stop the log, then remove the
 -- files.  'Left': the delete could not be recorded and no file was removed.
@@ -136,24 +148,40 @@ eraseAll cfg = do
     logFile <- readIORef (cfgDebugLogPath cfg)
     case stored of
         Nothing -> pure (Left "there is no identity store")
-        Just store -> targetsFor opts store (map (expandHome home) [database, logFile])
-            >>= eraseWith cfg
+        Just store -> do
+            done <- targetsFor opts store (map (expandHome home) [database, logFile]) >>= eraseWith cfg
+            -- Nothing left over: the lock files go too, last.
+            either (const (pure ())) (\(_, outcome) -> when (null (ocLeft outcome)) removeLockFiles) done
+            pure done
 
 eraseWith :: AppConfig -> Targets -> IO (Either String (FilePath, Outcome))
-eraseWith cfg targets = do
+eraseWith = eraseWithSteps realSteps
+
+-- | 'eraseWith', the marker written through @steps@ (a test fills the disk).
+eraseWithSteps :: Steps -> AppConfig -> Targets -> IO (Either String (FilePath, Outcome))
+eraseWithSteps steps cfg targets = do
     _ <- shutdownNetworking cfg "Session closed: delete"
     _ <- releaseSecrets cfg
     logging <- silenceLog cfg
     closeDatabase cfg
-    recorded <- try (writeMarker targets)
-    case recorded of
-        Left (e :: IOException) -> do
-            writeIORef (cfgEphemeral cfg) logging
-            pure (Left ("the delete could not be recorded: " ++ show e))
-        Right () -> do
-            outcome <- removeAll targets
-            done <- dropMarker targets outcome
+    recorded <- try (writeMarker steps targets)
+    -- A full disk does not keep the data (D25-63): the files are removed
+    -- without a marker, which removing needs no room for.
+    let go unrecorded = do
+            outcome <- removeAll unrecorded targets
+            done <- if unrecorded then pure outcome { ocUnrecorded = True } else dropMarker targets outcome
             pure (Right (markerPath (tgData targets), done))
+    case recorded of
+        Left (e :: IOException)
+            | diskFull e -> exists (markerPath (tgData targets)) >>= go . not
+            | otherwise -> do
+                writeIORef (cfgEphemeral cfg) logging
+                pure (Left ("the delete could not be recorded: " ++ show e))
+        Right () -> go False
+
+-- | No room, or no quota, for another file.
+diskFull :: IOException -> Bool
+diskFull e = maybe False ((`elem` [eNOSPC, eDQUOT]) . Errno) (ioe_errno e)
 
 -- | No further line is logged: the switch, then a wait for a line that is
 -- being written.  Gives the switch as it was.
@@ -171,11 +199,11 @@ closeDatabase cfg = do
     mapM_ (\db -> void (try (closeDB db) :: IO (Either IOException ()))) open
 
 -- | The marker lists what is about to go, synced before anything does.
-writeMarker :: Targets -> IO ()
-writeMarker t = putMarker t (tgStore t : tgFiles t ++ [tgConfig t])
+writeMarker :: Steps -> Targets -> IO ()
+writeMarker steps t = putMarker steps t (tgStore t : tgFiles t ++ [tgConfig t])
 
-putMarker :: Targets -> [FilePath] -> IO ()
-putMarker t = replaceFile realSteps "erasing.tmp" (markerPath (tgData t)) . encodePaths
+putMarker :: Steps -> Targets -> [FilePath] -> IO ()
+putMarker steps t = replaceFile steps "erasing.tmp" (markerPath (tgData t)) . encodePaths
 
 readMarker :: FilePath -> IO [FilePath]
 readMarker dir = decodePaths <$> BS.readFile (markerPath dir)
@@ -192,7 +220,7 @@ decodePaths = lines . T.unpack . TE.decodeUtf8With TE.lenientDecode
 unlistStore :: Targets -> IO [(FilePath, String)]
 unlistStore t = either failed (const []) <$> try rewrite
   where
-    rewrite = readMarker (tgData t) >>= putMarker t . filter (/= tgStore t)
+    rewrite = readMarker (tgData t) >>= putMarker realSteps t . filter (/= tgStore t)
     failed (e :: IOException) =
         [(markerPath (tgData t), "it still lists the identity file: " ++ show e)]
 
@@ -220,7 +248,7 @@ finishWith t recorded = do
             ++ "). Nothing was removed. To keep this identity, remove the marker and start again. "
             ++ "If the start was set up differently then, start as before to finish it."))
         else do
-            outcome <- removeAll t
+            outcome <- removeAll False t
             stray <- filterM exists
                 [ p | p <- recorded, p `notElem` tgKeep t, p `notElem` map fst (ocLeft outcome) ]
             let named = [ (p, "recorded for deletion, but this start does not use it") | p <- stray ]
@@ -237,12 +265,12 @@ dropMarker t outcome
 
 -- | The store first; the configuration file only when all else went, so
 -- that a second try is set up as the first.
-removeAll :: Targets -> IO Outcome
-removeAll t = do
+removeAll :: Bool -> Targets -> IO Outcome
+removeAll unrecorded t = do
     let kept = tgKeep t
         mine = filter (`notElem` kept)
     storeLeft <- removeStore kept (tgStore t)
-    unlisted <- if null storeLeft then unlistStore t else pure []
+    unlisted <- if null storeLeft && not unrecorded then unlistStore t else pure []
     filesLeft <- concat <$> mapM removeNamed (mine (tgFiles t))
     markerTemps <- removeMatching isMarkerTemp (tgData t)
     sharedLeft <- removeShared kept (tgData t </> "shared")
@@ -252,7 +280,7 @@ removeAll t = do
         else pure []
     synced <- syncFolder (tgData t)
     keptThere <- filterM exists kept
-    pure (Outcome (first ++ configLeft ++ synced) keptThere)
+    pure (Outcome (first ++ configLeft ++ synced) keptThere False)
 
 -- | The store and what a failed save left beside it: the salt is written
 -- over and synced before each is removed, then the folder is synced.

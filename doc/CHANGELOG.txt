@@ -1,4 +1,12 @@
 Interface round (2026-12-25; UNRELEASED)
+- Fixes from a review. A second start on the same data folder or identity is
+  refused. A passphrase in any alphabet counts in full (an identity made with
+  the old cut-down form still opens and is saved again). Copying a message
+  copies what the screen shows. The clipboard is cleared after a full lock and a
+  delete, where the terminal allows it. An identity warning is no longer lost
+  when the screen is covered. An unfinished key sequence no longer holds up the
+  timed erase. Delete everything works on a full disk. A link without a site
+  name is not opened. Long hostile messages no longer stall the screen.
 - A simpler way in: the first start is one screen, and the empty main screen
   offers "Invite someone" and "I have an invitation or entry code". One link
   from you, pasted by your friend, starts the chat. New: F4 Invitations (with

@@ -619,10 +619,11 @@ data CoverUi = CoverUi
     , cuDrawn :: Maybe (Int, Int)  -- ^ where the screensaver's word stands
     , cuErased :: Maybe (FilePath, Outcome)
       -- ^ everything was deleted: the marker's path and what to say
+    , cuCopied :: Bool       -- ^ something was copied to the clipboard
     }
 
 noCover :: CoverUi
-noCover = CoverUi Nothing noSecret defaultLockPrefs 0 0 Nothing Nothing
+noCover = CoverUi Nothing noSecret defaultLockPrefs 0 0 Nothing Nothing False
 
 -- | Whether the screen is covered (not the full lock: 'cfgLocked').
 screenCovered :: AppState -> IO Bool

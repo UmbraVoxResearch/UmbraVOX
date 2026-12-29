@@ -6,7 +6,7 @@ module UmbraVox.TUI.Terminal
     , setFg, resetSGR, bold, inverse
     , padR, isPfx
     , probeColour
-    , withRawMode, alternateScreen, frame, mouseOff
+    , withRawMode, frame, mouseOff
       -- * Terminal size
     , getTermSize
       -- * Clipboard
@@ -58,7 +58,7 @@ withRawMode act = do
     hFlush stdout
     -- A frame goes out in one flush ('frame').
     hSetBuffering stdout (BlockBuffering (Just 262144))
-    result <- act `catch` (\(e :: SomeException) -> do
+    result <- alternateScreen act `catch` (\(e :: SomeException) -> do
         cleanup
         throw e)
     cleanup

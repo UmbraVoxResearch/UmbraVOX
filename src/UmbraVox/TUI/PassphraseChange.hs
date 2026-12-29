@@ -74,6 +74,9 @@ apply st flow = do
             ([ "The store now opens with the new passphrase."
              , "Copies or backups of the store made earlier still open with"
              , "the old one." ] ++ maybe [] pure note) []
+        Left why@(ChangeUncertain _) -> say st "Change passphrase"
+            [ errorText why, "Either passphrase may be the right one: keep both until"
+            , "you have opened UmbraVOX once more." ] []
         Left why -> say st "Change passphrase"
             [ errorText why, "The old passphrase is still the one that opens the store." ] []
 
@@ -85,3 +88,4 @@ errorText e = case e of
     NoSavedIdentity -> "There is no saved identity."
     ChangeLocked -> "The client is locked."
     ChangeFailed why -> "The store could not be written: " ++ why
+    ChangeUncertain why -> "The store could not be written: " ++ why

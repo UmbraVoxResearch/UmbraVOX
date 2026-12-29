@@ -2,10 +2,13 @@
 -- | The editing modules, and copy, cut, paste and the new keys on screen.
 module Test.Edit (runTests) where
 
+import Control.Exception (evaluate)
 import Data.IORef (readIORef, writeIORef)
+import System.Timeout (timeout)
 import Data.List (isInfixOf, isPrefixOf, tails)
 import Data.Maybe (listToMaybe)
 
+import Test.TUI.Redraw (written)
 import Test.TUI.Sim.Util
 import Test.Util (assertEq)
 import UmbraVox.Edit.Format
@@ -28,7 +31,8 @@ runTests = do
     and <$> sequence
         [ testWords, testFormats, testAlign, testKeys, testSecret, testMessages, testMenu
         , testDialogText, testLinks, testOpen, testLinkClick
-        , testRich, testWrapped, testLinkWord ]
+        , testRich, testWrapped, testLinkWord
+        , testCopyClean, testLinkHosts, testLongLinks, testZeroWidthRow ]
 
 testWords :: IO Bool
 testWords = do
@@ -255,3 +259,66 @@ testLinkWord = do
   where
     promptTitle (DlgPrompt t _) = t
     promptTitle _ = ""
+
+-- | What a copied message holds: what the screen shows, nothing hidden.
+testCopyClean :: IO Bool
+testCopyClean = do
+    st <- mkTestState
+    let hostile = "see\ESC[201~\r\nrm x\n\x202E\x2066\x200B\x200E\xFEFF\x2028\&end\t!"
+        family = "\x1F468\x200D\x1F469\x200D\x1F467"
+    _ <- addTestSessionWithHistory (asConfig st) "Ann" [hostile ++ family]
+    writeIORef (asFocus st) ChatPane
+    render st
+    mapM_ (handleEvent st) [KeyShiftUp, KeyCtrlC]
+    one <- euClip <$> readIORef (asEdit st)
+    a <- assertEq "one message: no control, override or hidden character"
+        ("see[201~ rm x  end !" ++ family) one
+    handleEvent st KeyEscape
+    render st
+    lay <- readIORef (asLayout st)
+    let (row, col, _, _) = chatPaneBounds lay
+    mapM_ (handleEvent st) [KeyMouseLeft row col, KeyMouseDrag (row + 3) (col + 100), KeyCtrlC]
+    dragged <- euClip <$> readIORef (asEdit st)
+    b <- assertEq "a drag: nothing hidden either" []
+        [ c | c <- dragged, c `elem` ("\ESC\r\x202E\x2066\x200B\x200E\xFEFF\x2028\t" :: String) ]
+    c <- assertEq "the drag took something" True ("end" `isInfixOf` dragged)
+    pure (a && b && c)
+
+testLinkHosts :: IO Bool
+testLinkHosts = do
+    let empty = [ "https:////evil.example/login", "https:///evil.example", "http://\\evil.example"
+                , "https://", "https://user@/x", "https://:443/x", "https://?q", "https://#f" ]
+    a <- assertEq "no address without a host is opened" [] [ u | u <- empty, openable u ]
+    b <- assertEq "nor linked, bare or labelled" []
+        [ u | u <- empty, not (null (linksIn u)) || not (null (linksIn ("[bank](" ++ u ++ ")"))) ]
+    c <- assertEq "usual ones are" [True, True, True]
+        (map openable ["http://a.example", "https://u@[::1]:8/x", "HTTPS://A.EXAMPLE:443"])
+    pure (a && b && c)
+
+-- | @act@ ends within ten seconds; quadratic work on these sizes does not.
+quickly :: String -> IO Bool -> IO Bool
+quickly what act = timeout 10000000 act
+    >>= maybe (assertEq (what ++ " in under ten seconds") True False) pure
+
+testLongLinks :: IO Bool
+testLongLinks = quickly "links in a long text" $ do
+    let many c = replicate 200000 c
+        long = [ "http://a" ++ many ')', "http://a" ++ many '.', concat (replicate 40000 "http:////")
+               , concat (replicate 20000 "[a](http://") ]
+    n <- evaluate (sum [ length (lkUrl l) + 1 | t <- long, l <- linksIn t ])
+    assertEq "links in long texts are found" True (n > 0)
+
+testZeroWidthRow :: IO Bool
+testZeroWidthRow = quickly "a press and a drag on a long row of zero-width characters" $ do
+    st <- mkTestState
+    _ <- addTestSessionWithHistory (asConfig st) "Ann" ['x' : replicate 100000 '\x0301']
+    writeIORef (asFocus st) ChatPane
+    writeIORef (asRunning st) True
+    _ <- written (render st)
+    lay <- readIORef (asLayout st)
+    cache <- readIORef (asPane st)
+    let (row0, col, _, h) = chatPaneBounds lay
+        row = row0 + length (takeWhile (null . snd) (shownCells cache h))
+    mapM_ (handleEvent st) [KeyMouseLeft row col, KeyMouseDrag row (col + 60), KeyCtrlC]
+    n <- length . euClip <$> readIORef (asEdit st)
+    assertEq "something of the row is copied" True (n > 0)

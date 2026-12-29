@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- | Draws the start dialogs ('UmbraVox.App.StartFlow') with the frame of the
 -- app's dialogs and runs them, before the client has any state.  Each run
--- enters the alternate screen and restores the terminal before it returns,
+-- is on the alternate screen ('withRawMode') and restores the terminal before it returns,
 -- so that whatever is printed afterwards is printed on the normal screen.
 module UmbraVox.TUI.StartDialog
     ( runFirstStart
@@ -31,7 +31,7 @@ import UmbraVox.TUI.Types
 -- | Run @flow@ until it ends; @size@ is kept up to date by the caller's
 -- resize handler.  The terminal is as before on return.
 run :: IORef (Int, Int) -> Flow -> IO (Flow, Outcome)
-run size flow0 = withRawMode $ alternateScreen (loop size Nothing flow0)
+run size flow0 = withRawMode $ loop size Nothing flow0
 
 loop :: IORef (Int, Int) -> Maybe ((Int, Int), [(Int, Int, String)]) -> Flow -> IO (Flow, Outcome)
 loop size drawn flow = do
