@@ -281,7 +281,7 @@ func (r *tnRun) uatKept(fps map[string]string) bool {
 	t1, t2 := r.terms["a1"], r.terms["a2"]
 	return r.sameFingerprint("a1", fps["a1"], "after a restart") && r.uatStillVerified("a1", fps["a2"]) &&
 		r.step("a2 opens its chat with a1", openChat(t2, fps["a1"])) &&
-		r.step("a2 is connected to a1", t2.WaitText("Connected #", 90*time.Second)) &&
+		r.step("a2 is connected to a1", t2.WaitFor("the connection", 90*time.Second, tnConnected)) &&
 		r.exchange("", uatMarker+" ", "a2", "a1", t1)
 }
 
@@ -527,7 +527,10 @@ func tnUATRelay(r *tnRun) {
 
 func (r *tnRun) uatDirect(fps map[string]string) bool {
 	if !r.lanOn("a1") || !r.step("a1 turns Internet discovery on", r.dhtSwitch("a1", true)) ||
-		!r.uatRelayCounters("before relay-only") || !r.connectAndChat("a1", "a2", fps["a2"]) {
+		!r.uatRelayCounters("before relay-only") {
+		return false
+	}
+	if !r.uatFirstDials(fps) {
 		return false
 	}
 	time.Sleep(25 * time.Second)
@@ -536,6 +539,12 @@ func (r *tnRun) uatDirect(fps map[string]string) bool {
 	ok = r.uatAsks() && ok
 	return r.expectCtl(r.clients["a2"], "a2 can connect to a1's listener (control)",
 		testnet.UATPortScript(tnClientAddr["a1"], 7853), 0, 30*time.Second) && ok
+}
+
+// uatFirstDials: a2 restarts last and so has no chat to bring back; a1 is the
+// one that dials.
+func (r *tnRun) uatFirstDials(fps map[string]string) bool {
+	return r.restartApp("a1", "") && r.restartApp("a2", "") && r.chatWith("a1", "a2", fps["a2"])
 }
 
 // uatAsks: the controls of the two discovery counters.
@@ -571,10 +580,14 @@ func (r *tnRun) uatRelayOn() bool {
 	return r.uatRelayCounters("with relay-only on") && r.restartApp("a1", "")
 }
 
+func tnRelayed(screen string) bool {
+	return strings.Contains(screen, "via relay") || strings.Contains(screen, uiHelped)
+}
+
 func (r *tnRun) uatViaRelay(fps map[string]string, mark string) bool {
 	t := r.terms["a1"]
 	return r.step("a1 opens its chat with a2", openChat(t, fps["a2"])) &&
-		r.step("a1 is connected through the relay", t.WaitText("via relay", 3*time.Minute)) &&
+		r.step("a1 is connected through the relay", t.WaitFor("the relay", 3*time.Minute, tnRelayed)) &&
 		r.exchange("relay-only: ", mark, "a1", "a2", r.terms["a2"])
 }
 

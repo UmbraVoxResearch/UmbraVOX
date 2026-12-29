@@ -13,6 +13,7 @@ import (
 const (
 	uatDeleteQuestion = "y/N"
 	uatDeletePrompt   = "Passphrase, to delete"
+	uatCoverPrompt    = "Passphrase:" // the cover's field
 	uatDeleted        = "deleted its identity"
 	// uatNoStore succeeds when no identity store and no marker are left.
 	uatNoStore = "[ ! -e /work/data/identity.store ] && [ ! -e /work/data/erasing ]"
@@ -38,7 +39,7 @@ func (r *tnRun) uatSendsToCover() bool {
 func (r *tnRun) uatUncover() bool {
 	t1 := r.terms["a1"]
 	mark := uatMarker + r.nonce + "cv"
-	return r.step("a1 asks for the passphrase", askUnlock(t1)) &&
+	return r.step("a1 asks for the passphrase", askUncover(t1)) &&
 		r.step("a1 gets the passphrase", t1.Send(tnPass+"\r")) &&
 		r.step("a1 shows what arrived behind the cover", t1.WaitText(mark, time.Minute))
 }
@@ -53,6 +54,15 @@ func coverOnly(t *testnet.Term) error {
 		return err
 	}
 	return t.WaitText("C C: erase", 20*time.Second)
+}
+
+// askUncover opens the passphrase field of the cover, which has no title; the
+// full lock's has one (askUnlock).
+func askUncover(t *testnet.Term) error {
+	if err := t.Type(testnet.KeyEnter); err != nil {
+		return err
+	}
+	return t.WaitText(uatCoverPrompt, 20*time.Second)
 }
 
 // uatDelete: n deletes everything with its passphrase; nothing of the store

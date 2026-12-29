@@ -130,7 +130,7 @@ func (r *tnRun) uatDeliveryReconnect(fps map[string]string) bool {
 	mark := uatMarker + r.nonce + "dz "
 	return r.restartApp("a1", "") && r.restartApp("a2", "") &&
 		r.step("a2 opens its chat with a1 again", openChat(r.terms["a2"], fps["a1"])) &&
-		r.step("a2 is connected to a1 again", r.terms["a2"].WaitText("Connected #", 90*time.Second)) &&
+		r.step("a2 is connected to a1 again", r.terms["a2"].WaitFor("the connection", 90*time.Second, tnConnected)) &&
 		r.exchange("after the delivery checks: ", mark, "a2", "a1", r.terms["a1"])
 }
 

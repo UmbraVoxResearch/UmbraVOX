@@ -21,7 +21,7 @@ import UmbraVox.TUI.FirstStart (firstStartQuestion)
 import UmbraVox.App.Capabilities (Capability(..), capabilityAllowed)
 import UmbraVox.App.DisplayName (askDisplayName, keepDisplayName)
 import UmbraVox.App.Erase (Outcome(..), outcomeLines)
-import UmbraVox.App.InstanceLock (lockFiles, lockPaths)
+import UmbraVox.App.InstanceLock (lockFiles)
 import UmbraVox.App.Cli (UiFlags(..), parseUiArgs, uiUsage, versionLine)
 import UmbraVox.App.Defaults (defaultDHTPort)
 import System.Environment (getArgs)
@@ -53,7 +53,7 @@ import UmbraVox.TUI.RuntimeRelay (ensureRelayRuntime)
 import UmbraVox.TUI.StartupPrivacy (applyStartupPrivacy, startupEnvFromProcess)
 import UmbraVox.Runtime.RelayNode
     ( RelayNodeConfig(..), defaultRelayNodeConfig, parseRelayArgsWith, relayBootstrapList
-    , relayNodeUsage, runRelayNode )
+    , relayLocks, relayNodeUsage, runRelayNode )
 import UmbraVox.App.Options
 import UmbraVox.Runtime.BootstrapSign (runBootstrapCommand)
 import UmbraVox.TUI.RuntimeSettings (restartMDNS)
@@ -138,7 +138,7 @@ main = do
                     exitWith (ExitFailure 2)
                 Right relayCfg -> do
                     dir <- dataDirectory opts
-                    lockFiles (lockPaths dir Nothing)
+                    lockFiles (relayLocks relayCfg dir)
                         >>= either (\e -> hPutStrLn stderr ("umbravox: " ++ e) >> exitWith (ExitFailure 1)) pure
                     r <- runRelayNode relayCfg
                     case r of

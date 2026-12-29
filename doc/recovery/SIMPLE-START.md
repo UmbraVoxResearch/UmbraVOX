@@ -187,4 +187,4 @@ own relays, long delays, disguised traffic, the BitTorrent network as meeting po
 | Settings Path, Relay-only, Findable; direct dialing over the internet | removed when their replacement is built and tested; "Invite directly" and "nearby" stay |
 | Lab scenarios `nat` and `uat` that dial directly | replaced by scenarios through helpers |
 
-Work orders: [STEP-1.md](STEP-1.md). How it all communicates, in plain words: [HOW-IT-COMMUNICATES.md](HOW-IT-COMMUNICATES.md).
+Work orders: [STEP-1.md](STEP-1.md), [STEP-2.md](STEP-2.md) (which leaves the DHT out of step 2). How it all communicates, in plain words: [HOW-IT-COMMUNICATES.md](HOW-IT-COMMUNICATES.md).

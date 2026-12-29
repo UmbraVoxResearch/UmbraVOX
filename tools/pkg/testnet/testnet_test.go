@@ -1336,7 +1336,7 @@ func checkAT10StartOrder(t *testing.T, st string) {
 // 2026-12-19 found that `find / -xdev` never entered it), requires /work in
 // its audited set, excludes /nix and the journal (counted) by name, and its
 // marker is in the scratch (/run: tmpfs), so no audited directory changes with
-// it; its expected set is DATA, its identity store and the control's own
+// it; its expected set is DATA, its identity store, the two lock files and the control's own
 // directory (/var/tmp) by name.
 func checkAT10Audit(t *testing.T, au string) {
 	t.Helper()
@@ -1346,7 +1346,7 @@ func checkAT10Audit(t *testing.T, au string) {
 	if strings.Contains(au, "find / -xdev") {
 		t.Error("the audit walks the root filesystem only (/work is a tmpfs of its own)")
 	}
-	for _, want := range []string{"mounts=$(audited)", `findmnt -rno TARGET,FSTYPE | awk '$2 != "9p" && $1 !~ /^\/(proc|sys|dev|run)(\/|$)/ { print $1 }'`, `echo "$mounts" | grep -qx /work ||`, "find $mounts -xdev -newer " + AT10Dir + "/marker", "grep -v '^/nix/'", "grep -v '^/var/log/journal/'", "grep -v -x -e /var/log/wtmp -e /var/log/btmp -e /var/lib/lastlog -e /var/lib/lastlog/lastlog2.db", "last -n 3 -F", "D=" + AT10Data + "\n", `"$D/identity.store" /var/tmp > `, "written outside DATA since the marker"} {
+	for _, want := range []string{"mounts=$(audited)", `findmnt -rno TARGET,FSTYPE | awk '$2 != "9p" && $1 !~ /^\/(proc|sys|dev|run)(\/|$)/ { print $1 }'`, `echo "$mounts" | grep -qx /work ||`, "find $mounts -xdev -newer " + AT10Dir + "/marker", "grep -v '^/nix/'", "grep -v '^/var/log/journal/'", "grep -v -x -e /var/log/wtmp -e /var/log/btmp -e /var/lib/lastlog -e /var/lib/lastlog/lastlog2.db", "last -n 3 -F", "D=" + AT10Data + "\n", `"$D/identity.store" "$D/lock" "$D/identity.store.lock" /var/tmp > `, "written outside DATA since the marker"} {
 		if !strings.Contains(au, want) {
 			t.Errorf("audit script lacks %q", want)
 		}

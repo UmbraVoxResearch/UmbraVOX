@@ -68,8 +68,10 @@ func contactShows(t *testnet.Term, want string) error {
 	return t.Type(testnet.KeyEsc)
 }
 
+// tnPeerGone: the chat says that its session ended, also when the app is
+// bringing it back (KeepSession).
 func tnPeerGone(screen string) bool {
-	return strings.Contains(screen, "[Peer disconnected]") || strings.Contains(screen, "[Connection lost]")
+	return tnComingBack(screen) || strings.Contains(screen, "[Peer disconnected]") || strings.Contains(screen, "[Connection lost]")
 }
 
 // uatBeforeReset: an open conversation on a connected, verified contact,
@@ -84,6 +86,18 @@ func (r *tnRun) uatBeforeReset(fps map[string]string, mark string) bool {
 		r.step("a2 shows no disconnection before the reset (control)", uatNotGone(t2.Screen.Text())) &&
 		r.step("a2's message box is open before the reset (control)",
 			tnExpectLacks(t2.Screen.Text(), uatOffline))
+}
+
+func tnComingBack(screen string) bool {
+	return strings.Contains(screen, uiLost) || strings.Contains(screen, uiStillLost)
+}
+
+// tnConnected: either side may have made the connection, since a lost chat
+// comes back by itself: the status line of the side that dialled, or the
+// contact's mark for online with no note of a loss.
+func tnConnected(screen string) bool {
+	return strings.Contains(screen, "Connected #") ||
+		(strings.Contains(screen, uiOnlineMark) && !tnComingBack(screen))
 }
 
 func uatNotGone(screen string) error {

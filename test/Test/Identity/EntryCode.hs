@@ -166,4 +166,7 @@ testRelayProgram = do
     c <- assertEq "without a host there is none" True (isLeft noHost)
     d <- assertEq "the switch is read" (Right True)
             (rnEntryCode <$> parseRelayArgs ["--key-file", "k", "--entry-code"])
-    pure (and [a, b, c, d])
+    e <- assertEq "printing it takes no lock, running the relay does" (Right [], Right 1)
+            ( (`relayLocks` "d") <$> parseRelayArgs ["--key-file", "k", "--entry-code"]
+            , length . (`relayLocks` "d") <$> parseRelayArgs ["--key-file", "k"] )
+    pure (and [a, b, c, d, e])

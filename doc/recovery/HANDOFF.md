@@ -232,8 +232,21 @@ A card now needs a relay or an advertised address; before, one with neither coul
 app that knows no relay and has no address cannot make a card: the app says so.
 
 The drafts are local, in `build/test-tmp/step1/{e,f}/` with a `wiring.md` each; if they are missing, STEP-1.md is
-enough to write them again. E, F, G and R are in: R1 to R11 fixed (L22-33, L22-34, threat rows A129 to A132); on this tree the six fast checks, `./uv build`, the full `./uv test` (13 of 13 shards) and the strict profile passed (2026-12-29). **Next: the lab** (the three helper scenarios again and the older ones with the changed harness; none has run since the lock against a second start), then the owner tries the first version. The drafts were written
-before A1 to A3 and D went in, so compare their base files first. 
+enough to write them again. E, F, G and R are in: R1 to R11 fixed (L22-33, L22-34, threat rows A129 to A132); on this tree the six fast checks, `./uv build`, the full `./uv test` (13 of 13 shards) and the strict profile passed (2026-12-29). **Next:** the owner tries the first version. The drafts were written
+before A1 to A3 and D went in, so compare their base files first.
+
+**Lab on f9cc3c49 and after (2026-12-29).** Passed on f9cc3c49: `manual` 98 steps, `lan` 49, `journeys` 128, `nat` 190, `nearby`
+159, `dht` 155, `manifest` 92, `uat-crash` 89, `uat-power` 99. Six failed. One fault of the program: `umbravox relay --entry-code` was
+refused while the relay runs, because of the lock of L22-34; it now takes no lock (`relayLocks`). The rest were outdated checks: the
+two lock files in `at-10`, and in `uat` and `uat-relay` the state of a chat that comes back by itself. With the corrections passed:
+`helper` 44, `address-change` 42, `one-helper` 44, `at-10` 11, `uat-relay` 132, `./uv build`, suites `entry-code`, `instance-lock` and
+`relay-runtime`, the fast checks but complexity (one Go function of the lab, since split). `uat` passed 193 of 194 steps and stopped at the
+prompt of the covered screen, another outdated text, corrected; **open: `uat` and the complexity check again**.
+
+**Step 2 (everybody helps): work order [STEP-2.md](STEP-2.md)**, written after an expert review (local: `build/test-tmp/step2/review.md`).
+Part A (own relay and standby, better list) is drafted, never compiled, in `build/test-tmp/step2/a/` with `notes.md`; it has not been
+reviewed in detail. Before part D two questions go to the owner (named in STEP-2.md).
+
 Open of A1 to A3: no test times the 3 s bound on Lock and Quit; a relay names no helpers unless `relay_helpers` is set.
 
 **Checks of 13df76ef (10c):** `./uv build` and 12 of 13 shards of the full `./uv test` passed; `security` failed because suite `fuzz` went

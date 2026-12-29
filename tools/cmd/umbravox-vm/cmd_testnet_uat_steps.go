@@ -44,7 +44,7 @@ func (r *tnRun) unverified(n, peer string) bool {
 func (r *tnRun) unverifiedChat(x, y, fp string) bool {
 	tx := r.terms[x]
 	return r.step("unverified: "+x+" opens its chat with "+y, openChat(tx, fp)) &&
-		r.step("unverified: "+x+" is connected to "+y, tx.WaitText("Connected #", 90*time.Second)) &&
+		r.step("unverified: "+x+" is connected to "+y, tx.WaitFor("the connection", 90*time.Second, tnConnected)) &&
 		r.step("unverified: "+x+"'s chat says UNVERIFIED", tx.WaitText("[UNVERIFIED]", 20*time.Second)) &&
 		r.exchange("unverified: ", "unv ", x, y, r.terms[y]) &&
 		r.restartApp(y, "")

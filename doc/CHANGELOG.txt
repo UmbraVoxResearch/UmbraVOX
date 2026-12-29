@@ -1,4 +1,5 @@
 Interface round (2026-12-25; UNRELEASED)
+- A helper's entry code can be printed while the helper runs.
 - Fixes from a review. A second start on the same data folder or identity is
   refused. A passphrase in any alphabet counts in full (an identity made with
   the old cut-down form still opens and is saved again). Copying a message

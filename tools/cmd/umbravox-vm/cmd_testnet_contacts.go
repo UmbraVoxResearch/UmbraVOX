@@ -334,11 +334,15 @@ func (r *tnRun) connectAndChat(from, to, fp string) bool {
 	if !r.restartApp(from, "") {
 		return false
 	}
+	return r.chatWith(from, to, fp)
+}
+
+func (r *tnRun) chatWith(from, to, fp string) bool {
 	tf, tt := r.terms[from], r.terms[to]
 	if !r.step(from+" opens its chat with "+to, openChat(tf, fp)) {
 		return false
 	}
-	if !r.step(from+" is connected to "+to, tf.WaitText("Connected #", 90*time.Second)) {
+	if !r.step(from+" is connected to "+to, tf.WaitFor("the connection", 90*time.Second, tnConnected)) {
 		return false
 	}
 	return r.exchange("", "", from, to, tt)

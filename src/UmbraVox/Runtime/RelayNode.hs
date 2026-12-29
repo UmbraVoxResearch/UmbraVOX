@@ -34,6 +34,7 @@ module UmbraVox.Runtime.RelayNode
     , startRelayDHTNode
     , relayPublishWarning
     , relayAnnounceWarning
+    , relayLocks
     , runRelayNode
     ) where
 
@@ -57,6 +58,7 @@ import UmbraVox.App.DurableFile (createFile, realSteps)
 import System.Directory (emptyPermissions, setOwnerReadable, setOwnerWritable, setPermissions)
 #endif
 
+import UmbraVox.App.InstanceLock (lockPaths)
 import UmbraVox.ReviewMark (reviewNoticeLines)
 import UmbraVox.App.Defaults (defaultDHTPort)
 import UmbraVox.Crypto.Random (initCSPRNG)
@@ -225,6 +227,14 @@ relayEntryCode cfg ident now
   where
     entry = Entry (rnHost cfg) (fromIntegral (rnPort cfg)) (niPublic ident) ""
     code announce = EntryCode BS.empty now now (now + 90 * 86400) [EntryRelay entry announce]
+
+-- | The locks this run takes ('UmbraVox.App.InstanceLock').  Printing an
+-- entry code takes none: the relay whose code it prints is running, and it
+-- writes nothing but a missing key file, never over an existing one.
+relayLocks :: RelayNodeConfig -> FilePath -> [FilePath]
+relayLocks cfg dir
+    | rnEntryCode cfg = []
+    | otherwise = lockPaths dir Nothing
 
 printEntryCode :: RelayNodeConfig -> IO (Either String ())
 printEntryCode cfg = do

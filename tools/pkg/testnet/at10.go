@@ -199,7 +199,8 @@ echo "the strict node is not dumpable; the control process is"
 // holds; /nix and the system journal, which the VM's own services write,
 // are excluded and the journal counted; the VM's own session accounting
 // (wtmp, lastlog2) is excluded by exact name and shown, as the journal
-// is. The list must be exactly DATA, its identity store and the directory
+// is. The list must be exactly DATA, its identity store, the two empty lock
+// files (App/InstanceLock) and the directory
 // of the control (/var/tmp, whose entry the control's file changes). The
 // marker is in the probe's scratch (/run: tmpfs, not audited), so no
 // directory of an audited filesystem changes with it. Control: a file the
@@ -232,7 +233,7 @@ sleep 1
 audit | grep -qx /var/tmp/at10-control || { rm -f /var/tmp/at10-control; echo "the audit does not see the file written under /var/tmp (control failed)"; exit 1; }
 rm -f /var/tmp/at10-control
 changed=$(audit)
-printf '%s\n' "$D" "$D/identity.store" /var/tmp > ` + AT10Dir + `/expected
+printf '%s\n' "$D" "$D/identity.store" "$D/lock" "$D/identity.store.lock" /var/tmp > ` + AT10Dir + `/expected
 extra=$(echo "$changed" | grep -v -x -F -f ` + AT10Dir + `/expected)
 [ -z "$extra" ] || { echo "written outside DATA since the marker:"; echo "$extra"; exit 1; }
 echo "$changed" | grep -qx "$D/identity.store" || { echo "the audit does not list the identity store:"; echo "$changed"; exit 1; }

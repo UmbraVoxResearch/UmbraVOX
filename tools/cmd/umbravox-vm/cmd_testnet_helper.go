@@ -30,6 +30,8 @@ const (
 	uiAccept      = "Connect with "         // followed by the inviter's name; confirmed with Enter
 	uiLost        = "[Reconnecting"         // a note in the chat
 	uiStillLost   = "[Waiting for "         // the note that may follow it
+	uiOnlineMark  = "\u25cf"                // beside a contact that is connected
+	uiHelped      = "[1 helper]"            // beside the name of a chat through a relay
 	uiConnected   = "accepted your request" // status of the side that dials
 	uiAnswered    = "you are now contacts"  // note in the chat of the side that was dialled
 )
